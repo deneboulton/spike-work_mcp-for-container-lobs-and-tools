@@ -98,6 +98,36 @@ export const RouterRouteSchema = z.object({
 });
 export type RouterRoute = z.infer<typeof RouterRouteSchema>;
 
+/** Payload `type` discriminator of an interim progress update. */
+export const INVOCATION_PROGRESS_TYPE = 'invocation.progress';
+
+/**
+ * Interim progress for an in-flight invocation — the "upstream hop narration" of a
+ * multi-second call (launch-on-intent is the showcase: "launching fx-sales… waiting
+ * for live registration… raising intent…"). It rides a {@link MessageKind.Progress}
+ * envelope correlated to the invocation's request id, flowing router → kernel → bridge
+ * back along the SAME ingress correlation the eventual response takes, but without
+ * settling it. The fields map straight onto MCP's `notifications/progress`
+ * (`progress`, `total?`, `message?`).
+ *
+ * Progress is deliberately ADVISORY, never load-bearing: emitters bound and throttle
+ * it (see ProgressReporter), the bus drops it rather than queueing under back-pressure,
+ * and a client that sent no `progressToken` sees exactly today's behaviour because the
+ * bridge simply never relays it. Because it is a distinct, additive envelope kind, an
+ * old router/kernel that never emits it — or an old bridge that never consumes it —
+ * stays fully compatible.
+ */
+export const InvocationProgressSchema = z.object({
+  type: z.literal(INVOCATION_PROGRESS_TYPE),
+  /** Monotonically increasing progress counter (MCP requires it strictly increase). */
+  progress: z.number(),
+  /** Optional known total; omitted for open-ended narration. */
+  total: z.number().optional(),
+  /** Human-readable stage description, e.g. "launching fx-sales…". */
+  message: z.string().optional(),
+});
+export type InvocationProgress = z.infer<typeof InvocationProgressSchema>;
+
 /** Request on `platform/kernel/query`: which live instances handle this intent? */
 export const KernelQueryHandlersSchema = z.object({
   type: z.literal('kernel.query.handlers'),

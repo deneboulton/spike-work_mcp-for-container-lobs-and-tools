@@ -177,6 +177,67 @@ describe('PlatformBus', () => {
     expect(received).toEqual(['queued-while-down']);
   });
 
+  it('delivers interim progress to the requester, in order, before the response', async () => {
+    const hub = new MemoryHub();
+    const { bus: a } = makeBus(hub, 'app-a');
+    const { bus: b } = makeBus(hub, 'app-b');
+    await a.start();
+    await b.start();
+
+    b.handleRequests('t/work', (_payload, env) => {
+      // Emit two interim frames on the request's correlation, then answer.
+      b.reportProgress(env, { stage: 1 });
+      b.reportProgress(env, { stage: 2 });
+      return { done: true };
+    });
+
+    const progress: unknown[] = [];
+    const result = await a.request('t/work', {}, { onProgress: (p) => progress.push(p) });
+
+    expect(result).toEqual({ done: true });
+    expect(progress).toEqual([{ stage: 1 }, { stage: 2 }]);
+  });
+
+  it('drops progress that arrives after the request already settled', async () => {
+    const hub = new MemoryHub();
+    const { bus: a } = makeBus(hub, 'app-a');
+    const { bus: b } = makeBus(hub, 'app-b');
+    await a.start();
+    await b.start();
+
+    let captured: Parameters<Parameters<typeof b.handleRequests>[1]>[1] | undefined;
+    b.handleRequests('t/x', (_p, env) => {
+      captured = env;
+      return 'ok';
+    });
+
+    const progress: unknown[] = [];
+    const result = await a.request('t/x', {}, { onProgress: (p) => progress.push(p) });
+    expect(result).toBe('ok');
+
+    // Late frame, emitted after the request resolved and left the pending map: a no-op.
+    b.reportProgress(captured!, { late: true });
+    await flush();
+    expect(progress).toEqual([]);
+  });
+
+  it('a request that passed no onProgress silently ignores progress and still settles', async () => {
+    const hub = new MemoryHub();
+    const { bus: a } = makeBus(hub, 'app-a');
+    const { bus: b } = makeBus(hub, 'app-b');
+    await a.start();
+    await b.start();
+
+    b.handleRequests('t/x', (_p, env) => {
+      b.reportProgress(env, { stage: 1 }); // no tracker on the other side — dropped
+      return 'ok';
+    });
+
+    // The compatibility guarantee: progress is advisory, so it neither throws nor
+    // interferes with the request settling normally.
+    await expect(a.request('t/x', {})).resolves.toBe('ok');
+  });
+
   it('rejects requests while disconnected instead of hanging', async () => {
     const hub = new MemoryHub();
     const { bus: a, transport: ta } = makeBus(hub, 'app-a');

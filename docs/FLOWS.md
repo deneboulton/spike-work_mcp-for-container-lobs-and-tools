@@ -183,6 +183,50 @@ fails with an actionable error and the router window shows a click-to-launch car
 the repeat call then follows the ordinary live-target flow. Under OpenFin the whole
 diagram runs in one call.
 
+### Progress narration during launch-on-intent
+
+What to notice: progress rides a **new, non-terminal envelope kind** (`progress`) back
+along the *same* correlation the eventual response takes — router → kernel → bridge —
+and the bridge relays it to MCP as `notifications/progress` **only if** the client
+attached a `progressToken`. It is purely advisory: bounded and throttled at the router,
+dropped (never queued) under back-pressure, and it never extends a deadline. A launch
+that takes seconds is the showcase; a fast call simply emits fewer frames (the throttle
+collapses closely-spaced stages).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant S as fx-sales (launching)
+
+    MCP->>B: tools/call create-fx-order {progressToken: 42, …}
+    B->>K: kernel.ingress {invocation}  (request id = req-1)
+    K->>R: router.route {invocation}    (request id = route-1)
+    R-->>K: progress[route-1] "received intent CreateFxOrder"
+    K-->>B: progress[req-1] (relayed verbatim)
+    B-->>MCP: notifications/progress {token 42, progress 1, "received…"}
+    R-->>K: progress[route-1] "launching fx-sales…"
+    K-->>B: progress[req-1]
+    B-->>MCP: notifications/progress {token 42, progress 2, "launching fx-sales…"}
+    Note over R,S: launch + poll for live registration<br/>("waiting…" emitted sparingly, ~1s, not per poll tick)
+    R-->>K: progress[route-1] "raising CreateFxOrder → fx-sales"
+    K-->>B: progress[req-1]
+    B-->>MCP: notifications/progress {token 42, progress N, "raising…"}
+    S-->>R: response {status: QUOTED}
+    R-->>K: response[route-1]  (terminal — settles the request)
+    K-->>B: response[req-1]
+    B-->>MCP: CallToolResult QUOTED
+```
+
+The kernel is a pure conduit: it forwards each router frame onto the bridge's ingress
+correlation without adding frames of its own. App-direct topology emits **no** progress
+by design — there is no launch, router, or extra hop to narrate. The same stage stream
+also feeds the MCP logging channel (below), so a client that turned logging up but sent
+no `progressToken` still sees the hop story as `notifications/message`.
+
 ## Resource lifecycle (demand-driven streaming)
 
 What to notice: the **data plane never touches the kernel** — listener counts,
@@ -281,4 +325,4 @@ resumes deliberately.
 | `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response (optionally a `platform.toolResult` wrapper carrying `resourceLinks`) |
 | `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request) |
 | `platform/broadcast/<type>` | publish | FDC3-style context broadcast (e.g. `demo.fx.instrument`) |
-| `platform/replies/<instanceId>` | response/error | every correlated reply, addressed to the requester's private inbox |
+| `platform/replies/<instanceId>` | response/error/**progress** | every correlated reply, addressed to the requester's private inbox. The `progress` kind is **non-terminal** interim narration (`invocation.progress {progress, total?, message}`) — zero or more may precede the single terminal response/error and never settle the request |

@@ -28,6 +28,7 @@ export * from './protocol/kernel.js';
 export { WsFrameSchema, type WsFrame } from './transport/wsFrames.js';
 
 // Utilities
+export { ProgressReporter, type ProgressReporterOptions } from './progress.js';
 export { PlatformError, ErrorCodes, isPlatformError, type ErrorCode, type SerializedError } from './errors.js';
 export { withRetry, withTimeout, backoffDelay, sleep, DEFAULT_RETRY, type RetryOptions, type BackoffOptions } from './retry.js';
 export { TypedEmitter, type Unsubscribe } from './events.js';

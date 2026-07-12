@@ -100,6 +100,7 @@ builder.Services.AddSingleton<IResourceCoordinator, ResourceCoordinator>();
 builder.Services.AddSingleton<IControlPlane, ControlPlane>();
 builder.Services.AddSingleton<McpSessionRegistry>();
 builder.Services.AddSingleton<BridgeNotifier>();
+builder.Services.AddSingleton<McpLogForwarder>();
 builder.Services.AddSingleton<WebSocketHubHandler>();
 builder.Services.AddHostedService<BridgeWorker>();
 
@@ -116,6 +117,10 @@ builder.Services
         {
             Tools = new ToolsCapability { ListChanged = true },
             Resources = new ResourcesCapability { Subscribe = true, ListChanged = true },
+            // Declaring logging lets clients call logging/setLevel; the bridge then
+            // narrates its registration/invocation lifecycle as notifications/message,
+            // filtered per session by the level each client asked for (McpLogForwarder).
+            Logging = new LoggingCapability(),
         };
         mcp.ServerInstructions =
             "Tools and resources on this server are provided dynamically by frontend apps " +
@@ -131,8 +136,14 @@ builder.Services
         {
             var sessions = context.RequestServices.GetRequiredService<McpSessionRegistry>();
             var coordinator = context.RequestServices.GetRequiredService<IResourceCoordinator>();
+            var logForwarder = context.RequestServices.GetRequiredService<McpLogForwarder>();
+            var bridgeOptions = context.RequestServices.GetRequiredService<BridgeOptions>();
             var log = context.RequestServices.GetRequiredService<ILogger<Program>>();
             var sessionId = sessions.Add(server);
+            // Register the session with the log forwarder and hand it the session-start
+            // facts (topology/transport) — the first entry in the hop story a client sees
+            // once it turns logging up.
+            logForwarder.OnSessionStarted(sessionId, bridgeOptions.Transport, bridgeOptions.Topology);
             log.LogInformation("mcp session {Session} started ({ClientHost})", sessionId, context.Connection.RemoteIpAddress);
             try
             {
@@ -141,6 +152,7 @@ builder.Services
             finally
             {
                 sessions.Remove(sessionId);
+                logForwarder.OnSessionEnded(sessionId);
                 // Never leak channel listener counts when a client vanishes mid-subscription.
                 coordinator.DropSession(sessionId);
                 log.LogInformation("mcp session {Session} ended", sessionId);
@@ -169,7 +181,26 @@ builder.Services
     .WithCallToolHandler(async (ctx, ct) =>
     {
         var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
-        var outcome = await catalog.CallAsync(ctx.Params!.Name, ctx.Params.Arguments, ct);
+        var logForwarder = ctx.Services!.GetRequiredService<McpLogForwarder>();
+        var bridgeOptions = ctx.Services!.GetRequiredService<BridgeOptions>();
+        var relayLog = ctx.Services!.GetRequiredService<ILogger<McpProgressRelay>>();
+
+        // Relay interim hop narration two ways: notifications/progress when the client
+        // sent a progressToken, and the MCP logging channel always (see McpProgressRelay).
+        // We always pass a sink to the catalog — the kernel narrates unconditionally and
+        // the relay decides per-lens what to surface. Progress never extends the deadline.
+        var progress = new McpProgressRelay(
+            ctx.Server,
+            ctx.Params!.ProgressToken,
+            logForwarder,
+            TimeSpan.FromMilliseconds(bridgeOptions.ProgressThrottleMs),
+            relayLog);
+
+        logForwarder.ToolDispatched(ctx.Params.Name);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, ct);
+        var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
         // Text block first, then any resource_link blocks the handler attached: an agent
         // that placed an order can follow the link straight to the desk's blotter/RFQ
         // resource and subscribe for the fill, without knowing the URI a priori.
@@ -226,9 +257,12 @@ builder.Services
     .WithSubscribeToResourcesHandler((ctx, ct) =>
     {
         var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
+        var logForwarder = ctx.Services!.GetRequiredService<McpLogForwarder>();
+        var sessionId = ctx.Server.SessionId ?? "unknown";
         try
         {
-            coordinator.Subscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
+            coordinator.Subscribe(ctx.Params!.Uri!, sessionId);
+            logForwarder.ResourceSubscribed(ctx.Params.Uri!, sessionId);
         }
         catch (McpBridge.Core.Protocol.PlatformBusException ex)
         {
@@ -239,7 +273,20 @@ builder.Services
     .WithUnsubscribeFromResourcesHandler((ctx, ct) =>
     {
         var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
-        coordinator.Unsubscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
+        var logForwarder = ctx.Services!.GetRequiredService<McpLogForwarder>();
+        var sessionId = ctx.Server.SessionId ?? "unknown";
+        coordinator.Unsubscribe(ctx.Params!.Uri!, sessionId);
+        logForwarder.ResourceUnsubscribed(ctx.Params.Uri!, sessionId);
+        return ValueTask.FromResult(new EmptyResult());
+    })
+    .WithSetLoggingLevelHandler((ctx, ct) =>
+    {
+        // Honour the client's requested minimum level for its session. The SDK also
+        // tracks this on McpServer.LoggingLevel; we keep our own per-session copy in the
+        // forwarder so filtering stays a pure Core decision (SessionLogRouter).
+        var logForwarder = ctx.Services!.GetRequiredService<McpLogForwarder>();
+        var sessionId = ctx.Server.SessionId ?? "unknown";
+        logForwarder.SetLevel(sessionId, ctx.Params!.Level);
         return ValueTask.FromResult(new EmptyResult());
     });
 

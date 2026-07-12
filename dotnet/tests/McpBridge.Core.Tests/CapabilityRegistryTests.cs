@@ -25,6 +25,37 @@ public class CapabilityRegistryTests
     }
 
     [Fact]
+    public void Raises_granular_lifecycle_events_for_register_unregister_and_evict()
+    {
+        var time = new FakeTimeProvider();
+        var registry = NewRegistry(time);
+        var events = new List<RegistryLifecycleEvent>();
+        registry.Lifecycle += events.Add;
+
+        registry.Register(FxTraderRegistration("inst-1"), "s1");
+        registry.Register(FxTraderRegistration("inst-1"), "s1"); // idempotent no-op → no event
+        registry.Unregister("fx-trader", "inst-1");
+
+        registry.Register(FxTraderRegistration("inst-2"), "s1");
+        time.Advance(TimeSpan.FromMinutes(1));
+        registry.Sweep(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(
+            [
+                RegistryLifecycleKind.Registered,
+                RegistryLifecycleKind.Unregistered,
+                RegistryLifecycleKind.Registered,
+                RegistryLifecycleKind.Evicted,
+            ],
+            events.Select(e => e.Kind));
+        // The register event carries the accepted counts the log narration reports.
+        var registered = events[0];
+        Assert.Equal("fx-trader", registered.AppId);
+        Assert.Equal(2, registered.ToolCount);
+        Assert.Equal(1, registered.ResourceCount);
+    }
+
+    [Fact]
     public void Rejects_invalid_items_but_keeps_the_valid_ones()
     {
         var registry = NewRegistry();

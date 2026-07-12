@@ -27,7 +27,18 @@ public sealed record ResolvedInvocation
 
 public interface IInvocationDispatcher
 {
-    Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct);
+    /// <summary>
+    /// Deliver the resolved invocation and await the correlated reply.
+    ///
+    /// <paramref name="progress"/> is an optional, advisory sink for interim hop
+    /// narration (the neutral <see cref="InvocationProgress"/> shape — no MCP SDK here;
+    /// the Server layer maps it to <c>notifications/progress</c>). Only the kernel
+    /// topology has hops to narrate, so only <see cref="KernelIngressDispatcher"/> ever
+    /// reports; <see cref="DirectInvocationDispatcher"/> ignores it by design (app-direct
+    /// raises the intent itself — there is no launch, no router, nothing to report). A
+    /// null sink, or a caller that never wired one, is the exact pre-progress behaviour.
+    /// </summary>
+    Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct);
 }
 
 /// <summary>
@@ -38,8 +49,12 @@ public interface IInvocationDispatcher
 /// </summary>
 public sealed class DirectInvocationDispatcher(IBusConnection bus) : IInvocationDispatcher
 {
-    public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct)
+    public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
+        // App-direct emits NO progress by design: there is no kernel/router hop to
+        // narrate — the bridge raises the intent or hits the request topic itself, in
+        // one bus round-trip. That asymmetry with the kernel topology is intentional and
+        // documented (ARCHITECTURE.md), so `progress` is deliberately unused here.
         return invocation.Binding.Type switch
         {
             "intent" => RaiseIntentAsync(invocation, ct),
@@ -87,7 +102,7 @@ public sealed class KernelIngressDispatcher(IBusConnection bus) : IInvocationDis
 {
     private static readonly TimeSpan OuterGrace = TimeSpan.FromMilliseconds(500);
 
-    public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct)
+    public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
         var message = new KernelIngressMessage
         {
@@ -106,6 +121,25 @@ public sealed class KernelIngressDispatcher(IBusConnection bus) : IInvocationDis
                 TimeoutMs = (int)invocation.Timeout.TotalMilliseconds,
             },
         };
-        return bus.RequestAsync(Topics.KernelIngress, message, invocation.Timeout + OuterGrace, ct);
+
+        // When no one is listening for progress, use the plain overload — zero added
+        // work on the hot path. Otherwise adapt the bus's JsonElement progress frames
+        // into the neutral InvocationProgress shape the caller wants. Progress arrives
+        // on the SAME ingress correlation as the eventual response (kernel → bridge),
+        // and the bus routes it to this onProgress sink without settling the request.
+        if (progress is null)
+        {
+            return bus.RequestAsync(Topics.KernelIngress, message, invocation.Timeout + OuterGrace, ct);
+        }
+        return bus.RequestAsync(
+            Topics.KernelIngress,
+            message,
+            invocation.Timeout + OuterGrace,
+            onProgress: frame =>
+            {
+                var parsed = PlatformJson.Deserialize<InvocationProgress>(frame);
+                if (parsed is not null) progress.Report(parsed);
+            },
+            ct);
     }
 }

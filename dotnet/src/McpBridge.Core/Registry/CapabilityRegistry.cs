@@ -14,6 +14,23 @@ public sealed record RegisteredApp
 
 public sealed record RegistryChange(bool ToolsChanged, bool ResourcesChanged);
 
+/// <summary>What happened to an instance's registration.</summary>
+public enum RegistryLifecycleKind { Registered, Unregistered, Evicted }
+
+/// <summary>
+/// A granular registration-lifecycle event, distinct from <see cref="RegistryChange"/>
+/// (which only says "the MCP surface moved"). This one names the app, the instance, and
+/// what happened, so the MCP logging channel can narrate "app registered / unregistered
+/// / evicted" without the hot-path registry needing to know the SDK exists. Counts are
+/// the accepted tool/resource totals at the moment of the event.
+/// </summary>
+public sealed record RegistryLifecycleEvent(
+    RegistryLifecycleKind Kind,
+    string AppId,
+    string InstanceId,
+    int ToolCount,
+    int ResourceCount);
+
 /// <summary>
 /// Live capability state as its consumers see it. The seam exists for the same
 /// reason as <see cref="Bus.IBusConnection"/>: the catalog, coordinator and control
@@ -25,6 +42,13 @@ public interface ICapabilityRegistry
 {
     /// <summary>Raised whenever a mutation actually alters the MCP surface.</summary>
     event Action<RegistryChange>? Changed;
+
+    /// <summary>
+    /// Raised alongside <see cref="Changed"/> with the granular register/unregister/evict
+    /// detail the MCP logging channel narrates. Advisory: unlike <see cref="Changed"/>,
+    /// nothing structural depends on it, so a missed subscriber loses a log line, not state.
+    /// </summary>
+    event Action<RegistryLifecycleEvent>? Lifecycle;
 
     RegistrationAck Register(CapabilityRegistration registration, string bridgeSessionId);
 
@@ -56,6 +80,7 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
     private readonly ConcurrentDictionary<string, RegisteredApp> _byInstance = new();
 
     public event Action<RegistryChange>? Changed;
+    public event Action<RegistryLifecycleEvent>? Lifecycle;
 
     public RegistrationAck Register(CapabilityRegistration registration, string bridgeSessionId)
     {
@@ -106,6 +131,9 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
                 "registered {AppId}/{InstanceId}: {Tools} tool(s), {Resources} resource(s)",
                 registration.AppId, Shorten(registration.InstanceId), acceptedTools.Count, acceptedResources.Count);
             Changed?.Invoke(new RegistryChange(true, true));
+            Lifecycle?.Invoke(new RegistryLifecycleEvent(
+                RegistryLifecycleKind.Registered, registration.AppId, registration.InstanceId,
+                acceptedTools.Count, acceptedResources.Count));
         }
 
         return new RegistrationAck
@@ -130,10 +158,13 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
 
     public void Unregister(string appId, string instanceId)
     {
-        if (_byInstance.TryRemove(instanceId, out _))
+        if (_byInstance.TryRemove(instanceId, out var removed))
         {
             log.LogInformation("unregistered {AppId}/{InstanceId}", appId, Shorten(instanceId));
             Changed?.Invoke(new RegistryChange(true, true));
+            Lifecycle?.Invoke(new RegistryLifecycleEvent(
+                RegistryLifecycleKind.Unregistered, appId, instanceId,
+                removed.Registration.Tools.Count, removed.Registration.Resources.Count));
         }
     }
 
@@ -150,6 +181,9 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
                 log.LogWarning(
                     "evicted {AppId}/{InstanceId} (no heartbeat since {LastSeen:O})",
                     app.Registration.AppId, Shorten(instanceId), app.LastSeen);
+                Lifecycle?.Invoke(new RegistryLifecycleEvent(
+                    RegistryLifecycleKind.Evicted, app.Registration.AppId, instanceId,
+                    app.Registration.Tools.Count, app.Registration.Resources.Count));
             }
         }
         if (evicted > 0)

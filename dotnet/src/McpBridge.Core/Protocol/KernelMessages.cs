@@ -18,6 +18,34 @@ public static class KernelMessageTypes
 {
     public const string Ingress = "kernel.ingress";
     public const string Registry = "kernel.registry";
+    public const string InvocationProgress = "invocation.progress";
+}
+
+/// <summary>
+/// Interim progress for an in-flight invocation — the upstream "hop narration" of a
+/// multi-second call (launch-on-intent is the showcase). It arrives on a
+/// <see cref="MessageKind.Progress"/> envelope correlated to the bridge's own ingress
+/// request, having flowed router → kernel → bridge back along the SAME correlation the
+/// eventual response takes, without settling it. Fields map straight onto MCP's
+/// <c>notifications/progress</c>.
+///
+/// The bridge only ever CONSUMES this (it originates ingress; the kernel/router emit),
+/// so it is never a discriminator hot path here — but the type property IS serialized
+/// (expression-bodied, per house rule) and mirrored for the golden-JSON tests, and it
+/// is ignored on the deserialize path. Mirrors the TS <c>InvocationProgressSchema</c>.
+/// </summary>
+public sealed record InvocationProgress
+{
+    [JsonPropertyName("type")] public string Type => KernelMessageTypes.InvocationProgress;
+
+    /// <summary>Monotonically increasing progress counter (MCP requires it increase).</summary>
+    public required double Progress { get; init; }
+
+    /// <summary>Optional known total; omitted for open-ended narration.</summary>
+    public double? Total { get; init; }
+
+    /// <summary>Human-readable stage description, e.g. "launching fx-sales…".</summary>
+    public string? Message { get; init; }
 }
 
 /// <summary>

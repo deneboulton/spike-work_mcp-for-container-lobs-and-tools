@@ -64,6 +64,23 @@ public sealed record BridgeOptions
     [Range(250, 30_000)]
     public int SnapshotTimeoutMs { get; init; } = 3_000;
 
+    /// <summary>
+    /// Minimum gap between two <c>notifications/progress</c> the bridge relays to one MCP
+    /// session (latest-wins throttle). A second line of defence on top of the router's own
+    /// throttling, so a chatty upstream can never flood a session. Progress is advisory, so
+    /// frames dropped by this throttle are simply not sent — never queued.
+    /// </summary>
+    [Range(0, 10_000)]
+    public int ProgressThrottleMs { get; init; } = 100;
+
+    /// <summary>
+    /// Default minimum MCP log level a session is held to until it sends
+    /// <c>logging/setLevel</c>. "warning" keeps the channel quiet (warnings/errors only)
+    /// until a client opts into the info/debug hop story. One of the eight MCP severities.
+    /// </summary>
+    [Required, AllowedValues("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")]
+    public string McpLogLevel { get; init; } = "warning";
+
     /// <summary>OpenFin runtime version channel used by the .NET adapter (container mode).</summary>
     public string OpenFinRuntimeVersion { get; init; } = "stable";
     /// <summary>Optional OpenFin RVM licence key used when starting the runtime.</summary>

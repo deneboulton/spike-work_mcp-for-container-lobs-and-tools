@@ -282,14 +282,14 @@ exactly as written up). Suites: 52 vitest / 55 xunit.
   two primitives together in one hop. Docs: FLOWS.md tool-call diagram gains the
   link on the return leg + README use case ("place order → follow the returned
   link → watch the fill land").
-- [ ] **MCP logging channel** — forward the correlated hop story to the client
+- [x] **MCP logging channel** — forward the correlated hop story to the client
   via `notifications/message`, honouring `logging/setLevel` per session. Source
   is the same lifecycle events Serilog already captures (seam: an
   `IMcpLogForwarder` fed alongside — NOT instead of — the Serilog pipeline).
   Deliberate scope: registration/invocation lifecycle only; per-envelope hot
   paths stay silent by design (see the Serilog decision above). Docs: README
   "watch the hops from inside the client" example.
-- [ ] **Progress — upstream hop narration** — when the client sends a
+- [x] **Progress — upstream hop narration** — when the client sends a
   `progressToken`, stream `notifications/progress` for multi-second calls;
   launch-on-intent is the showcase ("launching fx-sales… waiting for live
   registration… raising intent…"). This is a genuinely new message class: an

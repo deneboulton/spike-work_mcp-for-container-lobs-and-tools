@@ -25,6 +25,13 @@ public sealed record ToolCallOutcome
     public JsonElement? Structured { get; init; }
     /// <summary>Resource links the handler attached, surfaced as resource_link content blocks.</summary>
     public IReadOnlyList<ResourceLink> ResourceLinks { get; init; } = [];
+    /// <summary>
+    /// Which app (or launch target) the catalog resolved the call to, when it got far
+    /// enough to pick one. Null for a pre-dispatch failure (unknown/ambiguous tool).
+    /// Carried purely so the Server layer can name the target in its MCP log narration —
+    /// it is NOT part of the MCP result surface.
+    /// </summary>
+    public string? AnsweredBy { get; init; }
 }
 
 /// <summary>
@@ -46,7 +53,18 @@ public sealed record ToolCallOutcome
 public interface IToolCatalog
 {
     IReadOnlyList<CatalogTool> List();
+
+    /// <summary>Execute a tool call (no progress narration — the pre-Stage-3 behaviour).</summary>
     Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct);
+
+    /// <summary>
+    /// Execute a tool call, additionally surfacing interim hop narration through
+    /// <paramref name="progress"/> (see <see cref="IInvocationDispatcher"/>): the Server
+    /// layer supplies a sink so it can relay <c>notifications/progress</c> and MCP log
+    /// lines, and only the kernel topology ever reports through it. A null sink is exactly
+    /// the other overload.
+    /// </summary>
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct);
 }
 
 public sealed class ToolCatalog(
@@ -107,7 +125,10 @@ public sealed class ToolCatalog(
         }).ToList();
     }
 
-    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct)
+    public Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct) =>
+        CallAsync(name, arguments, progress: null, ct);
+
+    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
         var providers = GroupByName().FirstOrDefault(g => g.Name == name).Providers;
         if (providers is null || providers.Count == 0)
@@ -185,13 +206,15 @@ public sealed class ToolCatalog(
                 TargetAppId = targetAppId ?? provider.App.AppId,
                 TargetInstanceId = targetInstanceId,
                 Timeout = timeout,
-            }, ct).ConfigureAwait(false);
+            }, progress, ct).ConfigureAwait(false);
 
             // A handler may wrap its result to attach resource_link content blocks (e.g.
             // create-fx-order pointing the agent at the desk blotter). Unwrap first, so
             // outputSchema validation and structuredContent see the STRUCTURED result,
-            // not the envelope. A bare (unwrapped) result is the legacy path — everything
-            // below treats it identically once unwrapped.
+            // not the envelope. A bare (unwrapped) result is NOT deprecated — it is the
+            // permanent wire-compat path for apps that attach no links (both shapes are
+            // current MCP 2025-11-25); everything below treats them identically once
+            // unwrapped.
             var (result, resourceLinks) = UnwrapResult(raw);
 
             // Outputs are a contract too: when the app registered an outputSchema, the
@@ -217,6 +240,7 @@ public sealed class ToolCatalog(
                 Text = JsonSerializer.Serialize(result, PlatformJson.Options),
                 Structured = result,
                 ResourceLinks = resourceLinks,
+                AnsweredBy = answeredBy,
             };
         }
         catch (PlatformBusException ex)
@@ -230,7 +254,7 @@ public sealed class ToolCatalog(
                 ErrorCodes.Disconnected =>
                     "the platform bus is currently disconnected; try again shortly",
                 _ => $"{ex.Code}: {ex.Message}",
-            });
+            }) with { AnsweredBy = target };
         }
     }
 

@@ -335,9 +335,20 @@ export class KernelControlPlane {
     // Hand delivery to the Interop Router. The hop margin keeps the deadline
     // hierarchy strict (caller > kernel > router > app) so the most specific
     // timeout error is the one that surfaces.
+    //
+    // Progress relay: the router narrates delivery stages back to us as interim
+    // frames on this request's correlation; we forward each one up the SAME ingress
+    // correlation to the satellite (the bridge), correlated to ITS request id. The
+    // kernel is a pure conduit here — it adds no frames of its own and re-uses the
+    // router's throttling/bounding. Old routers simply never emit these, so the
+    // relay is dormant with no compatibility cost, and the −250ms hop margin is
+    // unaffected (progress never extends a deadline).
     const routeRequest: RouterRoute = { type: 'router.route', invocation };
     const budget = (invocation.timeoutMs ?? 10_000) - 250;
-    return this.bus.request(KernelTopics.routerRoute, routeRequest, { timeoutMs: Math.max(budget, 500) });
+    return this.bus.request(KernelTopics.routerRoute, routeRequest, {
+      timeoutMs: Math.max(budget, 500),
+      onProgress: (frame) => this.bus.reportProgress(env, frame),
+    });
   }
 
   private handleQuery(payload: unknown): KernelQueryHandlersResponse {
