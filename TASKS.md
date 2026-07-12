@@ -193,6 +193,25 @@ Sweep of the .NET side for resource lifetimes and seam discipline:
 
 Suites after the pass: 47 xunit + 42 vitest green.
 
+### Logging provider: Serilog (2026-07-12)
+
+`AddSimpleConsole` was the last non-prod-like piece of the hosting story. Replaced
+with Serilog (canonical two-stage bootstrap: minimal logger from line one so even
+ValidateOnStart failures get captured, then the config-driven logger via
+`AddSerilog(ReadFrom.Configuration)`), console + rolling file sinks
+(`logs/mcp-bridge-<date>.log`, 7-day retention), levels/sinks owned by
+appsettings.json so ops can change them without a recompile, and
+`Log.CloseAndFlush()` on the way out so tail-of-life events — the ones that explain
+an exit — actually hit the file. Verified live: structured file written, readyz
+healthy, apps re-registered through the kernel onto the new session.
+
+The point worth noticing: **zero Core changes**. Every class takes `ILogger<T>`;
+the provider swap happened entirely in the composition root — which is the whole
+argument for logging against the abstraction. Related deliberate decision: the
+per-envelope hot paths do not log at all (by design), so `[LoggerMessage]`
+source-generated logging would buy nothing here; it becomes worth it the day a
+per-message log is unavoidable.
+
 ### Known dev-mode caveat
 
 Browser popup blockers eat `window.open` launches that have no user gesture (an

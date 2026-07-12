@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
+using Serilog;
 
 // ============================================================================
 // McpBridge.Server — composition root.
@@ -33,13 +34,24 @@ using ModelContextProtocol.Protocol;
 // by MCP session id, wired up in RunSessionHandler below.
 // ============================================================================
 
+// Serilog in two stages (the canonical bootstrap): a minimal logger exists from the
+// very first line so configuration/DI failures — the ones ValidateOnStart throws —
+// are captured somewhere, then the real config-driven logger replaces it once the
+// host is built. Serilog rather than bare MEL providers because a desktop-installed
+// bridge needs what MEL deliberately doesn't ship: a rolling file sink support can
+// pull, and sink/level configuration ops can change in appsettings.json without a
+// recompile. Note what did NOT change: every class in Core still takes ILogger<T> —
+// the provider swap is invisible outside this file, which is the entire argument
+// for logging against the abstraction.
+Log.Logger = new LoggerConfiguration()
+    .WriteTo.Console()
+    .CreateBootstrapLogger();
+
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Logging.AddSimpleConsole(o =>
-{
-    o.SingleLine = true;
-    o.TimestampFormat = "HH:mm:ss.fff ";
-});
+builder.Services.AddSerilog((services, lc) => lc
+    .ReadFrom.Configuration(builder.Configuration)
+    .ReadFrom.Services(services));
 
 // Options pattern with eager validation: a bad Bridge section (unknown transport,
 // nonsensical timeouts) kills the process at startup instead of surfacing as a
@@ -245,6 +257,22 @@ app.MapGet("/readyz", (IBusConnection bus, ICapabilityRegistry registry, ILaunch
         })
         : Results.Json(new { status = "bus disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable));
 
-app.Run();
+try
+{
+    app.Run();
+}
+catch (Exception ex)
+{
+    // Startup failures (bad Bridge section, port in use) land in the bootstrap
+    // logger — a process that dies before logging anything is a support nightmare.
+    Log.Fatal(ex, "bridge terminated unexpectedly");
+    throw;
+}
+finally
+{
+    // Flush the file sink; buffered tail-of-life events are exactly the ones that
+    // explain why the process exited.
+    Log.CloseAndFlush();
+}
 
 public partial class Program;
