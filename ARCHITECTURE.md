@@ -195,21 +195,48 @@ Capabilities leave the surface as deliberately as they join it:
 ## Production adaptation: the kernel topology
 
 The production container this demo may graduate into has an always-on hidden OpenFin
-window ("kernel") acting as orchestrator. The demo's *direct* model — every app talks
-to the bridge itself — becomes the kernel-less dev mode; in production the kernel
-slots in as an aggregation tier without disturbing the bridge core:
+window ("kernel") acting as orchestrator, plus two more pieces that shape the
+adaptation: a **hosted app registry** (JSON describing every hostable app, including
+which named intents each can handle) and a second long-lived hidden window, the
+**Interop Router**, which receives interop messages on topics first and routes them to
+supporting views — including opening a view that isn't open yet. The kernel also
+accepts ingress from satellite .NET apps (intent-like requests), validating an API key
+before raising anything properly on topics.
+
+The demo's *direct* model — every app talks to the bridge itself — becomes the
+kernel-less dev mode; in production the pieces slot in without disturbing the bridge
+core:
 
 - **Registration**: apps register capabilities with the kernel; the kernel forwards a
   consolidated registry to the bridge over one bus link. Liveness becomes authoritative
   (the kernel *knows* when a view closes — exact, immediate eviction) and the
   heartbeat/TTL + `bridge.hello`/`bridge.resync` machinery demotes to a backstop on the
   single bridge↔kernel connection instead of N app connections.
-- **Invocation**: today's `intent`/`request` bindings keep working unchanged (the bridge
-  raises on the platform protocol; apps built on @platform/platform answer directly —
-  zero extra hops). A third binding type — `fdc3` — lets the kernel translate calls into
-  *native* `fdc3.raiseIntent` via the interop broker, reaching third-party FDC3 apps
-  that never adopted the platform lib, with resolver UI and context groups. The
-  discriminated binding union is the seam that lets both coexist.
+- **Ingress**: from the kernel's point of view the MCP bridge is just another satellite
+  .NET app, so it attaches through the *existing* API-key-validated ingress rather than
+  a bespoke privileged channel. The key check covers the inbound (raise) direction;
+  registration flow is the reverse direction (kernel pushes surface changes to the
+  bridge). The bridge keeps its own validation layers regardless — defence in depth,
+  not a substitute.
+- **Delivery**: intent routing belongs to the Interop Router, not the kernel — a raise
+  entering via validated ingress joins the same pipeline every interop message takes.
+  This is also where a `fdc3` binding type would live (translating to native
+  `fdc3.raiseIntent` for third-party FDC3 apps that never adopted the platform lib).
+  One integration decision to preserve: the bridge's multi-provider `targetAppId`
+  resolution lets the *agent* choose the resolver, so the Router must honour an
+  explicit target hint instead of applying its own resolver UI to bridge-originated
+  raises.
+- **App registry — launch metadata, not registration**: it is tempting to make the
+  registry the static source of tool/resource registrations, but live ad-hoc
+  registration should stay authoritative for the MCP surface. Two reasons. First,
+  *schema fidelity*: input/output schemas live in the deployed app code; a registry
+  copy inevitably drifts (version skew), and this design's whole validation story
+  hinges on the bridge holding the schema the running app actually declared. Second,
+  *reachability honesty*: a static surface claims callable things that may not be
+  reachable — exactly the class of lie the heartbeat/TTL machinery exists to prevent.
+  Where the registry *does* earn a place is as launch metadata: it knows which intents
+  a not-yet-open app could handle, and the Interop Router knows how to open it. That
+  combination enables a **latent capability tier** — see below.
 - **Policy**: the kernel is the container-side enforcement point for which capabilities
   may be exposed to an AI agent at all (entitlements/allowlist), complementing the
   bridge's schema validation at the desktop trust boundary.
@@ -217,6 +244,15 @@ slots in as an aggregation tier without disturbing the bridge core:
   whole-surface event — which is exactly what the resource coordinator's provider-loss
   semantics were built for: MCP subscriptions stay armed across the blip and streams
   resume when the kernel re-registers the surface.
+
+**Candidate follow-on demo — launch-on-intent (latent capabilities):** an MCP call
+targets an intent the registry says a closed app can handle → Interop Router opens the
+view → the app boots and performs live registration (bringing its authoritative
+schemas) → the pending call proceeds against the now-live surface. The registry's
+metadata acts as a routing hint, never a contract: full-fidelity tools only exist once
+the app itself has registered. Exposure could be coarse (a single `launch-app` tool,
+or annotating merged tools with "can be launched to handle") so the MCP surface never
+promises schemas it hasn't seen.
 
 Everything on the .NET side (registry, tool catalog with input/output schema
 enforcement, resource lifecycle, MCP session handling) is indifferent to *who* answers
