@@ -5,13 +5,12 @@ import {
   BLOTTER_URI,
   CREATE_FX_ORDER_INTENT,
   CreateFxOrderInput,
-  CreateFxOrderOutput,
+  CreateFxOrderResult,
   FX_ORDER_CONTEXT_TYPE,
   GetQuoteInput,
   GetQuoteOutput,
   INSTRUMENT_CONTEXT_TYPE,
   type BlotterRow,
-  type CreateFxOrderResult,
   type OrderDraft,
 } from '../domain/contracts.js';
 import { indicativeQuote, randomPair, round } from '../domain/market.js';
@@ -113,7 +112,7 @@ function wireIntentHandlers(client: PlatformClient): void {
       'intent',
       `${meta.intent} from ${meta.raisedBy}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} → ticket ${draft.orderId}`,
     );
-    const output: CreateFxOrderResult = CreateFxOrderOutput.parse({
+    const output: CreateFxOrderResult = CreateFxOrderResult.parse({
       orderId: draft.orderId,
       status: 'PENDING_APPROVAL',
       deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
@@ -146,7 +145,7 @@ function registerCapabilities(client: PlatformClient): void {
       'Populate the FX order ticket on the trading desk for trader approval. ' +
       'Returns the ticket id; the trade appears in the blotter once the trader approves.',
     input: CreateFxOrderInput,
-    output: CreateFxOrderOutput,
+    output: CreateFxOrderResult,
     timeoutMs: 10_000,
     // Annotation hints for client permission UX. Placing an order mutates desk state
     // (a ticket is created and a human is prompted), so it is NOT read-only. It is NOT

@@ -50,26 +50,65 @@ recorded with the why). Nothing here is a bug.
    (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
    regression from fail-fast-with-candidates).
 
-2. **Asymmetric output-schema enforcement between the desks** (docs audit,
-   2026-07-12). fx-trader registers `CreateFxOrderOutput` and gets bridge-side output
-   validation; fx-sales registers no output schema, so its `QUOTED` result is
-   unvalidated. Legitimate demo variety, but if app teams copy the pattern, decide
-   whether declaring an output schema should be *recommended* or *required* platform
-   guidance (APP-TEAMS.md currently documents both behaviours without prescribing).
+   *Making more of OpenFin for the MCP linking* (added on request, 2026-07-12) —
+   what the container itself offers each layer of the linking, beyond delivery:
 
-3. **Status vocabulary is three local conventions, not one contract** (docs audit,
-   2026-07-12). `PENDING_APPROVAL` (trader output schema), `FILLED`/`REJECTED`
-   (blotter rows), `QUOTED` (sales bare result) are defined in three unrelated
-   places. Fine at demo scale; at platform scale, decide whether order-shaped
-   intents should share a published status contract that skills and agent guidance
-   can rely on (the fx-trader SKILL.md currently groups them by origin to avoid
-   implying one enum).
+   - **Attested identity.** The IAB and Channels APIs stamp every message with the
+     sender's runtime identity (`uuid`/`name`). Our envelope `source` anti-spoof
+     check and the kernel's delegated-trust inversion are honour-system claims over
+     the dev WebSocket; under OpenFin they become container-enforced facts —
+     capability registration gains provenance the platform did not have to build.
+   - **The kernel as interop-broker override.** OpenFin platforms may override the
+     interop broker (`interopOverride`). Instead of the kernel sitting *beside* the
+     fabric listening on topics, it can *be* the broker — every `raiseIntent` and
+     context flow passes through it natively, which is exactly the ingress/policy
+     choke point, without inventing bus topics for it.
+   - **Lifecycle as liveness.** Named events (`window-closed`, `view-destroyed`,
+     `window-not-responding`) replace heartbeats/TTL as the eviction trigger:
+     immediate, event-driven, and immune to the frozen-tab/bfcache-zombie class the
+     current heartbeat machinery exists to defend against.
+   - **Channels API vs FDC3 PrivateChannels for demand-driven resources.** The
+     spike should compare both: OpenFin Channels give the provider
+     `client-connected`/`client-disconnected` with per-client identity (a richer
+     0→1/→0 signal than PrivateChannel's `onAddContextListener`/`onUnsubscribe`),
+     at the price of being OpenFin-proprietary where PrivateChannels are portable
+     FDC3. Either way the bridge stays the only subscriber-count authority the MCP
+     side sees.
+   - **Manifest intents as the launch directory.** FDC3 app-directory records /
+     manifest `intents` declarations can feed the LaunchDirectory instead of our
+     hand-hosted `app-registry.json` — one source of truth the container already
+     owns. The standing rule is unchanged: directory entries are routing hints;
+     live registration is the schema authority.
+   - **Discovery mapping.** `findIntent`/`findIntentsByContext` are the native
+     `kernel.query.handlers`; `raiseIntent` with a target `AppIdentifier` carries
+     our `targetAppId` semantics — programmatic resolution, no resolver UI.
+   - **Snapshots for compound launch.** Launch-on-intent today opens one view; a
+     platform snapshot could materialise a *workspace* (ticket + blotter laid out
+     together) as the response to one MCP call — the launch card becomes a desk,
+     not a window.
 
-4. **Inline SVG icon sanitization is the client's job — verify the production
+2. **Inline SVG icon sanitization is the client's job — verify the production
    client does it** (Batch 1 review, 2026-07-12). The bridge forwards registrant
    icon `src` values (data-URI SVGs) verbatim per SEP-973; registrants are
    first-party today, but the production posture should confirm the consuming MCP
    client sanitizes or sandboxes SVG before inline render.
+
+### Decided (moved out of the queue)
+
+- **Output schemas are required guidance for intent tools** (decided 2026-07-12;
+  was: "asymmetric output-schema enforcement between the desks"). fx-sales now
+  registers an output contract like fx-trader, and APP-TEAMS.md prescribes it:
+  declare an output schema; the bridge enforces results against it, so MCP clients
+  can trust `structuredContent` regardless of which app answers.
+- **Order status is one published vocabulary, not three local conventions**
+  (decided 2026-07-12). `@demo/fx-contracts` publishes `OrderStatus`
+  (`PENDING_APPROVAL | QUOTED | FILLED | REJECTED`) and the single
+  `create-fx-order` output contract both desks register. The mechanical forcing
+  function: the bridge advertises ONE `outputSchema` for a merged tool (the primary
+  provider's) while validating each call against the answering provider's — so
+  same-named tools across desks must share an output contract, or the advertised
+  schema lies about runtime results. App *input* schemas deliberately stay
+  app-local; only the shared surface is shared.
 
 ```
 ┌─────────────────────────────  Desktop  ─────────────────────────────┐

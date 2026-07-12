@@ -88,8 +88,8 @@ client.registerIntentTool({
   description:
     'Populate the FX order ticket on the trading desk for trader approval. ' +
     'Returns the ticket id; the trade appears in the blotter once the trader approves.',
-  input: CreateFxOrderInput,     // zod — serialized to JSON Schema for the wire
-  output: CreateFxOrderOutput,   // zod — enforced against your response at the bridge
+  input: CreateFxOrderInput,     // zod — app-local, serialized to JSON Schema for the wire
+  output: CreateFxOrderResult,   // zod — the PUBLISHED contract from @demo/fx-contracts
   timeoutMs: 10_000,             // bridge-enforced invocation deadline
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   icons: [DESK_ICON],
@@ -100,8 +100,12 @@ client.registerIntentTool({
 
 - **`input` / `output`** are zod schemas. `input` **must resolve to an object schema**
   (the platform throws at registration if not) — MCP tool inputs are objects. `output`
-  is optional; if you declare one, the bridge validates your handler's structured
-  result against it before the client ever sees it (see the contract checklist).
+  is **required for intent tools**: declare it, and the bridge validates your handler's
+  structured result against it before the client ever sees it, so clients can trust
+  `structuredContent` instead of re-parsing prose. (The wire still *permits* omitting it
+  for a bare-text tool, but an intent tool that returns structured content without an
+  output schema ships an unenforced result — see the shared-output-contract note below
+  and the contract checklist.)
 - **`intent` + `contextType`**: the bridge raises `intent`, stamping the arguments with
   `contextType` as the FDC3 `type` discriminator. Your listener receives that context.
 - **`timeoutMs`** is the deadline the bridge enforces on the whole round trip. If your
@@ -264,6 +268,26 @@ compatible: returning a bare value stays valid, and the bridge validates only th
 (no `structured`) validates as `{}`, so it will fail any non-trivial declared
 `outputSchema` — declaring an `outputSchema` is a promise to produce structured
 content.
+
+### Shared tool names need shared output contracts
+
+Two apps can register the **same tool name** on purpose — `fx-trader` and `fx-sales`
+both provide `create-fx-order`. The bridge merges them into one MCP tool and adds a
+`targetAppId` enum so the client picks the desk. But a merged tool has **one**
+advertised `outputSchema` — `tools/list` advertises the **primary** provider's schema,
+while each call is validated against the **answering** provider's schema. If the two
+desks register different output shapes, the schema a client reads can disagree with the
+result it gets back.
+
+So the rule for a shared tool name is: **every provider registers the same output
+contract.** Keep your *input* schema app-local (each desk owns its booking rules — Desk 7
+books to `DEMO-DESK-7`, Desk 4 to `SALES-DESK-4`), but publish the shared output shape
+and its status vocabulary in one place. This repo does that with the
+[`@demo/fx-contracts`](../packages/fx-contracts) package: `OrderStatus` (the full
+`PENDING_APPROVAL | QUOTED | FILLED | REJECTED` lifecycle) and `CreateFxOrderResult`,
+which both desks import and register. A published domain-vocabulary package is distinct
+from an app-local capability schema — reach for one exactly when a tool name, status
+set, or context type is a contract *between* apps rather than internal to one.
 
 ---
 

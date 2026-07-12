@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
 import { createLogger, type Icon } from '@platform/interop';
+import { CreateFxOrderResult } from '@demo/fx-contracts';
 import { appendRfq, getState, subscribe, update, type Rfq } from './store.js';
 
 /**
@@ -106,16 +107,19 @@ async function boot(): Promise<PlatformClient> {
       requestedBy: meta.raisedBy,
     };
     appendRfq(rfq);
+    // Validate the result against the shared output contract before returning —
+    // the same belt-and-braces app-side check the trader desk does. Both desks
+    // register CreateFxOrderResult as this tool's output schema, so the QUOTED
+    // result must satisfy the same shape the bridge advertises for the merged tool.
+    const output = CreateFxOrderResult.parse({
+      orderId: rfq.id,
+      status: 'QUOTED',
+      rate: quotedRate,
+      deskMessage: `Sales desk quoted ${order.side} ${order.notional.toLocaleString()} ${order.pair} @ ${quotedRate} (no approval needed).`,
+    });
     // Point the caller at this desk's RFQ log (its own resource, distinct from the
     // trader blotter) so it can subscribe for the booked RFQ without knowing the URI.
-    return toolResult(
-      {
-        orderId: rfq.id,
-        status: 'QUOTED',
-        rate: quotedRate,
-        deskMessage: `Sales desk quoted ${order.side} ${order.notional.toLocaleString()} ${order.pair} @ ${quotedRate} (no approval needed).`,
-      },
-      {
+    return toolResult(output, {
         resourceLinks: [
           {
             uri: SALES_RFQS_URI,
@@ -137,6 +141,11 @@ async function boot(): Promise<PlatformClient> {
     description:
       'Request an FX order via the sales desk. The desk auto-quotes and books an RFQ immediately — no trader approval loop.',
     input: CreateFxOrderInput,
+    // Same shared output contract the trader desk registers. Both desks provide the
+    // merged `create-fx-order` tool, and the bridge advertises one outputSchema for it
+    // while validating each call against the answering provider — so declaring the same
+    // contract here keeps the advertised schema and this desk's QUOTED result in agreement.
+    output: CreateFxOrderResult,
     timeoutMs: 10_000,
     // Same hint rationale as the trader desk: booking an RFQ mutates desk state (not
     // read-only), only ever appends (not destructive), and each call is a new RFQ (not

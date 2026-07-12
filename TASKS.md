@@ -358,12 +358,37 @@ exactly as written up). Suites: 52 vitest / 55 xunit.
   and the registered contract is what the kernel shares with the .NET satellite.
   Assessment recorded in ARCHITECTURE.md Design feedback #1 (delivery plane swaps;
   registration/control plane — validation, error taxonomy, liveness, launch — stays
-  ours; satellite never speaks FDC3). **Spike first**: FDC3 PrivateChannels
-  (`onAddContextListener`/`onUnsubscribe`) as the demand-driven resource lifecycle —
-  the one mapping with a real unknown. Acceptance sketch: InteropRouterCore grows an
+  ours; satellite never speaks FDC3). **Spike first**: the demand-driven resource
+  lifecycle — compare FDC3 PrivateChannels (`onAddContextListener`/`onUnsubscribe`,
+  portable) against OpenFin Channels (`client-connected`/`client-disconnected` with
+  per-client identity, proprietary) — the one mapping with a real unknown. The wider
+  OpenFin feature mapping (attested identity, interop-broker override, lifecycle
+  liveness, manifest intents as launch directory, snapshots for compound launch) is
+  in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an
   `fdc3` raise binding behind the existing seam; app-direct and kernel-bus modes keep
   working unchanged; targetAppId targeting survives (no resolver UI on headless
   calls); bridge-side input/output validation demonstrably still gates every call.
+
+## Design feedback resolutions (2026-07-12)
+
+Two audit findings accepted by Dene and fixed (queue contract honoured: both moved
+to ARCHITECTURE.md → Design feedback → "Decided"):
+
+- [x] **Output schemas required for intent tools** — fx-sales now registers an
+  output contract like fx-trader; APP-TEAMS.md guidance changed from optional to
+  required ("declare an output schema; the bridge enforces results against it").
+- [x] **Published order-status vocabulary** — new workspace package
+  `@demo/fx-contracts` (`packages/fx-contracts`) publishes `OrderStatus`
+  (`PENDING_APPROVAL | QUOTED | FILLED | REJECTED`) and the single
+  `create-fx-order` output contract both desks register. Forcing function: the
+  bridge advertises the primary provider's outputSchema on a merged tool while
+  validating against the answering provider's — same-named tools must share an
+  output shape. Input schemas deliberately stay app-local. SKILL.md now teaches
+  one status lifecycle.
+- Verified live over streamable HTTP (app-direct): merged tool advertises the
+  4-value enum; `targetAppId: fx-sales` → `QUOTED` (+rate) and
+  `targetAppId: fx-trader` → `PENDING_APPROVAL`, both bridge-validated against the
+  shared contract. Suites: 58 vitest (6 new contract tests) / 55 xunit.
 
 ## Audience docs (added 2026-07-12): platform-consumer documentation
 

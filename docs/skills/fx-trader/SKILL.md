@@ -51,8 +51,11 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
   user intent; optional `targetAppId`).
 - **Resources:** `fx://blotter` (trader trade blotter), `fx://sales/rfqs` (sales desk
   RFQ log).
-- **Statuses:** `PENDING_APPROVAL` (trader ticket awaiting a human), `FILLED` /
-  `REJECTED` (blotter outcome after approval), `QUOTED` (sales desk, no approval).
+- **Statuses:** one published order lifecycle (`OrderStatus` in `@demo/fx-contracts`),
+  shared by both desks: `PENDING_APPROVAL` → `FILLED` | `REJECTED` is the **trader** path
+  (a human approves or declines the parked ticket, and the outcome lands in the blotter);
+  `QUOTED` is the **sales** desk's immediate result (auto-quoted, no approval loop). Treat
+  these four as the complete set — any `create-fx-order` result uses one of them.
 - **Sources / badges:** `AGENT` (you placed it), `SIM` (simulated desk flow).
 - **Order fields:** `pair` (e.g. `EURUSD`), `side` (`BUY`/`SELL`), `notional` (base
   currency amount), optional `targetAppId`.
