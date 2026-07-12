@@ -14,6 +14,8 @@ public sealed record CatalogTool
     public required string Description { get; init; }
     public required JsonElement InputSchema { get; init; }
     public JsonElement? OutputSchema { get; init; }
+    public ToolAnnotations? Annotations { get; init; }
+    public IReadOnlyList<IconDefinition> Icons { get; init; } = [];
 }
 
 public sealed record ToolCallOutcome
@@ -21,6 +23,8 @@ public sealed record ToolCallOutcome
     public required bool IsError { get; init; }
     public required string Text { get; init; }
     public JsonElement? Structured { get; init; }
+    /// <summary>Resource links the handler attached, surfaced as resource_link content blocks.</summary>
+    public IReadOnlyList<ResourceLink> ResourceLinks { get; init; } = [];
 }
 
 /// <summary>
@@ -72,6 +76,10 @@ public sealed class ToolCatalog(
                     Description = primary.Tool.Description,
                     InputSchema = primary.Tool.InputSchema,
                     OutputSchema = primary.Tool.OutputSchema,
+                    // Annotations/icons are the primary provider's — hints and branding
+                    // are properties of the capability, and a single provider owns it.
+                    Annotations = primary.Tool.Annotations,
+                    Icons = primary.Tool.Icons ?? [],
                 };
             }
 
@@ -88,6 +96,13 @@ public sealed class ToolCatalog(
                     $"Pass '{TargetAppIdArg}' to choose which app handles the call.",
                 InputSchema = InjectTargetAppId(primary.Tool.InputSchema, appIds),
                 OutputSchema = primary.Tool.OutputSchema,
+                Annotations = primary.Tool.Annotations,
+                // Branding follows the capability, so the merged tool carries every
+                // desk's icons — live providers AND launchable latents. That is the
+                // point of pushing app-registry icons into the LaunchDirectory: a
+                // launchable desk's monogram appears on the shared tool before its
+                // window ever opens.
+                Icons = MergeIcons(providers, latents),
             };
         }).ToList();
     }
@@ -163,7 +178,7 @@ public sealed class ToolCatalog(
         var timeout = TimeSpan.FromMilliseconds(provider.Tool.TimeoutMs ?? options.DefaultToolTimeoutMs);
         try
         {
-            var result = await dispatcher.DispatchAsync(new ResolvedInvocation
+            var raw = await dispatcher.DispatchAsync(new ResolvedInvocation
             {
                 Binding = provider.Tool.Binding,
                 Arguments = JsonSerializer.SerializeToElement(args, PlatformJson.Options),
@@ -171,6 +186,13 @@ public sealed class ToolCatalog(
                 TargetInstanceId = targetInstanceId,
                 Timeout = timeout,
             }, ct).ConfigureAwait(false);
+
+            // A handler may wrap its result to attach resource_link content blocks (e.g.
+            // create-fx-order pointing the agent at the desk blotter). Unwrap first, so
+            // outputSchema validation and structuredContent see the STRUCTURED result,
+            // not the envelope. A bare (unwrapped) result is the legacy path — everything
+            // below treats it identically once unwrapped.
+            var (result, resourceLinks) = UnwrapResult(raw);
 
             // Outputs are a contract too: when the app registered an outputSchema, the
             // correlated response must honour it. Enforcing here (not just in the app)
@@ -194,6 +216,7 @@ public sealed class ToolCatalog(
                 IsError = false,
                 Text = JsonSerializer.Serialize(result, PlatformJson.Options),
                 Structured = result,
+                ResourceLinks = resourceLinks,
             };
         }
         catch (PlatformBusException ex)
@@ -223,6 +246,47 @@ public sealed class ToolCatalog(
         if (binding.Type != "intent") return [];
         var liveAppIds = providers.Select(p => p.App.AppId).ToHashSet();
         return [.. launchables.DeclaringIntent(binding.Intent!).Where(l => !liveAppIds.Contains(l.AppId))];
+    }
+
+    /// <summary>
+    /// Splits a dispatch result into (structured result, resource links). If the payload
+    /// carries the <see cref="ToolResultEnvelope.TypeName"/> discriminator it is a wrapper:
+    /// return its <c>structured</c> (or an empty object if it only carried links) plus its
+    /// links. Otherwise the payload IS the structured result and there are no links — the
+    /// backward-compatible path every pre-Stage-3 app takes.
+    /// </summary>
+    private static (JsonElement Result, IReadOnlyList<ResourceLink> Links) UnwrapResult(JsonElement raw)
+    {
+        if (PayloadType.Of(raw) != ToolResultEnvelope.TypeName)
+        {
+            return (raw, []);
+        }
+        var envelope = PlatformJson.Deserialize<ToolResultEnvelope>(raw);
+        var structured = envelope?.Structured ?? EmptyObject;
+        return (structured, envelope?.ResourceLinks ?? []);
+    }
+
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
+
+    /// <summary>
+    /// Icons for a merged tool: every live provider's tool icons followed by each
+    /// launchable candidate's registry icons, de-duplicated by <c>Src</c> (first wins)
+    /// so the same desk listed twice doesn't double up. Order is providers-then-latents
+    /// to match the targetAppId enum's ordering.
+    /// </summary>
+    private static IReadOnlyList<IconDefinition> MergeIcons(List<Provider> providers, List<LaunchableApp> latents)
+    {
+        var merged = new List<IconDefinition>();
+        var seen = new HashSet<string>();
+        void Add(IconDefinition? icon)
+        {
+            if (icon is not null && seen.Add(icon.Src)) merged.Add(icon);
+        }
+        foreach (var p in providers)
+            foreach (var icon in p.Tool.Icons ?? []) Add(icon);
+        foreach (var l in latents)
+            foreach (var icon in l.Icons ?? []) Add(icon);
+        return merged;
     }
 
     private static string DescribeCandidates(List<Provider> providers, List<LaunchableApp> latents) =>

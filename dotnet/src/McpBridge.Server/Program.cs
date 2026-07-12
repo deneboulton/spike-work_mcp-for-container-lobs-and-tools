@@ -159,6 +159,10 @@ builder.Services
                 Description = t.Description,
                 InputSchema = t.InputSchema,
                 OutputSchema = t.OutputSchema,
+                // Our wire records map onto the SDK's 1.4.1 surfaces (Tool.Annotations,
+                // Tool.Icons) — both full 2025-11-25 spec support, no gap to work around.
+                Annotations = McpSurfaceMap.ToAnnotations(t.Annotations),
+                Icons = McpSurfaceMap.ToIcons(t.Icons),
             }).ToList(),
         });
     })
@@ -166,9 +170,24 @@ builder.Services
     {
         var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
         var outcome = await catalog.CallAsync(ctx.Params!.Name, ctx.Params.Arguments, ct);
+        // Text block first, then any resource_link blocks the handler attached: an agent
+        // that placed an order can follow the link straight to the desk's blotter/RFQ
+        // resource and subscribe for the fill, without knowing the URI a priori.
+        var content = new List<ContentBlock> { new TextContentBlock { Text = outcome.Text } };
+        foreach (var link in outcome.ResourceLinks)
+        {
+            content.Add(new ResourceLinkBlock
+            {
+                Uri = link.Uri,
+                Name = link.Name,
+                Title = link.Title,
+                Description = link.Description,
+                MimeType = link.MimeType,
+            });
+        }
         return new CallToolResult
         {
-            Content = [new TextContentBlock { Text = outcome.Text }],
+            Content = content,
             StructuredContent = outcome.Structured,
             IsError = outcome.IsError,
         };
@@ -184,6 +203,7 @@ builder.Services
                 Name = r.Name,
                 Description = r.Description,
                 MimeType = r.MimeType,
+                Icons = McpSurfaceMap.ToIcons(r.Icons),
             }).ToList(),
         });
     })
@@ -276,3 +296,38 @@ finally
 }
 
 public partial class Program;
+
+/// <summary>
+/// Maps our wire records (McpBridge.Core.Protocol) onto the official SDK's protocol
+/// types when building the MCP surface. Kept in the composition-root project on purpose:
+/// Core stays free of any dependency on the MCP SDK, so the two contracts (our bus wire
+/// vs. the client-facing MCP wire) meet in exactly one place. All three SDK surfaces
+/// used here — ToolAnnotations, Icon, ResourceLinkBlock — exist in 1.4.1 with full
+/// 2025-11-25 support, so nothing here is a stopgap.
+/// </summary>
+internal static class McpSurfaceMap
+{
+    public static List<Icon>? ToIcons(IReadOnlyList<McpBridge.Core.Protocol.IconDefinition> icons) =>
+        icons.Count == 0
+            ? null
+            : icons.Select(i => new Icon
+            {
+                Source = i.Src,
+                MimeType = i.MimeType,
+                // Our wire carries a single size descriptor (e.g. "48x48"); the SDK models
+                // sizes as a list, so promote it to a one-element list when present.
+                Sizes = i.Sizes is null ? null : [i.Sizes],
+            }).ToList();
+
+    public static ToolAnnotations? ToAnnotations(McpBridge.Core.Protocol.ToolAnnotations? a) =>
+        a is null
+            ? null
+            : new ToolAnnotations
+            {
+                Title = a.Title,
+                ReadOnlyHint = a.ReadOnlyHint,
+                DestructiveHint = a.DestructiveHint,
+                IdempotentHint = a.IdempotentHint,
+                OpenWorldHint = a.OpenWorldHint,
+            };
+}

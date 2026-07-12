@@ -1,0 +1,169 @@
+# Driving the FX Trader desk with Claude
+
+*From the FX Trader desk team.*
+
+Your FX Trader desk can be driven by Claude. Ask in plain language — "what's EURUSD
+trading at?", "put in a 5 million euro buy" — and Claude uses the desk's own tools to
+pull quotes, populate order tickets, and follow trades into the blotter. The desk stays
+exactly where it is; Claude just becomes another way to operate it.
+
+This guide is for **you, the trader** — not an engineer. It is honest about the
+mechanics where that matters (especially: **you still approve every order**), but you
+don't need to know how the plumbing works.
+
+---
+
+## What you get
+
+The desk exposes a few capabilities to Claude:
+
+- **Get a quote** — an indicative bid/ask for any currency pair, straight from the desk
+  pricer. Instant, read-only.
+- **Create an order** — Claude populates the order ticket on your desk with an amber
+  *agent request* banner. It does **not** trade. The order sits at
+  `PENDING_APPROVAL` until *you* click **Approve ▸ Fill**.
+- **Watch the blotter** — a live trade blotter Claude can subscribe to and read, so it
+  can tell you the moment your order fills.
+
+The desk is a real window you are looking at. Claude drives it; you supervise it.
+
+---
+
+## Connecting Claude to the desk
+
+The desk talks to Claude through a small bridge running on this desktop. Its address in
+dev is:
+
+```
+http://localhost:7346/mcp
+```
+
+(In a deployed setup it's whatever address your rollout exposes — your admin will tell
+you; the steps are the same.)
+
+**Claude Code** (terminal):
+
+```bash
+claude mcp add --transport http fx-desk http://localhost:7346/mcp
+```
+
+**Claude Desktop / claude.ai** (custom connector / integration): add a **custom
+connector** pointing at the same URL. The exact menu wording changes as the app
+evolves, so rather than pin it here: open Claude's connector/integration settings, add
+a connector of the **streamable HTTP** type, and paste the URL above. Anthropic's own
+connector documentation has the current click-path — follow that for the latest UI.
+
+Once connected, Claude can see the desk's tools. If it can't, jump to
+[Troubleshooting](#troubleshooting) — usually the desk window just needs to be open.
+
+---
+
+## Discovering the desk's tools
+
+Ask Claude "what can you do with the FX desk?" and it lists what the desk registered.
+You'll see two tools:
+
+- **`get-fx-quote`** — get an indicative quote.
+- **`create-fx-order`** — populate an order ticket for your approval.
+
+Each tool carries **hints** that tell Claude how carefully to tread:
+
+- `get-fx-quote` is marked **read-only** and **idempotent** — nothing changes and
+  asking twice is harmless, so Claude may just **quote freely** without checking with
+  you first.
+- `create-fx-order` is marked **not read-only** — it changes desk state and each call
+  is a distinct order, so a well-behaved Claude will **confirm with you before placing
+  it**. (It's also marked *not destructive* — it only ever adds a ticket, never deletes
+  anything.)
+
+These hints are advisory — the real gate is still your **Approve ▸ Fill** click on the
+desk. The hints just mean Claude shouldn't spring an order on you unprompted.
+
+---
+
+## A worked conversation
+
+Here's a realistic session. Notice where the human stays in control.
+
+> **You:** What's EURUSD trading at right now?
+
+Claude calls `get-fx-quote` (read-only, so no confirmation needed) and answers:
+
+> **Claude:** EURUSD is showing **1.0841 / 1.0846** (bid / ask), as of a moment ago.
+
+> **You:** OK, buy 5 million euros at market.
+
+Claude confirms the details first (that's the "not read-only" hint doing its job):
+
+> **Claude:** To confirm: **BUY 5,000,000 EURUSD, market order**, on the FX Trader
+> desk. Shall I place the ticket for your approval?
+
+> **You:** Yes.
+
+Claude calls `create-fx-order` with `{ pair: "EURUSD", side: "BUY", notional: 5000000 }`.
+On your desk, the order ticket populates with an amber **agent request** banner. Claude
+reports:
+
+> **Claude:** Ticket **ORD-…** is on Desk 7, status **PENDING_APPROVAL** — it's waiting
+> for you to approve it on the desk. I've got a link to the blotter and I'll watch for
+> the fill.
+
+**This is the point:** nothing has traded. The order is parked on your ticket. Along
+with the status, the desk handed Claude a **link to the blotter** (`fx://blotter`), so
+Claude subscribes to it to watch for the outcome.
+
+Now **you** look at the desk and click **Approve ▸ Fill** (or **Reject**). The moment
+you approve, the trade books into the blotter with an **AGENT** badge. Claude's blotter
+subscription lights up:
+
+> **Claude:** Done — **ORD-…** filled: BUY 5,000,000 EURUSD @ 1.0846, now showing in
+> the blotter with an AGENT badge.
+
+The whole loop: **quote → confirm → ticket → your approval → fill**. Claude never
+crossed the approval line; it just did the legwork on either side of it.
+
+---
+
+## The sales desk variant
+
+There's a second desk — **FX Sales (Desk 4)** — that behaves differently, and it shows
+off two extra tricks.
+
+- **Same tool, pick a desk.** When both desks are running, `create-fx-order` gains a
+  `targetAppId` choice. Say "quote this on the sales desk" and Claude targets
+  `fx-sales`. The sales desk **auto-quotes**: instead of `PENDING_APPROVAL` you get
+  `QUOTED` immediately (no approval loop — sales just prices it), plus a link to the
+  sales desk's own RFQ log (`fx://sales/rfqs`).
+- **Launch-on-intent.** If the sales desk **isn't open**, the platform can *open it for
+  you* when Claude targets it. In the container this is fully automatic — the window
+  opens, registers, and the call completes in one go. (In a plain dev browser, popup
+  blockers can get in the way; the platform shows a one-click **Launch fx-sales** card
+  and tells Claude exactly what happened — click it and retry.)
+
+So "the desk isn't running" isn't necessarily a dead end — the platform may just start
+it on demand.
+
+---
+
+## Troubleshooting
+
+**The desk's tools aren't in Claude's list (or a tool is missing).**
+The desk window is probably closed. Tools are provided *by the running app* — open the
+desk and they appear within a second or two (Claude may need a nudge to re-check). If a
+single tool is missing (e.g. the quote pricer), that capability may have been toggled
+off on the desk — turn it back on.
+
+**A call "timed out."**
+The desk needs to be a live, visible window — not a frozen background tab. Browsers
+freeze hidden tabs, which stops the desk answering. Bring the desk window to the front
+and try again.
+
+**My order is stuck at PENDING_APPROVAL.**
+That's not a bug — that's the human gate. `PENDING_APPROVAL` means the ticket is waiting
+for **you** to click **Approve ▸ Fill** (or **Reject**) on the desk. Claude cannot
+approve on your behalf, by design. Nobody clicked approve yet — go click it.
+
+**Claude says the sales desk isn't running.**
+If you targeted `fx-sales` and it's closed, the platform may offer to launch it (see
+above). In a dev browser, look for the **Launch fx-sales** card, click it, and ask
+Claude to retry.

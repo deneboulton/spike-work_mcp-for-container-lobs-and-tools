@@ -1,0 +1,68 @@
+# CLAUDE.md
+
+Guidance for Claude Code sessions in this repo. For what the system *is*, read
+README.md → ARCHITECTURE.md; for work state, TASKS.md is authoritative — keep it
+updated in the same commit as the work it describes.
+
+## Working model: orchestrator + agents
+
+Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
+2026-07-12, used for Stage 3):
+
+- **The main session (orchestrator)** plans batches, writes self-contained agent
+  briefs, integrates results, runs the live end-to-end verification itself, flips
+  TASKS.md checkboxes, and commits. Agents never commit and never edit TASKS.md
+  status.
+- **Implementation** goes to `general-purpose` agents with `model: opus`, one per
+  batch. Briefs must be self-contained (agents start cold): embed the repo context,
+  the item's spec, the Definition of Done from TASKS.md Stage 3, the house rules
+  below, and the gotchas — agents don't inherit this file's conversation context.
+- **Review**: a `feature-dev:code-reviewer` agent (opus) passes over the diff
+  before every commit. Sub-threshold findings that reveal a deliberate design edge
+  get one line in ARCHITECTURE.md rather than a code change.
+- **Cadence**: batch-by-batch check-ins with the user by default — verify, review,
+  commit, report, wait for go-ahead. Don't run multiple implementation agents into
+  overlapping files; parallelism is only for genuinely disjoint file sets (e.g. a
+  docs agent writing `docs/` alongside a code batch).
+- **Live e2e is the orchestrator's job**: implementation agents run unit suites
+  only (`npm test`, `dotnet test dotnet`) and must NOT start the bridge, dev
+  servers, or MCP clients. The orchestrator verifies against a real MCP client
+  over streamable HTTP before anything is called done.
+
+## House rules (embed these in every implementation brief)
+
+- **Wire discipline**: every message shape exists twice — TS zod
+  (`packages/interop/src/protocol`) and C# records
+  (`dotnet/src/McpBridge.Core/Protocol`) — with golden-JSON compat tests both
+  ways. Everything new must be additive/optional: old apps ↔ new bridge in both
+  directions.
+- C# payload records with discriminators need a **serialized `type` property**
+  (expression-bodied) — a missing discriminator means silently dropped messages.
+- **Prod-like .NET**: dispose everything ownable; named delegates on events you
+  don't own; interfaces at behavioural seams (concretes only at the composition
+  root); options pattern with ValidateOnStart; Core stays free of the MCP SDK —
+  SDK mapping lives only in `McpSurfaceMap` (Server composition root).
+- **Educational comments**: justify design reasoning, teach the pattern; never
+  narrate the next line.
+- **Docs ship with the feature**: FLOWS.md diagram + README worked example +
+  ARCHITECTURE.md decision note land in the same commit. The audience docs
+  (`docs/APP-TEAMS.md`, `docs/USING-WITH-CLAUDE.md`, `docs/SPEC-COVERAGE.md`)
+  update in the same commit as any surface they describe.
+- Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): stable =
+  2025-11-25 on SDK 1.4.1; the 2026-07-28 RC reshapes tasks/elicitation/sampling —
+  build those behind our own seams so migration is a leaf change.
+
+## Build / test / run gotchas
+
+- `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
+- A running bridge **locks DLLs** — stop `McpBridge.Server` before any
+  `dotnet build`.
+- `dotnet run --no-build` after only `dotnet test` runs a **stale** Server binary —
+  full-build the solution before restarting the bridge.
+- Old Vite dev servers survive session restarts on :5173–:5175; they serve live
+  from this working tree, so reusing them is fine.
+- Dev-browser caveat: a launch-on-intent `window.open` can navigate the Interop
+  Router's own tab (killing the router seat → invocations time out). Reopen
+  `router.html` to recover.
+- Demo entry points: `npm run demo` (app-direct) / `npm run demo:kernel` (kernel
+  topology; bridge takes `--Bridge:Topology=kernel`).

@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import type { OrderStatus } from '@demo/fx-contracts';
+
+// Re-export the published order contract so app-side call sites can import the
+// output shape and status vocabulary from one place. The *input* schema below
+// stays app-local on purpose — each desk owns its own booking contract — but the
+// output shape and statuses are a shared domain vocabulary (see @demo/fx-contracts).
+export { CreateFxOrderResult, OrderStatus } from '@demo/fx-contracts';
 
 /** Context type carried by the CreateFxOrder intent. */
 export const FX_ORDER_CONTEXT_TYPE = 'demo.fx.order';
@@ -28,13 +35,6 @@ export const CreateFxOrderInput = z.object({
 });
 export type CreateFxOrderArgs = z.infer<typeof CreateFxOrderInput>;
 
-export const CreateFxOrderOutput = z.object({
-  orderId: z.string(),
-  status: z.enum(['PENDING_APPROVAL']),
-  deskMessage: z.string(),
-});
-export type CreateFxOrderResult = z.infer<typeof CreateFxOrderOutput>;
-
 export const GetQuoteInput = z.object({
   pair: CurrencyPair.describe('Currency pair, e.g. GBPUSD'),
 });
@@ -54,7 +54,10 @@ export interface BlotterRow {
   side: 'BUY' | 'SELL';
   notional: number;
   rate: number;
-  status: 'FILLED' | 'REJECTED';
+  // A settled blotter row is a terminal slice of the shared lifecycle: an approved
+  // ticket FILLED or a declined one REJECTED. Deriving from OrderStatus keeps the
+  // blotter's states inside the published vocabulary instead of a free-standing union.
+  status: Extract<OrderStatus, 'FILLED' | 'REJECTED'>;
   source: 'AGENT' | 'MANUAL' | 'SIM';
   account: string;
 }

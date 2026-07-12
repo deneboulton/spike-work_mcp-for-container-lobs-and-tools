@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest';
+import {
+  AppRegistrySchema,
+  CapabilityRegistrationSchema,
+  KernelRegistrySchema,
+  TOOL_RESULT_TYPE,
+  ToolDefinitionSchema,
+  ToolResultEnvelopeSchema,
+  ResourceDefinitionSchema,
+} from '../src/index.js';
+
+/**
+ * Wire-shape tests for the Stage 3 additive fields (tool annotations, icons, resource
+ * links). These lock the TS contract that the C# golden-JSON tests mirror — if either
+ * side drifts, one of the two suites fails.
+ */
+describe('tool annotations + icons on the registration wire', () => {
+  const baseTool = {
+    name: 'create-fx-order',
+    description: 'Populate the ticket',
+    inputSchema: { type: 'object' },
+    binding: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order' },
+  };
+
+  it('accepts a tool with annotations and icons', () => {
+    const parsed = ToolDefinitionSchema.parse({
+      ...baseTool,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+      icons: [{ src: 'data:image/svg+xml,<svg/>', mimeType: 'image/svg+xml', sizes: '48x48' }],
+    });
+    expect(parsed.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
+    expect(parsed.icons?.[0]?.src).toBe('data:image/svg+xml,<svg/>');
+  });
+
+  it('keeps annotations/icons optional (old apps still validate)', () => {
+    const parsed = ToolDefinitionSchema.parse(baseTool);
+    expect(parsed.annotations).toBeUndefined();
+    expect(parsed.icons).toBeUndefined();
+  });
+
+  it('rejects a non-boolean hint', () => {
+    expect(() =>
+      ToolDefinitionSchema.parse({ ...baseTool, annotations: { readOnlyHint: 'yes' } }),
+    ).toThrow();
+  });
+
+  it('carries icons on a resource definition', () => {
+    const parsed = ResourceDefinitionSchema.parse({
+      uri: 'fx://blotter',
+      name: 'FX blotter',
+      icons: [{ src: 'data:image/svg+xml,<svg/>' }],
+      binding: { type: 'channel', channelId: 'fx.blotter' },
+    });
+    expect(parsed.icons?.[0]?.src).toBe('data:image/svg+xml,<svg/>');
+  });
+
+  it('round-trips a full registration with the new fields through the wire schema', () => {
+    const registration = {
+      appId: 'fx-trader',
+      instanceId: 'inst-1',
+      tools: [
+        {
+          ...baseTool,
+          annotations: { readOnlyHint: true, idempotentHint: true },
+          icons: [{ src: 'data:image/svg+xml,<svg/>' }],
+        },
+      ],
+      resources: [],
+    };
+    const parsed = CapabilityRegistrationSchema.parse(registration);
+    expect(parsed.tools[0]?.annotations?.readOnlyHint).toBe(true);
+  });
+});
+
+describe('tool-result envelope with resource links', () => {
+  it('parses a wrapper carrying structured + resourceLinks', () => {
+    const parsed = ToolResultEnvelopeSchema.parse({
+      type: TOOL_RESULT_TYPE,
+      structured: { orderId: 'ORD-1', status: 'PENDING_APPROVAL' },
+      resourceLinks: [{ uri: 'fx://blotter', name: 'FX trade blotter', mimeType: 'application/json' }],
+    });
+    expect(parsed.resourceLinks?.[0]?.uri).toBe('fx://blotter');
+  });
+
+  it('requires a name on each resource link (MCP content-block rule)', () => {
+    expect(() =>
+      ToolResultEnvelopeSchema.parse({
+        type: TOOL_RESULT_TYPE,
+        resourceLinks: [{ uri: 'fx://blotter' }],
+      }),
+    ).toThrow();
+  });
+
+  it('rejects a wrapper with the wrong discriminator', () => {
+    expect(() => ToolResultEnvelopeSchema.parse({ type: 'nope', structured: {} })).toThrow();
+  });
+});
+
+describe('launchable-app icons on the kernel.registry push', () => {
+  it('accepts icons on kernel.registry apps', () => {
+    const parsed = KernelRegistrySchema.parse({
+      type: 'kernel.registry',
+      apps: [{ appId: 'fx-sales', title: 'FX Sales', intents: ['CreateFxOrder'], icons: [{ src: 'data:image/svg+xml,<svg/>' }] }],
+    });
+    expect(parsed.apps[0]?.icons?.[0]?.src).toBe('data:image/svg+xml,<svg/>');
+  });
+
+  it('accepts icons on an app-registry document entry', () => {
+    const parsed = AppRegistrySchema.parse({
+      apps: [{ appId: 'fx-trader', url: 'http://localhost:5173', intents: ['CreateFxOrder'], icons: [{ src: 'x' }] }],
+    });
+    expect(parsed.apps[0]?.icons?.[0]?.src).toBe('x');
+  });
+});

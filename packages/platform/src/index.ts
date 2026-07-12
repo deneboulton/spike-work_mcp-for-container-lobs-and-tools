@@ -1,6 +1,7 @@
 export {
   connectPlatform,
   toolRequestTopic,
+  toolResult,
   type PlatformClient,
   type PlatformClientOptions,
   type IntentToolSpec,

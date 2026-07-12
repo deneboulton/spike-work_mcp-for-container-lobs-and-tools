@@ -21,6 +21,95 @@ blotter streamed as a subscribable MCP resource — but the point of the exercis
 **wiring**: registration workflows, interop abstractions, and production-grade
 resilience (retries, backoff, timeouts, correlation, reconnection, validation).
 
+## Design feedback (open — awaiting a decision)
+
+Standing section for design observations that deserve deliberate thought before
+anyone acts on them. Reviews and audits append here; items leave this list only by
+being decided (adopted → an ARCHITECTURE decision note / TASKS.md item, or rejected →
+recorded with the why). Nothing here is a bug.
+
+1. **Native container interop as the delivery plane (Stage 4 candidate — see
+   TASKS.md).** Proposal under consideration: app teams keep using the container's
+   own interop (`raiseIntent`, context channels) for invocation and data, and the
+   platform API shrinks to *schema registration* — the registered contract is what
+   the kernel shares with the .NET satellite for the MCP surface. Assessment so far:
+   adoption cost for app teams drops to near zero; the container becomes the liveness
+   authority (window lifecycle beats heartbeats — the bfcache-zombie class disappears);
+   and the swap lands in the seams built for it (the router's raise binding,
+   `IInvocationDispatcher`). Four things native interop does NOT provide and must stay
+   ours: (a) schema validation at the bridge, before dispatch and on outputs — the
+   container is a courier, not a contract enforcer; (b) a result/error convention —
+   `IntentResolution.getResult()` is thinner than our structured error taxonomy;
+   (c) demand-driven resources — plain context channels are last-context-wins
+   broadcast; FDC3 **PrivateChannels** (`onAddContextListener`/`onUnsubscribe`) are
+   the promising fit for our 0→1/→0 producer lifecycle and are the one real unknown
+   to spike; (d) the satellite stays outside the interop fabric — the kernel/router
+   bridges native interop to the API-key ingress; the .NET side never speaks FDC3.
+   Two standing rules carry over verbatim: live registration stays authoritative
+   (never the static registry), and MCP-originated raises resolve programmatically
+   (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
+   regression from fail-fast-with-candidates).
+
+   *Making more of OpenFin for the MCP linking* (added on request, 2026-07-12) —
+   what the container itself offers each layer of the linking, beyond delivery:
+
+   - **Attested identity.** The IAB and Channels APIs stamp every message with the
+     sender's runtime identity (`uuid`/`name`). Our envelope `source` anti-spoof
+     check and the kernel's delegated-trust inversion are honour-system claims over
+     the dev WebSocket; under OpenFin they become container-enforced facts —
+     capability registration gains provenance the platform did not have to build.
+   - **The kernel as interop-broker override.** OpenFin platforms may override the
+     interop broker (`interopOverride`). Instead of the kernel sitting *beside* the
+     fabric listening on topics, it can *be* the broker — every `raiseIntent` and
+     context flow passes through it natively, which is exactly the ingress/policy
+     choke point, without inventing bus topics for it.
+   - **Lifecycle as liveness.** Named events (`window-closed`, `view-destroyed`,
+     `window-not-responding`) replace heartbeats/TTL as the eviction trigger:
+     immediate, event-driven, and immune to the frozen-tab/bfcache-zombie class the
+     current heartbeat machinery exists to defend against.
+   - **Channels API vs FDC3 PrivateChannels for demand-driven resources.** The
+     spike should compare both: OpenFin Channels give the provider
+     `client-connected`/`client-disconnected` with per-client identity (a richer
+     0→1/→0 signal than PrivateChannel's `onAddContextListener`/`onUnsubscribe`),
+     at the price of being OpenFin-proprietary where PrivateChannels are portable
+     FDC3. Either way the bridge stays the only subscriber-count authority the MCP
+     side sees.
+   - **Manifest intents as the launch directory.** FDC3 app-directory records /
+     manifest `intents` declarations can feed the LaunchDirectory instead of our
+     hand-hosted `app-registry.json` — one source of truth the container already
+     owns. The standing rule is unchanged: directory entries are routing hints;
+     live registration is the schema authority.
+   - **Discovery mapping.** `findIntent`/`findIntentsByContext` are the native
+     `kernel.query.handlers`; `raiseIntent` with a target `AppIdentifier` carries
+     our `targetAppId` semantics — programmatic resolution, no resolver UI.
+   - **Snapshots for compound launch.** Launch-on-intent today opens one view; a
+     platform snapshot could materialise a *workspace* (ticket + blotter laid out
+     together) as the response to one MCP call — the launch card becomes a desk,
+     not a window.
+
+2. **Inline SVG icon sanitization is the client's job — verify the production
+   client does it** (Batch 1 review, 2026-07-12). The bridge forwards registrant
+   icon `src` values (data-URI SVGs) verbatim per SEP-973; registrants are
+   first-party today, but the production posture should confirm the consuming MCP
+   client sanitizes or sandboxes SVG before inline render.
+
+### Decided (moved out of the queue)
+
+- **Output schemas are required guidance for intent tools** (decided 2026-07-12;
+  was: "asymmetric output-schema enforcement between the desks"). fx-sales now
+  registers an output contract like fx-trader, and APP-TEAMS.md prescribes it:
+  declare an output schema; the bridge enforces results against it, so MCP clients
+  can trust `structuredContent` regardless of which app answers.
+- **Order status is one published vocabulary, not three local conventions**
+  (decided 2026-07-12). `@demo/fx-contracts` publishes `OrderStatus`
+  (`PENDING_APPROVAL | QUOTED | FILLED | REJECTED`) and the single
+  `create-fx-order` output contract both desks register. The mechanical forcing
+  function: the bridge advertises ONE `outputSchema` for a merged tool (the primary
+  provider's) while validating each call against the answering provider's — so
+  same-named tools across desks must share an output contract, or the advertised
+  schema lies about runtime results. App *input* schemas deliberately stay
+  app-local; only the shared surface is shared.
+
 ```
 ┌─────────────────────────────  Desktop  ─────────────────────────────┐
 │                                                                     │
@@ -325,6 +414,57 @@ through the orchestrator, data plane direct — so the kernel can never become a
 throughput bottleneck for streaming resources, and every round-2 behaviour
 (subscription survival, listener replay, demand-driven producers) works unchanged
 one tier up.
+
+## Stage 3, Batch 1: annotations, icons, resource links
+
+Three additive MCP-surface features, each proven end to end (app → kernel → bridge →
+MCP client). All build on the C# SDK 1.4.1 surfaces directly — **no gaps found**:
+`Tool.Annotations`/`ToolAnnotations`, `Tool.Icons`/`Resource.Icons`/`Icon`, and the
+`ResourceLinkBlock` content block all exist with full 2025-11-25 support. Our wire
+records map onto them in exactly one place (`McpSurfaceMap` in the Server composition
+root), so `McpBridge.Core` keeps its zero dependency on the MCP SDK.
+
+- **Tool annotations** ride the *existing* registration wire as an optional field on
+  `ToolDefinition` (TS zod + C# record). Because they are advisory metadata the bridge
+  never branches on, nothing in the dispatch path changed — and because the kernel
+  forwards the zod-parsed registration verbatim, they reach the bridge in kernel
+  topology with no kernel change. `create-fx-order` is annotated *not* read-only /
+  *not* destructive / *not* idempotent; `get-fx-quote` is read-only + idempotent.
+
+- **Icons for launchable apps ride the registry push (decision).** Tool/resource icons
+  travel on registration like annotations. But a launchable desk isn't running, so its
+  tool never registers — yet we still want its branding on the merged tool. The clean
+  seam already existed: the kernel pushes the hosted app registry's launch metadata to
+  the bridge's `LaunchDirectory` (`kernel.registry`). We extended that push with an
+  optional `icons` array, so `ToolCatalog` merges a merged tool's icons from **both**
+  live providers *and* launchable candidates. Branding follows the *capability*, not
+  the live window — Desk 4's monogram appears on the shared `create-fx-order` before
+  fx-sales ever opens. This deliberately keeps the invariant the `LaunchDirectory`
+  exists to protect: it still carries only *hints* (appId, intents, and now icons),
+  never schemas — full-fidelity tools appear exclusively through live registration.
+
+- **Resource links in tool results (decision: a backward-compatible wrapper).** A
+  handler may return a `platform.toolResult` wrapper — `{ type, structured?,
+  resourceLinks? }` — instead of a bare value, so a call can attach `resource_link`
+  content blocks. The alternatives were rejected: putting links *inside* the structured
+  result collides with `additionalProperties:false` outputSchemas and pollutes
+  `structuredContent`; a new envelope-level field would touch every transport. The
+  namespaced `type` discriminator (matching the repo's discriminator convention) lets
+  the bridge detect and unwrap the wrapper, validate the *structured* part against the
+  registered outputSchema, and map `resourceLinks` to SDK `ResourceLinkBlock`s — while
+  a bare result stays valid, so old apps and the request-tool path are untouched. The
+  wrapper is a pure wire convention interpreted only at the bridge; the kernel forwards
+  the correlated response verbatim, so no kernel-topology change was needed. One edge
+  is deliberate: a links-only wrapper (no `structured`) validates as `{}`, so it fails
+  any non-trivial declared outputSchema — declaring an outputSchema is a promise to
+  produce structured content, links or not. Demoed on
+  `create-fx-order`: the trader desk links `fx://blotter`, the sales desk
+  `fx://sales/rfqs`, so an agent can subscribe for the fill without knowing the URI.
+
+Migration note (2026-07-28): none of the three is reshaped by the RC — annotations and
+icons are stable registration metadata, and resource links are ordinary content blocks.
+They needed no `IInvocationDispatcher`-style seam beyond the single `McpSurfaceMap`
+mapping point.
 
 ## Dev & demo flow
 

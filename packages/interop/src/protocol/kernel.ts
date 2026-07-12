@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IconSchema } from './capabilities.js';
 
 /**
  * Kernel-topology wire contracts.
@@ -124,6 +125,12 @@ export const KernelRegistrySchema = z.object({
       appId: z.string().min(1),
       title: z.string().optional(),
       intents: z.array(z.string()),
+      /**
+       * Desk branding for the launchable app (SEP-973). Carried so a merged tool shows
+       * a launchable desk's icon even before that desk is running — the icon follows the
+       * capability, not the live window.
+       */
+      icons: z.array(IconSchema).optional(),
     }),
   ),
 });
@@ -140,6 +147,8 @@ export const AppRegistryEntrySchema = z.object({
   url: z.string().min(1),
   /** Named intents a view of this app can handle. */
   intents: z.array(z.string()),
+  /** Desk branding pushed to the bridge as launchable-tool icons (SEP-973). */
+  icons: z.array(IconSchema).optional(),
 });
 export type AppRegistryEntry = z.infer<typeof AppRegistryEntrySchema>;
 

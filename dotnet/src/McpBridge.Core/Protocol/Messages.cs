@@ -110,6 +110,39 @@ public sealed record IntentTarget
     public string? InstanceId { get; init; }
 }
 
+/// <summary>
+/// A resource_link a tool result can carry (MCP resource_link content block). Mirrors
+/// the TS <c>ResourceLinkSchema</c>; maps onto the SDK's <c>ResourceLinkBlock</c> when
+/// the CallToolResult is built. <c>Name</c> is required by the MCP content block.
+/// </summary>
+public sealed record ResourceLink
+{
+    public required string Uri { get; init; }
+    public required string Name { get; init; }
+    public string? Title { get; init; }
+    public string? Description { get; init; }
+    public string? MimeType { get; init; }
+}
+
+/// <summary>
+/// Optional wrapper a tool handler may return instead of a bare result, so a call can
+/// attach resource_link content blocks alongside its structured result. Mirrors the TS
+/// <c>ToolResultEnvelopeSchema</c>.
+///
+/// Backward compatible: the bridge only unwraps a response payload whose "type" equals
+/// <see cref="TypeName"/> (see ToolCatalog); any other payload is treated as the bare
+/// structured result exactly as before. The discriminator is namespaced so it cannot
+/// collide with a domain result's own "type" field. <c>structured</c> — not the wrapper
+/// — is what gets validated against the tool's registered outputSchema.
+/// </summary>
+public sealed record ToolResultEnvelope
+{
+    public const string TypeName = "platform.toolResult";
+    [JsonPropertyName("type")] public string Type => TypeName;
+    public JsonElement? Structured { get; init; }
+    public List<ResourceLink> ResourceLinks { get; init; } = [];
+}
+
 /// <summary>Reads the "type" discriminator common to control/channel payloads.</summary>
 public static class PayloadType
 {

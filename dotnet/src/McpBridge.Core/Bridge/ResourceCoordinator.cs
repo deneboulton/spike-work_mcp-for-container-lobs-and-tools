@@ -13,6 +13,7 @@ public sealed record CatalogResource
     public required string Name { get; init; }
     public string? Description { get; init; }
     public string? MimeType { get; init; }
+    public IReadOnlyList<IconDefinition> Icons { get; init; } = [];
 }
 
 public sealed record ResourceReadResult
@@ -101,6 +102,7 @@ public sealed class ResourceCoordinator : IResourceCoordinator
                 Name = r.Definition.Name,
                 Description = r.Definition.Description,
                 MimeType = r.Definition.MimeType ?? "application/json",
+                Icons = r.Definition.Icons ?? [],
             })
             .ToList();
     }

@@ -69,6 +69,13 @@ public sealed record LaunchableApp
     public required string AppId { get; init; }
     public string? Title { get; init; }
     public List<string> Intents { get; init; } = [];
+
+    /// <summary>
+    /// Desk branding (SEP-973), pushed from the app registry. Carried so a merged tool
+    /// can show a launchable desk's icon before that desk is running — the icon follows
+    /// the capability, not the live window.
+    /// </summary>
+    public List<IconDefinition>? Icons { get; init; }
 }
 
 /// <summary>

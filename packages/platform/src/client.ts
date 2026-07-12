@@ -7,19 +7,24 @@ import {
   ErrorCodes,
   PlatformError,
   RegistrationAckSchema,
+  TOOL_RESULT_TYPE,
   Topics,
   backoffDelay,
   sleep,
   type CapabilityRegistration,
   type Context,
   type Heartbeat,
+  type Icon,
   type Interop,
   type InteropOptions,
   type Logger,
   type RegisterCapabilities,
   type RegistrationAck,
   type ResourceDefinition,
+  type ResourceLink,
+  type ToolAnnotations,
   type ToolDefinition,
+  type ToolResultEnvelope,
   type Unsubscribe,
 } from '@platform/interop';
 import { toJsonSchema, toToolInputSchema } from './schema.js';
@@ -37,6 +42,10 @@ interface ToolSpecBase<In extends z.ZodType> {
   output?: z.ZodType;
   /** Bridge-enforced invocation deadline (ms). */
   timeoutMs?: number;
+  /** Optional MCP behaviour hints (readOnly/destructive/idempotent/openWorld). Additive; safe to omit. */
+  annotations?: ToolAnnotations;
+  /** Optional branding icons (SEP-973). Additive; safe to omit. */
+  icons?: Icon[];
 }
 
 /**
@@ -60,6 +69,23 @@ export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'lo
   name: string;
   description?: string;
   mimeType?: string;
+  /** Optional branding icons (SEP-973). Additive; safe to omit. */
+  icons?: Icon[];
+}
+
+/**
+ * Build a tool result that carries MCP resource_link content blocks alongside the
+ * structured result. Return this from an intent listener or request-tool handler when
+ * the caller should be pointed at a resource to read/subscribe next (e.g. an order
+ * handler returning the desk's blotter URI). Returning a bare value stays valid — this
+ * is purely additive.
+ */
+export function toolResult(structured: unknown, options: { resourceLinks?: ResourceLink[] } = {}): ToolResultEnvelope {
+  return {
+    type: TOOL_RESULT_TYPE,
+    structured,
+    ...(options.resourceLinks !== undefined ? { resourceLinks: options.resourceLinks } : {}),
+  };
 }
 
 export interface PlatformClientOptions extends Omit<InteropOptions, 'logger'> {
@@ -271,6 +297,8 @@ class PlatformClientImpl implements PlatformClient {
       inputSchema: toToolInputSchema(spec.input, spec.name),
       ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
+      ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
       binding: { type: 'intent', intent: spec.intent, contextType: spec.contextType },
     });
   }
@@ -285,6 +313,8 @@ class PlatformClientImpl implements PlatformClient {
       inputSchema: toToolInputSchema(spec.input, spec.name),
       ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
+      ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
       binding: { type: 'request', topic },
     });
     // Serve the handler behind local validation: bad payloads never reach app code.
@@ -327,6 +357,7 @@ class PlatformClientImpl implements PlatformClient {
       name: spec.name,
       ...(spec.description !== undefined ? { description: spec.description } : {}),
       mimeType: spec.mimeType ?? 'application/json',
+      ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
       binding: { type: 'channel', channelId: spec.channelId },
     };
     if (this.resources.has(spec.uri)) {

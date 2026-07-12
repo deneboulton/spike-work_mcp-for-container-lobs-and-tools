@@ -4,13 +4,27 @@
       "appId": "fx-trader",
       "title": "FX Trader — Desk 7",
       "url": "http://localhost:5173",
-      "intents": ["CreateFxOrder"]
+      "intents": ["CreateFxOrder"],
+      "icons": [
+        {
+          "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'><rect width='48' height='48' rx='10' fill='%230b5cff'/><text x='24' y='34' font-family='sans-serif' font-size='26' font-weight='700' fill='white' text-anchor='middle'>7</text></svg>",
+          "mimeType": "image/svg+xml",
+          "sizes": "48x48"
+        }
+      ]
     },
     {
       "appId": "fx-sales",
       "title": "FX Sales — Desk 4",
       "url": "http://localhost:5174",
-      "intents": ["CreateFxOrder"]
+      "intents": ["CreateFxOrder"],
+      "icons": [
+        {
+          "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'><rect width='48' height='48' rx='10' fill='%230f9488'/><text x='24' y='34' font-family='sans-serif' font-size='26' font-weight='700' fill='white' text-anchor='middle'>4</text></svg>",
+          "mimeType": "image/svg+xml",
+          "sizes": "48x48"
+        }
+      ]
     }
   ]
 }

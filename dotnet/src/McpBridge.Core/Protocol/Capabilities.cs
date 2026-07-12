@@ -19,6 +19,35 @@ public sealed record ToolBinding
     public string? Topic { get; init; }
 }
 
+/// <summary>
+/// One icon for a tool, resource, or launchable app (MCP SEP-973). Mirrors the TS
+/// <c>IconSchema</c>; maps onto the SDK's <c>Icon</c> when the surface is built. Named
+/// <c>IconDefinition</c> (not <c>Icon</c>) so it never collides with the SDK type in
+/// files that touch both. Plain data record — no seam, no discriminator: it is only
+/// ever nested inside a tool/resource, never routed on its own.
+/// </summary>
+public sealed record IconDefinition
+{
+    public required string Src { get; init; }
+    public string? MimeType { get; init; }
+    public string? Sizes { get; init; }
+}
+
+/// <summary>
+/// MCP tool behaviour hints (2025-11-25). Every field is an OPTIONAL advisory hint the
+/// client uses to shape UX (auto-run vs. confirm); nothing in the bridge branches on
+/// them, so they simply ride the registration wire and surface on the built Tool. All
+/// nullable — an absent hint means "unknown", which is not the same as false.
+/// </summary>
+public sealed record ToolAnnotations
+{
+    public string? Title { get; init; }
+    public bool? ReadOnlyHint { get; init; }
+    public bool? DestructiveHint { get; init; }
+    public bool? IdempotentHint { get; init; }
+    public bool? OpenWorldHint { get; init; }
+}
+
 public sealed record ToolDefinition
 {
     public required string Name { get; init; }
@@ -27,6 +56,8 @@ public sealed record ToolDefinition
     public required JsonElement InputSchema { get; init; }
     public JsonElement? OutputSchema { get; init; }
     public int? TimeoutMs { get; init; }
+    public ToolAnnotations? Annotations { get; init; }
+    public List<IconDefinition>? Icons { get; init; }
     public required ToolBinding Binding { get; init; }
 }
 
@@ -43,6 +74,7 @@ public sealed record ResourceDefinition
     public required string Name { get; init; }
     public string? Description { get; init; }
     public string? MimeType { get; init; }
+    public List<IconDefinition>? Icons { get; init; }
     public required ResourceBinding Binding { get; init; }
 }
 

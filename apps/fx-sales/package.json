@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@demo/fx-contracts": "*",
     "@platform/interop": "*",
     "@platform/platform": "*",
     "react": "^19.2.0",
