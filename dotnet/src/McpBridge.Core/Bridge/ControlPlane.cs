@@ -6,47 +6,83 @@ using Microsoft.Extensions.Logging;
 namespace McpBridge.Core.Bridge;
 
 /// <summary>
-/// The bridge side of `platform/control`: answers capability registrations, absorbs
-/// heartbeats/unregisters, and periodically announces itself (bridge.hello) so apps
-/// know when to (re)register.
+/// The bridge side of the control plane: answers capability registrations, absorbs
+/// heartbeats/unregisters, and periodically announces itself (bridge.hello) so its
+/// counterparty knows when to (re)register.
+///
+/// The counterparty depends on topology, but the protocol does not:
+/// - app-direct: N apps on `platform/control`, each registering itself. Trust rule:
+///   a registration's identity must match its envelope source (anti-spoof).
+/// - kernel: ONE kernel on `platform/kernel/bridge`, registering on behalf of apps.
+///   The anti-spoof rule inverts into a delegation rule: the envelope source must be
+///   the kernel, and the registration identity is whoever it aggregates for. Same
+///   messages, same registry, different trust anchor — which is the entire diff.
+/// In kernel topology the bridge deliberately never touches `platform/control`:
+/// that topic belongs to the kernel, and the bridge is just another satellite.
 /// </summary>
-public sealed class ControlPlane : IDisposable
+public interface IControlPlane : IDisposable
 {
-    private readonly BusConnection _bus;
-    private readonly CapabilityRegistry _registry;
-    private readonly ResourceCoordinator _resources;
+    /// <summary>New per process start; a change tells the counterparty the bridge restarted.</summary>
+    string SessionId { get; }
+
+    /// <summary>Where this bridge's control-plane traffic lives (topology-dependent).</summary>
+    string ControlTopic { get; }
+
+    void Attach();
+    void PublishHello();
+}
+
+/// <inheritdoc cref="IControlPlane"/>
+public sealed class ControlPlane : IControlPlane
+{
+    private readonly IBusConnection _bus;
+    private readonly ICapabilityRegistry _registry;
+    private readonly IResourceCoordinator _resources;
+    private readonly ILaunchDirectory _launchables;
     private readonly BridgeOptions _options;
     private readonly ILogger _log;
     private readonly List<IDisposable> _subscriptions = [];
+    private readonly bool _kernelMode;
+    // Named so Dispose can detach it — an inline lambda on someone else's event is
+    // a subscription with no unsubscribe.
+    private readonly Action<bool> _onBusConnected;
 
     /// <summary>New per process start; a change tells apps the bridge restarted.</summary>
     public string SessionId { get; } = Guid.NewGuid().ToString();
 
+    /// <summary>Where this bridge's control-plane traffic lives (topology-dependent).</summary>
+    public string ControlTopic { get; }
+
     public ControlPlane(
-        BusConnection bus,
-        CapabilityRegistry registry,
-        ResourceCoordinator resources,
+        IBusConnection bus,
+        ICapabilityRegistry registry,
+        IResourceCoordinator resources,
+        ILaunchDirectory launchables,
         BridgeOptions options,
         ILogger<ControlPlane> log)
     {
         _bus = bus;
         _registry = registry;
         _resources = resources;
+        _launchables = launchables;
         _options = options;
         _log = log;
+        _kernelMode = options.Topology == "kernel";
+        ControlTopic = _kernelMode ? Topics.KernelBridge : Topics.Control;
+        _onBusConnected = _ => PublishHello();
     }
 
     public void Attach()
     {
-        _subscriptions.Add(_bus.HandleRequests(Topics.Control, HandleControlRequestAsync));
-        _subscriptions.Add(_bus.Subscribe(Topics.Control, HandleControlPublishAsync));
+        _subscriptions.Add(_bus.HandleRequests(ControlTopic, HandleControlRequestAsync));
+        _subscriptions.Add(_bus.Subscribe(ControlTopic, HandleControlPublishAsync));
         // After any reconnect, re-announce immediately so apps re-register fast.
-        _bus.Connected += _ => PublishHello();
+        _bus.Connected += _onBusConnected;
     }
 
     public void PublishHello()
     {
-        _bus.Publish(Topics.Control, new BridgeHello
+        _bus.Publish(ControlTopic, new BridgeHello
         {
             SessionId = SessionId,
             HeartbeatIntervalMs = _options.HeartbeatIntervalMs,
@@ -69,7 +105,17 @@ public sealed class ControlPlane : IDisposable
         }
 
         var registration = message.Registration;
-        if (registration.InstanceId != env.Source.InstanceId || registration.AppId != env.Source.AppId)
+        if (_kernelMode)
+        {
+            // Delegation rule: only the kernel may speak for other apps here.
+            if (env.Source.AppId != _options.KernelAppId)
+            {
+                throw new PlatformBusException(
+                    ErrorCodes.ValidationFailed,
+                    $"only '{_options.KernelAppId}' may register on the kernel link (got '{env.Source.AppId}')");
+            }
+        }
+        else if (registration.InstanceId != env.Source.InstanceId || registration.AppId != env.Source.AppId)
         {
             throw new PlatformBusException(
                 ErrorCodes.ValidationFailed,
@@ -98,11 +144,13 @@ public sealed class ControlPlane : IDisposable
                     // A heartbeat from an instance we don't know means the app is alive
                     // but we evicted it (frozen tab, pause, partition). hello won't help —
                     // its sessionId is unchanged and the app thinks it's registered — so
-                    // ask that specific instance to re-send its registration.
+                    // ask that specific instance to re-send its registration. In kernel
+                    // topology the resync is even cheaper: the kernel answers from its
+                    // own store without waking the app.
                     _log.LogWarning(
                         "heartbeat from unknown instance {AppId}/{InstanceId}; requesting resync",
                         beat.AppId, beat.InstanceId);
-                    _bus.Publish(Topics.Control, new BridgeResyncMessage { InstanceId = beat.InstanceId });
+                    _bus.Publish(ControlTopic, new BridgeResyncMessage { InstanceId = beat.InstanceId });
                 }
                 break;
             }
@@ -115,12 +163,24 @@ public sealed class ControlPlane : IDisposable
                 }
                 break;
             }
+            case KernelMessageTypes.Registry when _kernelMode && env.Source.AppId == _options.KernelAppId:
+            {
+                // Launch metadata push from the kernel (hosted app registry contents).
+                var msg = PlatformJson.Deserialize<KernelRegistryMessage>(env.Payload);
+                if (msg is not null)
+                {
+                    _launchables.Set(msg.Apps);
+                    _log.LogInformation("kernel registry push: {Count} launchable app(s)", msg.Apps.Count);
+                }
+                break;
+            }
         }
         return ValueTask.CompletedTask;
     }
 
     public void Dispose()
     {
+        _bus.Connected -= _onBusConnected;
         foreach (var sub in _subscriptions) sub.Dispose();
         _subscriptions.Clear();
     }

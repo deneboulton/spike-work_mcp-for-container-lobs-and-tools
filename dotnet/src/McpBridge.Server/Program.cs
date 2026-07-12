@@ -64,17 +64,28 @@ builder.Services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<BridgeO
     // Dev mode: the bridge hosts the fabric itself and takes an in-process seat on it.
     _ => new LocalHubTransport(sp.GetRequiredService<BusHub>()),
 });
-builder.Services.AddSingleton(sp => new BusConnection(
+// Services are registered against their interfaces (the seams Core is written to);
+// the container still owns each concrete's lifetime and disposes the IDisposable /
+// IAsyncDisposable singletons it built when the host shuts down.
+builder.Services.AddSingleton<IBusConnection>(sp => new BusConnection(
     "mcp-bridge",
     sp.GetRequiredService<IBusTransport>(),
     sp.GetRequiredService<ILogger<BusConnection>>(),
     instanceId: bridgeInstanceId));
-builder.Services.AddSingleton(sp => new CapabilityRegistry(
+builder.Services.AddSingleton<ICapabilityRegistry>(sp => new CapabilityRegistry(
     sp.GetRequiredService<ILogger<CapabilityRegistry>>(),
     sp.GetRequiredService<TimeProvider>()));
-builder.Services.AddSingleton<ToolCatalog>();
-builder.Services.AddSingleton<ResourceCoordinator>();
-builder.Services.AddSingleton<ControlPlane>();
+builder.Services.AddSingleton<ILaunchDirectory, LaunchDirectory>();
+// Delivery is the only thing the topology changes (see InvocationDispatcher docs):
+// app-direct raises intents itself; kernel submits through the validated ingress.
+builder.Services.AddSingleton<IInvocationDispatcher>(sp => sp.GetRequiredService<BridgeOptions>().Topology switch
+{
+    "kernel" => new KernelIngressDispatcher(sp.GetRequiredService<IBusConnection>()),
+    _ => new DirectInvocationDispatcher(sp.GetRequiredService<IBusConnection>()),
+});
+builder.Services.AddSingleton<IToolCatalog, ToolCatalog>();
+builder.Services.AddSingleton<IResourceCoordinator, ResourceCoordinator>();
+builder.Services.AddSingleton<IControlPlane, ControlPlane>();
 builder.Services.AddSingleton<McpSessionRegistry>();
 builder.Services.AddSingleton<BridgeNotifier>();
 builder.Services.AddSingleton<WebSocketHubHandler>();
@@ -107,7 +118,7 @@ builder.Services
         http.RunSessionHandler = async (context, server, ct) =>
         {
             var sessions = context.RequestServices.GetRequiredService<McpSessionRegistry>();
-            var coordinator = context.RequestServices.GetRequiredService<ResourceCoordinator>();
+            var coordinator = context.RequestServices.GetRequiredService<IResourceCoordinator>();
             var log = context.RequestServices.GetRequiredService<ILogger<Program>>();
             var sessionId = sessions.Add(server);
             log.LogInformation("mcp session {Session} started ({ClientHost})", sessionId, context.Connection.RemoteIpAddress);
@@ -126,7 +137,7 @@ builder.Services
     })
     .WithListToolsHandler((ctx, ct) =>
     {
-        var catalog = ctx.Services!.GetRequiredService<ToolCatalog>();
+        var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
         return ValueTask.FromResult(new ListToolsResult
         {
             Tools = catalog.List().Select(t => new Tool
@@ -141,7 +152,7 @@ builder.Services
     })
     .WithCallToolHandler(async (ctx, ct) =>
     {
-        var catalog = ctx.Services!.GetRequiredService<ToolCatalog>();
+        var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
         var outcome = await catalog.CallAsync(ctx.Params!.Name, ctx.Params.Arguments, ct);
         return new CallToolResult
         {
@@ -152,7 +163,7 @@ builder.Services
     })
     .WithListResourcesHandler((ctx, ct) =>
     {
-        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
         return ValueTask.FromResult(new ListResourcesResult
         {
             Resources = coordinator.List().Select(r => new Resource
@@ -166,7 +177,7 @@ builder.Services
     })
     .WithReadResourceHandler(async (ctx, ct) =>
     {
-        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
         try
         {
             var read = await coordinator.ReadAsync(ctx.Params!.Uri!, ct);
@@ -182,7 +193,7 @@ builder.Services
     })
     .WithSubscribeToResourcesHandler((ctx, ct) =>
     {
-        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
         try
         {
             coordinator.Subscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
@@ -195,7 +206,7 @@ builder.Services
     })
     .WithUnsubscribeFromResourcesHandler((ctx, ct) =>
     {
-        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
         coordinator.Unsubscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
         return ValueTask.FromResult(new EmptyResult());
     });
@@ -221,13 +232,15 @@ app.Map("/bus", async context =>
 app.MapMcp("/mcp");
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/readyz", (BusConnection bus, CapabilityRegistry registry, McpSessionRegistry sessions, BridgeOptions options) =>
+app.MapGet("/readyz", (IBusConnection bus, ICapabilityRegistry registry, ILaunchDirectory launchables, McpSessionRegistry sessions, BridgeOptions options) =>
     bus.IsConnected
         ? Results.Ok(new
         {
             status = "ready",
             transport = options.Transport,
+            topology = options.Topology,
             apps = registry.LiveByApp().Select(a => new { a.AppId, tools = a.Tools.Count, resources = a.Resources.Count }),
+            launchable = launchables.All().Select(l => new { l.AppId, l.Intents }),
             mcpSessions = sessions.Count,
         })
         : Results.Json(new { status = "bus disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable));

@@ -25,6 +25,23 @@ public sealed record BridgeOptions
     [Required, AllowedValues("wshub", "openfin")]
     public string Transport { get; init; } = "wshub";
 
+    /// <summary>
+    /// "app-direct": apps register with the bridge itself and the bridge raises
+    /// intents natively. "kernel": registrations aggregate through the container's
+    /// kernel window over one link, and every invocation enters via the kernel's
+    /// validated satellite ingress. Orthogonal to <see cref="Transport"/> — the
+    /// topology says who the bridge talks to, the transport says over what.
+    /// </summary>
+    [Required, AllowedValues("app-direct", "kernel")]
+    public string Topology { get; init; } = "app-direct";
+
+    /// <summary>
+    /// The bus identity trusted as the delegated registrar in kernel topology.
+    /// Registrations arriving on the kernel link from any other appId are rejected.
+    /// </summary>
+    [Required]
+    public string KernelAppId { get; init; } = "platform-kernel";
+
     /// <summary>Cadence apps are told to heartbeat at (via bridge.hello).</summary>
     [Range(500, 60_000)]
     public int HeartbeatIntervalMs { get; init; } = 5_000;

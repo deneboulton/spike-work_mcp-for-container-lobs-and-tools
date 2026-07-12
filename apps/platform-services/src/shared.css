@@ -1,0 +1,122 @@
+/* Shared chrome for the two infra windows. Same visual language as the desk
+   apps, but each page carries its own accent so screenshots are unambiguous:
+   kernel = violet (authority), router = signal orange (delivery). */
+:root {
+  --bg: #0c0d12;
+  --panel: #10121a;
+  --border: #1d2130;
+  --text: #c9cede;
+  --text-dim: #6b7186;
+  --text-faint: #454b5e;
+  --ok: #2dd4a7;
+  --bad: #ff5c5c;
+  --warn: #ffb454;
+  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+.theme-kernel { --accent: #9d8cff; --accent-dim: rgba(157, 140, 255, 0.12); }
+.theme-router { --accent: #ff9d5c; --accent-dim: rgba(255, 157, 92, 0.12); }
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body, #root { height: 100%; }
+
+body {
+  background: var(--bg);
+  background-image: radial-gradient(ellipse 120% 80% at 50% -20%, #14172200 0%, var(--bg) 60%);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+.columns { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; min-height: 0; }
+.column { border-right: 1px solid var(--border); min-height: 0; display: flex; flex-direction: column; }
+.column:last-child { border-right: none; }
+
+.masthead {
+  display: flex; align-items: center; gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.masthead h1 { font-size: 15px; font-weight: 600; letter-spacing: 0.14em; }
+.masthead h1 .accent { color: var(--accent); }
+.masthead .spacer { flex: 1; }
+.masthead .note { font-size: 10px; color: var(--text-faint); letter-spacing: 0.08em; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  background: #14161f;
+  font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--text-dim); white-space: nowrap;
+}
+.chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+.chip.ok .dot { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.chip.warn .dot { background: var(--warn); box-shadow: 0 0 6px var(--warn); animation: pulse 1.2s infinite; }
+.chip.bad .dot { background: var(--bad); box-shadow: 0 0 6px var(--bad); animation: pulse 0.8s infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+.panel-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 9px 14px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-head h2 {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.16em;
+  text-transform: uppercase; color: var(--text-dim);
+}
+.panel-head .meta { margin-left: auto; font-size: 10.5px; color: var(--text-faint); }
+
+.empty {
+  color: var(--text-faint); padding: 40px 14px; text-align: center;
+  line-height: 1.9; font-size: 12px;
+}
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th {
+  text-align: left; font-size: 9.5px; font-weight: 600;
+  letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-faint);
+  padding: 8px 10px 7px; border-bottom: 1px solid var(--border);
+}
+td { padding: 6px 10px; border-bottom: 1px solid rgba(29, 33, 48, 0.6); font-size: 12px; white-space: nowrap; }
+td.dim { color: var(--text-dim); }
+
+.feed { overflow-y: auto; flex: 1; min-height: 0; }
+.feed-entry {
+  display: grid; grid-template-columns: 64px 88px 1fr; gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(29, 33, 48, 0.5);
+  font-size: 11.5px; line-height: 1.5;
+  animation: row-flash 1.2s ease-out;
+}
+@keyframes row-flash { 0% { background: var(--accent-dim); } 100% { background: transparent; } }
+.feed-entry .ts { color: var(--text-faint); }
+.feed-entry .kind {
+  color: var(--accent); text-transform: uppercase; font-size: 9.5px;
+  letter-spacing: 0.1em; padding-top: 1px;
+}
+.feed-entry.warn .kind, .feed-entry.error .kind, .feed-entry.launch-blocked .kind { color: var(--bad); }
+.feed-entry.launch .kind { color: var(--warn); }
+.feed-entry .text { color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.launch-card {
+  margin: 12px 14px;
+  border: 1px solid var(--warn);
+  background: rgba(255, 180, 84, 0.08);
+  padding: 12px 14px;
+  font-size: 12px; line-height: 1.7;
+}
+.launch-card button {
+  margin-top: 8px;
+  font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.08em;
+  padding: 6px 14px; cursor: pointer;
+  background: var(--warn); color: #201607; border: none; font-weight: 600;
+}
+.launch-card button:hover { filter: brightness(1.1); }
+
+.kv { padding: 10px 14px; font-size: 11.5px; line-height: 2; }
+.kv .k { color: var(--text-faint); display: inline-block; min-width: 130px; }
+.kv .v { color: var(--text); }
+.kv .v.accent { color: var(--accent); }

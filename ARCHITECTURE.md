@@ -259,6 +259,61 @@ enforcement, resource lifecycle, MCP session handling) is indifferent to *who* a
 a bus request, so the adaptation is additive: new binding type + kernel forwarding,
 no re-architecture.
 
+### As built (v0.2, branch `kernel-topology`)
+
+The section above was the plan; this is what shipped. The bridge switches topology
+with `--Bridge:Topology=kernel` — same binary, same registry, same coordinator.
+
+**Topic space additions** (`protocol/kernel.ts` ↔ `KernelMessages.cs`):
+
+| Topic | Traffic |
+|---|---|
+| `platform/kernel/bridge` | the ONE kernel↔bridge link: forwarded `capabilities.register` / heartbeats / unregisters (kernel→bridge, requests/publishes), `bridge.hello` + `bridge.resync` (bridge→kernel), `kernel.registry` launch-metadata pushes |
+| `platform/kernel/ingress` | satellite invocations (`kernel.ingress` carrying an `Invocation` union: intent or request binding, payload, target, timeoutMs) |
+| `platform/router/route` | kernel → Interop Router delivery (post-gate) |
+| `platform/kernel/query` | router asks the kernel "which live instances handle intent X" — the router keeps no shadow registry (split-brain avoidance); it queries the authority |
+
+**Trust inversion at the bridge**: app-direct's anti-spoof rule (registration
+identity must equal envelope source) becomes a delegation rule in kernel mode (the
+envelope source must be the *kernel*; the registration identity is whoever it
+aggregates for). One `if` in the ControlPlane — that inversion IS the topology
+change, control-plane-wise.
+
+**Delivery seam**: `IInvocationDispatcher`. ToolCatalog resolves the provider,
+validates arguments, computes the deadline, then hands a `ResolvedInvocation` to the
+dispatcher: `DirectInvocationDispatcher` is the old raise path extracted verbatim;
+`KernelIngressDispatcher` wraps it in one `kernel.ingress` request. Deadlines nest
+inward (caller > kernel −250ms > router −500ms) so the most specific timeout error
+wins the race back to the MCP client.
+
+**Session layering**: apps re-register when the KERNEL restarts (new `bridge.hello`
+sessionId on `platform/control` — the message keeps its name so nothing leaks into
+apps); the kernel re-forwards when the BRIDGE restarts (new hello on the kernel
+link), and apps never notice. Forward healing is deliberately bookkeeping-free: the
+kernel replays every registration on every bridge hello (idempotent; the bridge's
+structural comparison suppresses no-op listChanged), so a forward lost to a blip
+heals within one hello interval. `bridge.resync` is answered from the kernel's own
+store — no app round-trip.
+
+**Launchable (latent) capabilities**: the kernel pushes the hosted app registry's
+intent declarations (`kernel.registry`) into the bridge's `LaunchDirectory` — a
+separate store from the capability registry on purpose: registrations hold
+*contracts* (schemas a running app declared), the directory holds *hints* (an appId
+and intent names). Launchables only ever appear as extra `targetAppId` candidates on
+tools a live provider already defines; a call targeting one dispatches with a null
+instance, and the router opens the app, waits for its LIVE registration at the
+kernel, then raises. Dev-browser caveat: `window.open` without a user gesture is
+popup-blocked, so the router surfaces a click-to-launch card and the MCP error says
+exactly that; under OpenFin (`fin.Window.create`) the single-call automatic path
+just works.
+
+**What didn't move**: the data plane. Channel data, snapshot reads and
+listener-count announcements stay point-to-point on the fabric — control plane
+through the orchestrator, data plane direct — so the kernel can never become a
+throughput bottleneck for streaming resources, and every round-2 behaviour
+(subscription survival, listener replay, demand-driven producers) works unchanged
+one tier up.
+
 ## Dev & demo flow
 
 1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on

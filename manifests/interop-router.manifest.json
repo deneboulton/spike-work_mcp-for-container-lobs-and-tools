@@ -1,0 +1,23 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/app.json",
+  "startup_app": {
+    "uuid": "interop-router",
+    "name": "Interop Router",
+    "url": "http://localhost:5175/router.html",
+    "autoShow": true,
+    "defaultWidth": 980,
+    "defaultHeight": 560,
+    "defaultTop": 120,
+    "defaultLeft": 120,
+    "backgroundColor": "#0c0d12",
+    "contextMenu": true
+  },
+  "runtime": {
+    "version": "stable"
+  },
+  "shortcut": {
+    "company": "MCP Demo",
+    "description": "Always-on intent delivery window: routes validated invocations to live views, launching registry-declared apps on demand. Hidden in production; shown here so the demo is watchable.",
+    "name": "Interop Router"
+  }
+}

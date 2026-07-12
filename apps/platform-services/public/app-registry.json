@@ -1,0 +1,16 @@
+{
+  "apps": [
+    {
+      "appId": "fx-trader",
+      "title": "FX Trader — Desk 7",
+      "url": "http://localhost:5173",
+      "intents": ["CreateFxOrder"]
+    },
+    {
+      "appId": "fx-sales",
+      "title": "FX Sales — Desk 4",
+      "url": "http://localhost:5174",
+      "intents": ["CreateFxOrder"]
+    }
+  ]
+}

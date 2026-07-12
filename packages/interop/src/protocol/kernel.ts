@@ -1,0 +1,149 @@
+import { z } from 'zod';
+
+/**
+ * Kernel-topology wire contracts.
+ * Keep in sync with dotnet/src/McpBridge.Core/Protocol/KernelMessages.cs.
+ *
+ * In the kernel topology the app-facing protocol (`platform/control`,
+ * `platform/intents/*`, `platform/channels/*`) is UNCHANGED — apps only ever see
+ * the platform API. What changes is who sits behind it: the kernel answers on
+ * `platform/control` instead of the bridge, and three new topics carry the
+ * container-internal plumbing:
+ *
+ *   platform/kernel/bridge   — the single kernel↔bridge control link. The kernel
+ *                              forwards apps' register/heartbeat/unregister messages
+ *                              here (same message types, delegated identity); the
+ *                              bridge announces bridge.hello / bridge.resync here;
+ *                              the kernel pushes `kernel.registry` (launchable apps).
+ *   platform/kernel/ingress  — validated entry point for satellite .NET apps (the
+ *                              MCP bridge is one). Requests carry an Invocation; the
+ *                              kernel checks the caller's credentials, then hands the
+ *                              invocation to the Interop Router for delivery.
+ *   platform/router/route    — kernel → Interop Router delivery requests
+ *                              (post-validation).
+ *   platform/kernel/query    — liveness queries: the router asks the kernel (the
+ *                              registration authority) which live instances handle
+ *                              an intent, rather than keeping its own shadow registry.
+ *
+ * Data-plane traffic (channel data, snapshots, listener counts) deliberately does
+ * NOT route through the kernel: it stays direct on the fabric. Control plane through
+ * the orchestrator, data plane point-to-point — the classic split; the kernel never
+ * becomes a throughput bottleneck for streaming resources.
+ */
+
+export const KernelTopics = {
+  /** Kernel↔bridge control link (forwarded registrations, hello/resync, registry push). */
+  kernelBridge: 'platform/kernel/bridge',
+  /** Validated satellite ingress (the bridge submits invocations here). */
+  kernelIngress: 'platform/kernel/ingress',
+  /** Kernel → Interop Router delivery requests. */
+  routerRoute: 'platform/router/route',
+  /** Liveness queries answered by the kernel. */
+  kernelQuery: 'platform/kernel/query',
+} as const;
+
+/** Address a specific app (and optionally a specific instance of it). */
+export const InvocationTargetSchema = z.object({
+  appId: z.string().min(1),
+  instanceId: z.string().min(1).optional(),
+});
+export type InvocationTarget = z.infer<typeof InvocationTargetSchema>;
+
+/**
+ * What a satellite wants executed inside the container — the ingress equivalent of a
+ * tool binding. `payload` is the tool arguments (context body for intents, request
+ * body for request bindings); the router stamps FDC3 context `type` for intents.
+ */
+export const InvocationSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('intent'),
+    intent: z.string().min(1),
+    contextType: z.string().min(1),
+    payload: z.unknown(),
+    target: InvocationTargetSchema.optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+  z.object({
+    type: z.literal('request'),
+    topic: z.string().min(1),
+    payload: z.unknown(),
+    target: InvocationTargetSchema.optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  }),
+]);
+export type Invocation = z.infer<typeof InvocationSchema>;
+
+/**
+ * Request payload on `platform/kernel/ingress`. The response envelope carries the
+ * handler's result verbatim (correlated request/response, same as a direct raise) —
+ * going through the kernel adds validation and routing, never a different contract.
+ *
+ * Note there is deliberately NO api-key field on the wire. In production, ingress
+ * credentials ride the transport/session (the kernel knows which satellite connection
+ * a message arrived on), not the message body — a key in every payload would be
+ * logged, replayed, and eventually copy-pasted somewhere it shouldn't be. The demo
+ * stubs the check entirely (see IngressGate).
+ */
+export const KernelIngressSchema = z.object({
+  type: z.literal('kernel.ingress'),
+  invocation: InvocationSchema,
+});
+export type KernelIngress = z.infer<typeof KernelIngressSchema>;
+
+/** Request payload on `platform/router/route`: a validated invocation to deliver. */
+export const RouterRouteSchema = z.object({
+  type: z.literal('router.route'),
+  invocation: InvocationSchema,
+});
+export type RouterRoute = z.infer<typeof RouterRouteSchema>;
+
+/** Request on `platform/kernel/query`: which live instances handle this intent? */
+export const KernelQueryHandlersSchema = z.object({
+  type: z.literal('kernel.query.handlers'),
+  intent: z.string().min(1),
+});
+export type KernelQueryHandlers = z.infer<typeof KernelQueryHandlersSchema>;
+
+export const KernelQueryHandlersResponseSchema = z.object({
+  handlers: z.array(z.object({ appId: z.string(), instanceId: z.string() })),
+});
+export type KernelQueryHandlersResponse = z.infer<typeof KernelQueryHandlersResponseSchema>;
+
+/**
+ * Published by the kernel on the bridge link: apps the hosted app registry says the
+ * container COULD launch, and which named intents each declares. This is launch
+ * metadata, not registration — no schemas travel here, because schemas belong to the
+ * running app (a registry copy would drift from the deployed code). The bridge uses
+ * it only to annotate `targetAppId` enums with launchable candidates; full-fidelity
+ * tools still appear exclusively through live registration.
+ */
+export const KernelRegistrySchema = z.object({
+  type: z.literal('kernel.registry'),
+  apps: z.array(
+    z.object({
+      appId: z.string().min(1),
+      title: z.string().optional(),
+      intents: z.array(z.string()),
+    }),
+  ),
+});
+export type KernelRegistry = z.infer<typeof KernelRegistrySchema>;
+
+/**
+ * The hosted app registry document (fetched over HTTP, not a bus message): every app
+ * the container can host, where to load it from, and which named intents it declares.
+ */
+export const AppRegistryEntrySchema = z.object({
+  appId: z.string().min(1),
+  title: z.string().optional(),
+  /** URL the container loads the app from (dev server in the demo). */
+  url: z.string().min(1),
+  /** Named intents a view of this app can handle. */
+  intents: z.array(z.string()),
+});
+export type AppRegistryEntry = z.infer<typeof AppRegistryEntrySchema>;
+
+export const AppRegistrySchema = z.object({
+  apps: z.array(AppRegistryEntrySchema),
+});
+export type AppRegistry = z.infer<typeof AppRegistrySchema>;

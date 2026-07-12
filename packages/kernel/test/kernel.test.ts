@@ -1,0 +1,466 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  IGNORE_REQUEST,
+  IntentRaiseSchema,
+  KernelTopics,
+  MemoryHub,
+  MemoryTransport,
+  PlatformBus,
+  RegisterCapabilitiesSchema,
+  Topics,
+  setLogLevel,
+  type AppRegistryEntry,
+  type CapabilityRegistration,
+  type Envelope,
+  type RegistrationAck,
+} from '@platform/interop';
+import { AppDirectory } from '../src/appDirectory.js';
+import { InteropRouterCore } from '../src/router.js';
+import { KernelControlPlane } from '../src/controlPlane.js';
+import type { AppLauncher } from '../src/launcher.js';
+
+setLogLevel('error');
+
+function wait(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function bus(hub: MemoryHub, appId: string, instanceId?: string): PlatformBus {
+  return new PlatformBus({
+    appId,
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    transport: new MemoryTransport(hub),
+    requestTimeoutMs: 800,
+    reconnectBaseMs: 1,
+    reconnectCapMs: 5,
+  });
+}
+
+function registrationOf(appId: string, instanceId: string, intent = 'CreateFxOrder'): CapabilityRegistration {
+  return {
+    appId,
+    instanceId,
+    appTitle: appId,
+    tools: [
+      {
+        name: 'create-fx-order',
+        description: 'Populate the FX order ticket',
+        inputSchema: { type: 'object' },
+        binding: { type: 'intent', intent, contextType: 'demo.fx.order' },
+      },
+    ],
+    resources: [],
+  };
+}
+
+/** Stand-in for the .NET bridge's seat on the kernel link. */
+class FakeBridge {
+  readonly bus: PlatformBus;
+  readonly forwarded: Array<{ registration: CapabilityRegistration; source: Envelope['source'] }> = [];
+  readonly published: unknown[] = [];
+
+  constructor(hub: MemoryHub) {
+    this.bus = bus(hub, 'mcp-bridge');
+  }
+
+  async start(): Promise<void> {
+    await this.bus.start();
+    this.bus.handleRequests(KernelTopics.kernelBridge, (payload, env) => {
+      const reg = RegisterCapabilitiesSchema.safeParse(payload);
+      if (!reg.success) return IGNORE_REQUEST;
+      this.forwarded.push({ registration: reg.data.registration, source: env.source });
+      return { accepted: true, bridgeSessionId: 'bridge-session-1', tools: [], resources: [] };
+    });
+    this.bus.subscribe(KernelTopics.kernelBridge, (env) => {
+      if (env.kind === 'publish') this.published.push(env.payload);
+    });
+  }
+
+  hello(sessionId = 'bridge-session-1'): void {
+    this.bus.publish(KernelTopics.kernelBridge, {
+      type: 'bridge.hello',
+      sessionId,
+      heartbeatIntervalMs: 1_000,
+    });
+  }
+}
+
+describe('KernelControlPlane', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const c of cleanups.splice(0)) await c();
+  });
+
+  async function harness(directoryEntries?: AppRegistryEntry[]) {
+    const hub = new MemoryHub();
+    const kernelBus = bus(hub, 'platform-kernel');
+    await kernelBus.start();
+    const kernel = new KernelControlPlane(kernelBus, {
+      helloIntervalMs: 60_000,
+      sweepIntervalMs: 50,
+      appTtlMs: 200,
+      forwardTimeoutMs: 300,
+      ...(directoryEntries ? { directory: new AppDirectory(directoryEntries) } : {}),
+    });
+    kernel.start();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    cleanups.push(async () => {
+      kernel.stop();
+      await kernelBus.close();
+      await bridge.bus.close();
+    });
+    return { hub, kernel, kernelBus, bridge };
+  }
+
+  it('acks app registrations and forwards them to the bridge link with delegated identity', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    const ack = await app.request<RegistrationAck>(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-trader', 'trader-1'),
+    });
+
+    expect(ack.accepted).toBe(true);
+    expect(ack.tools).toEqual([{ name: 'create-fx-order', accepted: true }]);
+    await wait(50);
+    expect(bridge.forwarded).toHaveLength(1);
+    // The registration keeps the APP's identity; the envelope carries the KERNEL's.
+    expect(bridge.forwarded[0]!.registration.appId).toBe('fx-trader');
+    expect(bridge.forwarded[0]!.source.appId).toBe('platform-kernel');
+  });
+
+  it('rejects a registration whose identity does not match the envelope source', async () => {
+    const { hub } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    await expect(
+      app.request(Topics.control, {
+        type: 'capabilities.register',
+        registration: registrationOf('fx-sales', 'someone-else'),
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
+
+  it('relays known heartbeats to the bridge and answers unknown ones with a resync', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+    const resyncs: unknown[] = [];
+    app.subscribe(Topics.control, (env) => {
+      if ((env.payload as { type?: string }).type === 'bridge.resync') resyncs.push(env.payload);
+    });
+
+    await app.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-trader', 'trader-1'),
+    });
+    app.publish(Topics.control, { type: 'heartbeat', appId: 'fx-trader', instanceId: 'trader-1', seq: 1 });
+    app.publish(Topics.control, { type: 'heartbeat', appId: 'fx-ghost', instanceId: 'ghost-1', seq: 1 });
+    await wait(80);
+
+    expect(bridge.published).toContainEqual(
+      expect.objectContaining({ type: 'heartbeat', instanceId: 'trader-1' }),
+    );
+    // The ghost's heartbeat is NOT relayed (the kernel could not honour a bridge
+    // resync for it) — the ghost itself is asked to re-register instead.
+    expect(bridge.published).not.toContainEqual(
+      expect.objectContaining({ type: 'heartbeat', instanceId: 'ghost-1' }),
+    );
+    expect(resyncs).toContainEqual(expect.objectContaining({ instanceId: 'ghost-1' }));
+  });
+
+  it('replays all registrations and pushes launch metadata on a bridge hello', async () => {
+    const { hub, bridge } = await harness([
+      { appId: 'fx-sales', title: 'FX Sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] },
+    ]);
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+    await app.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-trader', 'trader-1'),
+    });
+    await wait(50);
+    bridge.forwarded.length = 0;
+
+    // Bridge restarts: new session announces on the link.
+    bridge.hello('bridge-session-2');
+    await wait(80);
+
+    expect(bridge.forwarded).toHaveLength(1);
+    expect(bridge.forwarded[0]!.registration.instanceId).toBe('trader-1');
+    expect(bridge.published).toContainEqual(
+      expect.objectContaining({
+        type: 'kernel.registry',
+        apps: [{ appId: 'fx-sales', title: 'FX Sales', intents: ['CreateFxOrder'] }],
+      }),
+    );
+  });
+
+  it('serves a bridge resync from its own store without involving the app', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    await app.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-trader', 'trader-1'),
+    });
+    await wait(50);
+    // The app is gone — only the kernel's stored registration can answer now.
+    await app.close();
+    bridge.forwarded.length = 0;
+
+    bridge.bus.publish(KernelTopics.kernelBridge, { type: 'bridge.resync', instanceId: 'trader-1' });
+    await wait(80);
+
+    expect(bridge.forwarded).toHaveLength(1);
+    expect(bridge.forwarded[0]!.registration.appId).toBe('fx-trader');
+  });
+
+  it('evicts silent apps and tells the bridge immediately', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+    await app.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-trader', 'trader-1'),
+    });
+
+    await wait(400); // > appTtlMs with no heartbeats
+
+    expect(bridge.published).toContainEqual(
+      expect.objectContaining({ type: 'capabilities.unregister', instanceId: 'trader-1' }),
+    );
+  });
+});
+
+describe('ingress → router → app', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const c of cleanups.splice(0)) await c();
+  });
+
+  class FakeApp {
+    readonly bus: PlatformBus;
+    handled: unknown[] = [];
+
+    constructor(
+      hub: MemoryHub,
+      readonly appId: string,
+      readonly instanceId: string,
+    ) {
+      this.bus = bus(hub, appId, instanceId);
+    }
+
+    async start(intent = 'CreateFxOrder', result: unknown = { status: 'QUOTED' }): Promise<void> {
+      await this.bus.start();
+      this.bus.handleRequests(Topics.intent(intent), (payload) => {
+        const raise = IntentRaiseSchema.parse(payload);
+        if (raise.target && raise.target.appId !== this.appId) return IGNORE_REQUEST;
+        this.handled.push(raise.context);
+        return result;
+      });
+      await this.bus.request(Topics.control, {
+        type: 'capabilities.register',
+        registration: registrationOf(this.appId, this.instanceId, intent),
+      });
+    }
+  }
+
+  async function harness(entries: AppRegistryEntry[], launcher: AppLauncher) {
+    const hub = new MemoryHub();
+    const kernelBus = bus(hub, 'platform-kernel');
+    await kernelBus.start();
+    const directory = new AppDirectory(entries);
+    const kernel = new KernelControlPlane(kernelBus, {
+      helloIntervalMs: 60_000,
+      sweepIntervalMs: 60_000,
+      directory,
+    });
+    kernel.start();
+
+    const routerBus = bus(hub, 'interop-router');
+    await routerBus.start();
+    const router = new InteropRouterCore(routerBus, launcher, directory, {
+      defaultTimeoutMs: 900,
+      hopMarginMs: 50,
+      launchPollIntervalMs: 25,
+    });
+    router.start();
+
+    const satellite = bus(hub, 'mcp-bridge');
+    await satellite.start();
+
+    cleanups.push(async () => {
+      router.stop();
+      kernel.stop();
+      await routerBus.close();
+      await kernelBus.close();
+      await satellite.close();
+    });
+    return { hub, satellite, router };
+  }
+
+  const noLauncher: AppLauncher = {
+    name: 'fail',
+    launch: () => Promise.reject(new Error('launcher should not be used in this test')),
+  };
+
+  it('delivers a targeted intent invocation end-to-end and unwinds the result', async () => {
+    const { hub, satellite } = await harness([], noLauncher);
+    const app = new FakeApp(hub, 'fx-sales', 'sales-1');
+    await app.start();
+    cleanups.push(() => app.bus.close());
+
+    const result = await satellite.request(KernelTopics.kernelIngress, {
+      type: 'kernel.ingress',
+      invocation: {
+        type: 'intent',
+        intent: 'CreateFxOrder',
+        contextType: 'demo.fx.order',
+        payload: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000 },
+        target: { appId: 'fx-sales' },
+        timeoutMs: 900,
+      },
+    });
+
+    expect(result).toEqual({ status: 'QUOTED' });
+    // The router stamped the FDC3 context type onto the tool arguments.
+    expect(app.handled[0]).toMatchObject({ pair: 'EURUSD', type: 'demo.fx.order' });
+  });
+
+  it('launches a registered-but-not-running app on intent, waits for its live registration, then raises', async () => {
+    const hub = new MemoryHub();
+    let launches = 0;
+    const app = new FakeApp(hub, 'fx-sales', 'sales-1');
+    const launcher: AppLauncher = {
+      name: 'fake',
+      launch: async () => {
+        launches += 1;
+        // Simulate app boot: it registers with the kernel shortly after launch.
+        void wait(120).then(() => app.start());
+      },
+    };
+    const { satellite } = await (async () => {
+      const kernelBus = bus(hub, 'platform-kernel');
+      await kernelBus.start();
+      const directory = new AppDirectory([
+        { appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] },
+      ]);
+      const kernel = new KernelControlPlane(kernelBus, {
+        helloIntervalMs: 60_000,
+        sweepIntervalMs: 60_000,
+        directory,
+      });
+      kernel.start();
+      const routerBus = bus(hub, 'interop-router');
+      await routerBus.start();
+      const router = new InteropRouterCore(routerBus, launcher, directory, {
+        defaultTimeoutMs: 2_000,
+        hopMarginMs: 50,
+        launchPollIntervalMs: 25,
+      });
+      router.start();
+      const satellite = bus(hub, 'mcp-bridge');
+      await satellite.start();
+      cleanups.push(async () => {
+        router.stop();
+        kernel.stop();
+        await routerBus.close();
+        await kernelBus.close();
+        await satellite.close();
+        await app.bus.close();
+      });
+      return { satellite };
+    })();
+
+    const result = await satellite.request(
+      KernelTopics.kernelIngress,
+      {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'GBPUSD', side: 'SELL', notional: 5_000_000 },
+          target: { appId: 'fx-sales' },
+          timeoutMs: 2_000,
+        },
+      },
+      { timeoutMs: 2_500 },
+    );
+
+    expect(result).toEqual({ status: 'QUOTED' });
+    expect(launches).toBe(1);
+  });
+
+  it('fails fast when nothing live handles the intent and the registry declares no launchable app', async () => {
+    const { satellite } = await harness([], noLauncher);
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'EURUSD' },
+          timeoutMs: 900,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'NO_HANDLER' });
+  });
+
+  it('refuses an unaddressed intent with multiple live handlers', async () => {
+    const { hub, satellite } = await harness([], noLauncher);
+    const a = new FakeApp(hub, 'fx-trader', 'trader-1');
+    const b = new FakeApp(hub, 'fx-sales', 'sales-1');
+    await a.start();
+    await b.start();
+    cleanups.push(() => a.bus.close());
+    cleanups.push(() => b.bus.close());
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'EURUSD' },
+          timeoutMs: 900,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'AMBIGUOUS_HANDLER' });
+  });
+
+  it('routes request-binding invocations straight to the topic', async () => {
+    const { hub, satellite } = await harness([], noLauncher);
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+    app.handleRequests('tools/fx-trader/get-fx-quote', (payload) => ({
+      echoed: payload,
+    }));
+
+    const result = await satellite.request(KernelTopics.kernelIngress, {
+      type: 'kernel.ingress',
+      invocation: {
+        type: 'request',
+        topic: 'tools/fx-trader/get-fx-quote',
+        payload: { pair: 'EURUSD' },
+        timeoutMs: 900,
+      },
+    });
+
+    expect(result).toEqual({ echoed: { pair: 'EURUSD' } });
+  });
+});

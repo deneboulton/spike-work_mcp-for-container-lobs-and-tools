@@ -109,6 +109,61 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Kernel_ingress_serializes_to_the_ts_wire_shape()
+    {
+        var message = new KernelIngressMessage
+        {
+            Invocation = new Invocation
+            {
+                Type = "intent",
+                Intent = "CreateFxOrder",
+                ContextType = "demo.fx.order",
+                Payload = JsonSerializer.SerializeToElement(new { pair = "EURUSD", side = "BUY" }),
+                Target = new IntentTarget { AppId = "fx-sales" },
+                TimeoutMs = 10_000,
+            },
+        };
+
+        var json = JsonSerializer.SerializeToElement(message, PlatformJson.Options);
+
+        // Must satisfy the zod discriminated union in protocol/kernel.ts: the
+        // 'intent' variant carries no topic field (nulls are omitted, not written).
+        Assert.Equal("kernel.ingress", json.GetProperty("type").GetString());
+        var invocation = json.GetProperty("invocation");
+        Assert.Equal("intent", invocation.GetProperty("type").GetString());
+        Assert.Equal("CreateFxOrder", invocation.GetProperty("intent").GetString());
+        Assert.Equal("demo.fx.order", invocation.GetProperty("contextType").GetString());
+        Assert.Equal("EURUSD", invocation.GetProperty("payload").GetProperty("pair").GetString());
+        Assert.Equal("fx-sales", invocation.GetProperty("target").GetProperty("appId").GetString());
+        Assert.Equal(10_000, invocation.GetProperty("timeoutMs").GetInt32());
+        Assert.False(invocation.TryGetProperty("topic", out _));
+        Assert.False(invocation.GetProperty("target").TryGetProperty("instanceId", out _));
+    }
+
+    [Fact]
+    public void Parses_a_ts_kernel_registry_push()
+    {
+        // Shape produced by AppDirectory.toKernelRegistryMessage() in @platform/kernel.
+        const string wire = """
+        {
+          "type": "kernel.registry",
+          "apps": [
+            { "appId": "fx-sales", "title": "FX Sales", "intents": ["CreateFxOrder"] },
+            { "appId": "fx-trader", "intents": ["CreateFxOrder", "ShowBlotter"] }
+          ]
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<KernelRegistryMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        Assert.Equal(2, msg.Apps.Count);
+        Assert.Equal("FX Sales", msg.Apps[0].Title);
+        Assert.Null(msg.Apps[1].Title);
+        Assert.Equal(["CreateFxOrder", "ShowBlotter"], msg.Apps[1].Intents);
+    }
+
+    [Fact]
     public void Ws_frames_round_trip()
     {
         var env = Envelope.Create(MessageKind.Publish, "t/x", new Participant("a", "b"), new { n = 1 });

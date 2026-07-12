@@ -1,0 +1,23 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/app.json",
+  "startup_app": {
+    "uuid": "platform-kernel",
+    "name": "Platform Kernel",
+    "url": "http://localhost:5175/kernel.html",
+    "autoShow": true,
+    "defaultWidth": 980,
+    "defaultHeight": 560,
+    "defaultTop": 40,
+    "defaultLeft": 40,
+    "backgroundColor": "#0c0d12",
+    "contextMenu": true
+  },
+  "runtime": {
+    "version": "stable"
+  },
+  "shortcut": {
+    "company": "MCP Demo",
+    "description": "Always-on container kernel: registration authority + validated satellite ingress. Hidden (autoShow: false) in production; shown here so the demo is watchable.",
+    "name": "Platform Kernel"
+  }
+}

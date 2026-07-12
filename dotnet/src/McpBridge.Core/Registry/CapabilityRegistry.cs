@@ -15,11 +15,39 @@ public sealed record RegisteredApp
 public sealed record RegistryChange(bool ToolsChanged, bool ResourcesChanged);
 
 /// <summary>
+/// Live capability state as its consumers see it. The seam exists for the same
+/// reason as <see cref="Bus.IBusConnection"/>: the catalog, coordinator and control
+/// plane care about *what is registered*, never about how liveness bookkeeping is
+/// implemented — and unit tests get to substitute a canned registry without
+/// standing up heartbeat machinery.
+/// </summary>
+public interface ICapabilityRegistry
+{
+    /// <summary>Raised whenever a mutation actually alters the MCP surface.</summary>
+    event Action<RegistryChange>? Changed;
+
+    RegistrationAck Register(CapabilityRegistration registration, string bridgeSessionId);
+
+    /// <summary>Refresh liveness. Unknown instances return false — the app must (re)register.</summary>
+    bool Heartbeat(string appId, string instanceId);
+
+    void Unregister(string appId, string instanceId);
+
+    /// <summary>Evict instances whose heartbeats lapsed. Returns the number evicted.</summary>
+    int Sweep(TimeSpan ttl);
+
+    /// <summary>Live registrations, newest instance per appId winning.</summary>
+    IReadOnlyList<CapabilityRegistration> LiveByApp();
+
+    CapabilityRegistration? FindInstance(string instanceId);
+}
+
+/// <summary>
 /// Live capability state, keyed by app instance. Instances that stop heartbeating
 /// are evicted by <see cref="Sweep"/>; every mutation that alters the MCP surface
 /// raises <see cref="Changed"/> so the server can emit listChanged notifications.
 /// </summary>
-public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, TimeProvider? time = null)
+public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, TimeProvider? time = null) : ICapabilityRegistry
 {
     [GeneratedRegex("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")]
     private static partial Regex ToolNamePattern();

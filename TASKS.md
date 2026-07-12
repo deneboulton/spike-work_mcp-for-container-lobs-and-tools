@@ -103,6 +103,105 @@ Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[
   .NET OpenFin.Net.Adapter) confirmed speaking the shared envelope protocol —
   the dev-mode WS hub and container mode are now both proven paths.
 
+## Stage 2 (2026-07-12): kernel topology (v0.2)
+
+Branch `kernel-topology`. The production container's shape — always-on hidden
+"kernel" (registration authority + validated satellite ingress) and "Interop
+Router" (delivery + launch-on-intent) — built and verified. Acceptance criterion
+held: **zero app-code changes** — fx-trader/fx-sales run the same build in both
+topologies and cannot tell which one they're in.
+
+- [x] **Protocol additions** — `platform/kernel/bridge` (aggregation link),
+  `platform/kernel/ingress` (validated satellite entry), `platform/router/route`,
+  `platform/kernel/query`; messages `kernel.ingress` (invocation union),
+  `router.route`, `kernel.query.handlers`, `kernel.registry` (launch metadata).
+  Mirrored TS (zod) + C#; golden-JSON wire-compat tests both ways.
+- [x] **@platform/kernel package** — KernelControlPlane (answers `platform/control`
+  exactly as the bridge did → apps unchanged; forwards register/heartbeat/unregister
+  over ONE bridge link with delegated identity; replays all registrations on every
+  bridge hello — lost forwards heal within one interval; serves bridge.resync from
+  its own store without waking the app), KernelRegistry (TTL liveness),
+  AllowAllIngressGate (stub — doc'd discussion of the real API-key check and why
+  credentials belong to the transport session, not message bodies), AppDirectory
+  (hosted app-registry JSON), InteropRouterCore (kernel-queried liveness, targeted
+  raises, launch-on-intent with post-launch wait for LIVE registration),
+  launchers (browser tab / OpenFin window). 11 vitest tests.
+- [x] **Bridge kernel mode** — `--Bridge:Topology=kernel`: ControlPlane swaps to the
+  kernel link and inverts anti-spoof into delegation (only KernelAppId may register,
+  on behalf of anyone); LaunchDirectory absorbs `kernel.registry` pushes;
+  IInvocationDispatcher seam (Direct = old raise path extracted verbatim,
+  KernelIngress = one request through the validated ingress); ToolCatalog adds
+  launchable apps to targetAppId enums ("not running — will be launched on demand")
+  and dispatches launch targets with a null instance. Registry, coordinator,
+  resource lifecycle untouched — the "no re-architecture" claim held. 47 xunit tests.
+- [x] **platform-services app** — Vite multi-page (kernel.html / router.html)
+  diagnostic windows with live activity feeds; `public/app-registry.json` is the
+  hosted registry; OpenFin manifests for both (hidden in prod, shown for demo).
+- [x] **Convenience scripts** — `npm run demo` (app-direct), `npm run demo:kernel`
+  (bridge + all three dev servers via concurrently), `npm run openfin:kernel`
+  (three-manifest container launch), .claude/launch.json entries.
+- [x] **Verified live (dev mode, real MCP client, kernel topology)**:
+  - readyz: `topology: kernel`, launchable list from the registry push;
+  - fx-trader registered *through the kernel* (register → forward observed in the
+    kernel feed) — same app build as app-direct;
+  - `get-fx-quote` via bridge → ingress → router → request topic → app: answered;
+  - `create-fx-order` targeted at live fx-trader: ticket populated, PENDING_APPROVAL;
+  - targetAppId enum `["fx-trader","fx-sales"]` with fx-sales NOT running;
+  - launch-on-intent at latent fx-sales: dev-browser popup-block surfaced as an
+    actionable MCP error in 26ms; app opened + registered through the kernel; the
+    repeat call returned QUOTED in 27ms (in OpenFin the launch is fully automatic —
+    `fin.Window.create` needs no user gesture; single-call path is unit-tested);
+  - fx://blotter subscribe → 4 streamed updates → read → unsubscribe: data plane
+    (channels/snapshots/listener counts) never touches the kernel by design;
+  - TTL evict + resync recovery observed live under the kernel (frozen background
+    tab) — round-2 resilience machinery works unchanged one tier up.
+
+### Lifetime & interface audit (2026-07-12, after review feedback)
+
+Sweep of the .NET side for resource lifetimes and seam discipline:
+
+- **Fixed — undisposed timers**: BridgeWorker's two `PeriodicTimer`s now `using`-scoped.
+- **Fixed — undetachable event handlers**: ControlPlane (`bus.Connected`),
+  ResourceCoordinator (`registry.Changed`) and BridgeNotifier (three handlers) all
+  attached inline lambdas to events they don't own — a subscription with no
+  unsubscribe. Each now keeps named delegates and detaches them on Dispose
+  (BridgeNotifier became IDisposable).
+- **Fixed — BusConnection disposal**: DisposeAsync is now idempotent, flips
+  IsConnected before cancelling so racing calls fail fast at the gate, and disposes
+  its lifetime CTS (token captured up front — a token outlives its disposed source;
+  `_lifetime.Token` does not).
+- **Fixed — OpenFinTransport stale-runtime race**: a discarded runtime's
+  `Disconnected` event could fire after reconnect and tear down the NEW session
+  (the down-once flag was transport-level and reset per connect). The guard is now
+  per-session (`DownOnce` captured in the handler closure), so a late event can only
+  down the session it belonged to — and BusConnection's epoch check drops it.
+- **Documented — deliberate non-disposals**: the two `SemaphoreSlim`s
+  (BusConnection connect gate, per-socket send lock) are intentionally not disposed:
+  neither ever touches `AvailableWaitHandle`, so no kernel handle exists and Dispose
+  would reclaim nothing while racing in-flight holders at shutdown. Cargo-cult
+  disposal there would *add* a failure mode.
+- **Interfaces at every Core seam**: `IBusConnection`, `ICapabilityRegistry`,
+  `IResourceCoordinator`, `IToolCatalog`, `ILaunchDirectory`, `IControlPlane` join
+  the existing `IBusTransport`/`IInvocationDispatcher`. All Core/Server consumers and
+  DI registrations now depend on the interfaces; concretes are named only at the
+  composition root. Deliberately NOT interfaced: options records, protocol/wire
+  records, and composition-root-local helpers (BusHub, McpSessionRegistry,
+  BridgeNotifier) — seams belong where behaviour varies or tests substitute, not on
+  every noun.
+- TS parity fix: the kernel's `bus.events.on('connected')` listener is now tracked
+  and removed by `stop()`.
+
+Suites after the pass: 47 xunit + 42 vitest green.
+
+### Known dev-mode caveat
+
+Browser popup blockers eat `window.open` launches that have no user gesture (an
+MCP call never does). The Interop Router window surfaces a click-to-launch card
+(the click IS the gesture), and the MCP error tells the caller exactly that. Some
+embedded browsers navigate the router's own tab instead of opening a new one —
+reopen router.html if so. OpenFin has no such problem; window creation is a
+platform API.
+
 ## Deliberate decisions (for reviewers)
 
 - Dev-mode WebSocket hub exists so the entire system is provable without an OpenFin
