@@ -257,18 +257,26 @@ say so in that item's docs. This warning is mirrored prominently in README
 
 ### Items (suggested order: cheap wins → progress → elicitation → tasks → templates → sampling)
 
-- [ ] **Tool annotations** — `registerIntentTool`/`registerRequestTool` accept
+**Batch 1 (annotations + icons + resource links) verified live 2026-07-12**, kernel
+topology, real MCP client over streamable HTTP: annotations surfaced on tools/list;
+merged `create-fx-order` carried BOTH desk monograms with fx-sales cold (registry-push
+path); order → `resource_link fx://blotter` → subscribe → human approve → FILLED AGENT
+row read back; targeted fx-sales call returned QUOTED + `resource_link fx://sales/rfqs`
+(after the documented dev-browser router-tab caveat, which reproduced and recovered
+exactly as written up). Suites: 52 vitest / 55 xunit.
+
+- [x] **Tool annotations** — `registerIntentTool`/`registerRequestTool` accept
   `annotations {readOnlyHint, destructiveHint, idempotentHint, openWorldHint}`;
   they ride the existing registration wire through the kernel and surface on
   `Tool` in tools/list. `get-fx-quote` = readOnly + idempotent; `create-fx-order`
   = neither. Docs: registration section update + README note on how client UIs
   use hints for permission decisions.
-- [ ] **Icons (SEP-973)** — icons on tools/resources at registration, and on
+- [x] **Icons (SEP-973)** — icons on tools/resources at registration, and on
   *launchable* apps via `app-registry.json` → `kernel.registry` → LaunchDirectory
   → tool metadata (desk branding follows the capability). Data-URI icons so the
   demo stays self-contained. Docs: example use case showing branded tools in
   Inspector.
-- [ ] **ResourceLink in tool results** — `create-fx-order` returns a
+- [x] **ResourceLink in tool results** — `create-fx-order` returns a
   `resource_link` content block pointing at the desk's blotter/RFQ resource, so
   the agent can subscribe for the fill without knowing URIs a priori. Ties the
   two primitives together in one hop. Docs: FLOWS.md tool-call diagram gains the
@@ -334,6 +342,54 @@ say so in that item's docs. This warning is mirrored prominently in README
   UI — the order ticket embedded *inside* the MCP client) as a Stage 4 headline.
   Docs: keep the "MCP spec status" callouts in README/ARCHITECTURE/this file in
   lockstep — they are the first thing a reviewer should hit.
+
+## Audience docs (added 2026-07-12): platform-consumer documentation
+
+Two documents for the people who *consume* the platform rather than build it.
+Both live in `docs/`, are versioned with the code, and must be updated in the
+same commit as any Stage 3 item that changes the surface they describe.
+
+- [ ] **Doc 1 — App-team integration guide** (`docs/APP-TEAMS.md`) — audience:
+  developers on other teams who write apps/views hosted in our container and
+  integrate via the platform API (`@platform/platform`). We own the container;
+  they own the app. Covers: connecting (`connectPlatform`), registering
+  intent-backed tools, request-backed tools, and channel resources; annotations,
+  icons, resource links (and later: deferred/task-shaped results, progress,
+  completions — extend as Stage 3 items land); graceful deregistration and the
+  pagehide/pageshow lifecycle contract; what the platform guarantees (schema
+  validation at the bridge, liveness/TTL, re-registration on reconnect) vs what
+  the app must do. Style: concise copy-paste snippets per capability, one
+  "minimal complete app" example, a "contract with the platform" checklist —
+  NOT an architecture tour (link to ARCHITECTURE.md for that).
+- [ ] **Doc 2 — End-user agent walkthrough** (`docs/USING-WITH-CLAUDE.md`) —
+  audience: end-users of an app (received via the container) who want to drive
+  it through an agentic MCP client, assumed Claude (Claude Desktop / Claude
+  Code). Written as the doc an app team would ship with their app; use the most
+  feature-rich desk — fx-trader (order ticket + approval flow + pricer +
+  blotter resource), with fx-sales for launch-on-intent and RFQs. Covers:
+  connecting Claude to the bridge endpoint, discovering the desk's tools, a
+  worked conversation (quote → place order → approval → watch the fill via the
+  blotter), what the human still controls (the approval), and troubleshooting
+  (desk not running → launch-on-intent behaviour).
+- [ ] **Doc 2 sibling — Claude Skill file** (`docs/skills/fx-trader/SKILL.md`) —
+  the skill an app team would distribute alongside Doc 2: name/description
+  frontmatter tuned for triggering ("FX orders", "blotter", "quote"), tool-use
+  guidance (always quote before ordering; never assume an order filled —
+  follow the resource link / task result; respect PENDING_APPROVAL as a human
+  gate), and the desk's URI/tool vocabulary. Update as Stage 3 lands tasks and
+  elicitation, since those change the interaction contract.
+
+- [ ] **Doc 3 — MCP spec coverage map** (`docs/SPEC-COVERAGE.md`) — audience:
+  this repo's readers/reviewers. A concise table-of-features walk of the MCP
+  **2025-11-25** spec: each spec feature (tools, resources, subscriptions,
+  listChanged, annotations, icons, resource links, logging, progress,
+  elicitation, tasks, templates/completions, sampling, …) → one-line status
+  (✅ showcased / 🔜 planned Stage 3 item / ❌ deliberately out of scope, with
+  why) → pointer to the exact demo feature, file(s), and the README/FLOWS
+  section that proves it. Include the 2026-07-28 RC deltas column where a
+  feature's wire shape is about to change. This is the "start here" index for
+  anyone auditing spec fidelity; must be updated in the same commit as any
+  item that changes coverage (same rule as Docs 1–2).
 
 ## Deliberate decisions (for reviewers)
 

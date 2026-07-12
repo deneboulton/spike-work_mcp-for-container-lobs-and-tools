@@ -93,6 +93,53 @@ Things to try — each one is real UI, watch the *Platform Activity* feed:
 - Kill the tab → TTL eviction + `listChanged`; reload → automatic re-registration.
 - Late-load the second desk with `npm run dev -w fx-sales` (see *Notable behaviours*).
 
+#### Worked example: place an order, then follow the link to the fill
+
+Ties three MCP primitives together in one hop — a tool call hands back a resource to
+subscribe to:
+
+1. `create-fx-order` `{ "pair": "EURUSD", "side": "BUY", "notional": 5000000 }`. The
+   result now carries **two** content blocks: the usual text/`structuredContent`
+   (`{ "orderId": "ORD-…", "status": "PENDING_APPROVAL", … }`) **and** a
+   `resource_link` pointing at `fx://blotter` (name *"FX trade blotter"*). The agent
+   never had to know that URI a priori — the desk told it where the fill will land.
+2. Follow the link: `resources/subscribe` `fx://blotter`. The producer starts (0→1)
+   and you begin receiving `notifications/resources/updated`.
+3. In the fx-trader window click **Approve ▸ Fill**. The order books, the blotter
+   changes, and the next `resources/updated` fires — `resources/read` `fx://blotter`
+   now shows the `ORD-…` row `FILLED` (with an `AGENT` badge). Unsubscribe → the
+   producer stops.
+
+The sales desk does the same with its own resource: `create-fx-order`
+`{ …, "targetAppId": "fx-sales" }` returns `QUOTED` plus a `resource_link` to
+`fx://sales/rfqs`.
+
+#### Reading tool annotations (permission hints)
+
+`tools/list` now carries MCP **annotations** the client uses to decide how much
+friction a call deserves:
+
+- `get-fx-quote` → `readOnlyHint: true, idempotentHint: true` — a client may run it
+  automatically without a confirmation prompt (nothing changes, and asking twice is
+  harmless).
+- `create-fx-order` → `readOnlyHint: false, destructiveHint: false,
+  idempotentHint: false` — it mutates desk state and each call is a distinct order, so
+  a careful client should **confirm with the user first**. (It is *not* destructive —
+  it only ever appends a ticket — which is itself a useful hint: a client can treat it
+  as lower-risk than a delete.)
+
+The hints are advisory metadata only; the bridge never branches on them. They ride the
+registration wire unchanged through the kernel and surface on `Tool.annotations`.
+
+#### Branded tools and resources (icons)
+
+Each desk registers a small inline data-URI SVG monogram (Desk 7 blue, Desk 4 teal)
+on its tools and resources. In **MCP Inspector** they render next to each tool/resource
+in the list — desk branding travels with the capability, no asset server needed.
+In the kernel topology the *launchable* desk's icon is pushed from `app-registry.json`,
+so the merged `create-fx-order` tool shows **both** desks' monograms even while
+fx-sales has no window open (see below).
+
 ### Kernel-topology demo (one command)
 
 ```bash
@@ -141,7 +188,7 @@ updates stream.
 | `npm run bridge` / `npm run bridge:kernel` | just the bridge, app-direct / kernel |
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
-| `npm test` / `dotnet test dotnet` | 42 vitest / 47 xunit |
+| `npm test` / `dotnet test dotnet` | 52 vitest / 55 xunit |
 
 ## Run in the OpenFin container
 

@@ -164,6 +164,115 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Parses_a_ts_registration_carrying_tool_annotations_and_icons()
+    {
+        // Shape @platform/platform now emits when an app declares annotations/icons.
+        const string wire = """
+        {
+          "type": "capabilities.register",
+          "registration": {
+            "appId": "fx-trader",
+            "instanceId": "abc-123",
+            "tools": [{
+              "name": "get-fx-quote",
+              "description": "Indicative quote",
+              "inputSchema": { "type": "object" },
+              "annotations": { "readOnlyHint": true, "idempotentHint": true },
+              "icons": [{ "src": "data:image/svg+xml,<svg/>", "mimeType": "image/svg+xml", "sizes": "48x48" }],
+              "binding": { "type": "request", "topic": "platform/tools/fx-trader/get-fx-quote" }
+            }],
+            "resources": [{
+              "uri": "fx://blotter",
+              "name": "FX blotter",
+              "icons": [{ "src": "data:image/svg+xml,<svg/>" }],
+              "binding": { "type": "channel", "channelId": "fx.blotter" }
+            }]
+          }
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<RegisterCapabilitiesMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        var tool = Assert.Single(msg.Registration.Tools);
+        Assert.True(tool.Annotations!.ReadOnlyHint);
+        Assert.True(tool.Annotations.IdempotentHint);
+        Assert.Null(tool.Annotations.DestructiveHint); // absent hint stays unknown, not false
+        var icon = Assert.Single(tool.Icons!);
+        Assert.Equal("data:image/svg+xml,<svg/>", icon.Src);
+        Assert.Equal("48x48", icon.Sizes);
+        var resource = Assert.Single(msg.Registration.Resources);
+        Assert.Equal("data:image/svg+xml,<svg/>", Assert.Single(resource.Icons!).Src);
+    }
+
+    [Fact]
+    public void Tool_annotations_and_icons_serialize_to_the_ts_wire_shape()
+    {
+        var tool = new ToolDefinition
+        {
+            Name = "create-fx-order",
+            Description = "Populate the ticket",
+            InputSchema = JsonDocument.Parse("""{ "type": "object" }""").RootElement,
+            Annotations = new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = false, IdempotentHint = false },
+            Icons = [new IconDefinition { Src = "data:image/svg+xml,<svg/>", MimeType = "image/svg+xml", Sizes = "48x48" }],
+            Binding = new ToolBinding { Type = "intent", Intent = "CreateFxOrder", ContextType = "demo.fx.order" },
+        };
+
+        var json = JsonSerializer.SerializeToElement(tool, PlatformJson.Options);
+
+        var ann = json.GetProperty("annotations");
+        Assert.False(ann.GetProperty("readOnlyHint").GetBoolean());
+        // A null hint (e.g. openWorldHint) is omitted, not written as null.
+        Assert.False(ann.TryGetProperty("openWorldHint", out _));
+        Assert.Equal("data:image/svg+xml,<svg/>", json.GetProperty("icons")[0].GetProperty("src").GetString());
+        Assert.Equal("48x48", json.GetProperty("icons")[0].GetProperty("sizes").GetString());
+    }
+
+    [Fact]
+    public void Parses_a_ts_tool_result_envelope_with_resource_links()
+    {
+        // Shape @platform/platform's toolResult() helper produces on the response leg.
+        const string wire = """
+        {
+          "type": "platform.toolResult",
+          "structured": { "orderId": "ORD-1", "status": "PENDING_APPROVAL" },
+          "resourceLinks": [
+            { "uri": "fx://blotter", "name": "FX trade blotter", "title": "Desk 7 blotter", "mimeType": "application/json" }
+          ]
+        }
+        """;
+
+        var env = JsonSerializer.Deserialize<ToolResultEnvelope>(wire, PlatformJson.Options);
+
+        Assert.NotNull(env);
+        Assert.Equal(ToolResultEnvelope.TypeName, PayloadType.Of(JsonSerializer.SerializeToElement(env, PlatformJson.Options)));
+        Assert.Equal("ORD-1", env.Structured!.Value.GetProperty("orderId").GetString());
+        var link = Assert.Single(env.ResourceLinks);
+        Assert.Equal("fx://blotter", link.Uri);
+        Assert.Equal("FX trade blotter", link.Name);
+    }
+
+    [Fact]
+    public void Parses_a_ts_kernel_registry_push_with_launchable_icons()
+    {
+        const string wire = """
+        {
+          "type": "kernel.registry",
+          "apps": [
+            { "appId": "fx-sales", "title": "FX Sales", "intents": ["CreateFxOrder"],
+              "icons": [{ "src": "data:image/svg+xml,<svg/>", "sizes": "48x48" }] }
+          ]
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<KernelRegistryMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        var app = Assert.Single(msg.Apps);
+        Assert.Equal("data:image/svg+xml,<svg/>", Assert.Single(app.Icons!).Src);
+    }
+
+    [Fact]
     public void Ws_frames_round_trip()
     {
         var env = Envelope.Create(MessageKind.Publish, "t/x", new Participant("a", "b"), new { n = 1 });

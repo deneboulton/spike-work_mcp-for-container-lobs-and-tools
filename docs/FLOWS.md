@@ -103,7 +103,12 @@ What to notice: validation happens **before** anything moves (bridge, against th
 registered inputSchema) and **after** the answer returns (against the registered
 outputSchema); the ingress gate is one choke point for every invocation; and the
 result is one correlated request/response chain unwinding — the FDC3
-IntentResolution pattern, hop by hop.
+IntentResolution pattern, hop by hop. On the **return leg** the handler wraps its
+result to attach a `resource_link` (to `fx://blotter`): the wrapper rides the same
+correlated response verbatim through router → kernel → bridge, and only the bridge
+unwraps it — validating the *structured* part against the outputSchema, then emitting
+the link as a `resource_link` content block so the agent can subscribe for the fill
+without ever being told the URI.
 
 ```mermaid
 sequenceDiagram
@@ -122,12 +127,12 @@ sequenceDiagram
     R->>K: kernel.query.handlers {intent} [request]
     K-->>R: {handlers: live instances}
     R->>App: intent.raise {context stamped with contextType, target} [request, timeout −500ms]
-    Note over App: zod re-validation, ticket populates,<br/>handler returns IntentResolution-style result
-    App-->>R: response {orderId, status: PENDING_APPROVAL} [reply inbox]
-    R-->>K: response (chain unwinds)
+    Note over App: zod re-validation, ticket populates,<br/>handler wraps result + a resource_link to fx://blotter
+    App-->>R: response {type: platform.toolResult,<br/>structured{orderId, status: PENDING_APPROVAL},<br/>resourceLinks[fx://blotter]} [reply inbox]
+    R-->>K: response (chain unwinds verbatim — wrapper untouched)
     K-->>B: response
-    Note over B: validate result against registered outputSchema
-    B-->>MCP: CallToolResult {structuredContent}
+    Note over B: unwrap wrapper → validate structured against outputSchema<br/>map resourceLinks → resource_link content blocks
+    B-->>MCP: CallToolResult {content: [text, resource_link fx://blotter], structuredContent}
 ```
 
 In app-direct mode, steps 3–7 collapse to a single `intent.raise` from the bridge —
@@ -273,7 +278,7 @@ resumes deliberately.
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
 | `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |
-| `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response |
+| `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response (optionally a `platform.toolResult` wrapper carrying `resourceLinks`) |
 | `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request) |
 | `platform/broadcast/<type>` | publish | FDC3-style context broadcast (e.g. `demo.fx.instrument`) |
 | `platform/replies/<instanceId>` | response/error | every correlated reply, addressed to the requester's private inbox |

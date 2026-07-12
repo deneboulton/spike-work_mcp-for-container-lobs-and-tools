@@ -62,6 +62,7 @@ export class AppDirectory {
         appId: e.appId,
         ...(e.title !== undefined ? { title: e.title } : {}),
         intents: [...e.intents],
+        ...(e.icons !== undefined ? { icons: e.icons } : {}),
       })),
     };
   }

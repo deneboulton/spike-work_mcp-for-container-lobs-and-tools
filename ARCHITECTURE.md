@@ -326,6 +326,57 @@ throughput bottleneck for streaming resources, and every round-2 behaviour
 (subscription survival, listener replay, demand-driven producers) works unchanged
 one tier up.
 
+## Stage 3, Batch 1: annotations, icons, resource links
+
+Three additive MCP-surface features, each proven end to end (app → kernel → bridge →
+MCP client). All build on the C# SDK 1.4.1 surfaces directly — **no gaps found**:
+`Tool.Annotations`/`ToolAnnotations`, `Tool.Icons`/`Resource.Icons`/`Icon`, and the
+`ResourceLinkBlock` content block all exist with full 2025-11-25 support. Our wire
+records map onto them in exactly one place (`McpSurfaceMap` in the Server composition
+root), so `McpBridge.Core` keeps its zero dependency on the MCP SDK.
+
+- **Tool annotations** ride the *existing* registration wire as an optional field on
+  `ToolDefinition` (TS zod + C# record). Because they are advisory metadata the bridge
+  never branches on, nothing in the dispatch path changed — and because the kernel
+  forwards the zod-parsed registration verbatim, they reach the bridge in kernel
+  topology with no kernel change. `create-fx-order` is annotated *not* read-only /
+  *not* destructive / *not* idempotent; `get-fx-quote` is read-only + idempotent.
+
+- **Icons for launchable apps ride the registry push (decision).** Tool/resource icons
+  travel on registration like annotations. But a launchable desk isn't running, so its
+  tool never registers — yet we still want its branding on the merged tool. The clean
+  seam already existed: the kernel pushes the hosted app registry's launch metadata to
+  the bridge's `LaunchDirectory` (`kernel.registry`). We extended that push with an
+  optional `icons` array, so `ToolCatalog` merges a merged tool's icons from **both**
+  live providers *and* launchable candidates. Branding follows the *capability*, not
+  the live window — Desk 4's monogram appears on the shared `create-fx-order` before
+  fx-sales ever opens. This deliberately keeps the invariant the `LaunchDirectory`
+  exists to protect: it still carries only *hints* (appId, intents, and now icons),
+  never schemas — full-fidelity tools appear exclusively through live registration.
+
+- **Resource links in tool results (decision: a backward-compatible wrapper).** A
+  handler may return a `platform.toolResult` wrapper — `{ type, structured?,
+  resourceLinks? }` — instead of a bare value, so a call can attach `resource_link`
+  content blocks. The alternatives were rejected: putting links *inside* the structured
+  result collides with `additionalProperties:false` outputSchemas and pollutes
+  `structuredContent`; a new envelope-level field would touch every transport. The
+  namespaced `type` discriminator (matching the repo's discriminator convention) lets
+  the bridge detect and unwrap the wrapper, validate the *structured* part against the
+  registered outputSchema, and map `resourceLinks` to SDK `ResourceLinkBlock`s — while
+  a bare result stays valid, so old apps and the request-tool path are untouched. The
+  wrapper is a pure wire convention interpreted only at the bridge; the kernel forwards
+  the correlated response verbatim, so no kernel-topology change was needed. One edge
+  is deliberate: a links-only wrapper (no `structured`) validates as `{}`, so it fails
+  any non-trivial declared outputSchema — declaring an outputSchema is a promise to
+  produce structured content, links or not. Demoed on
+  `create-fx-order`: the trader desk links `fx://blotter`, the sales desk
+  `fx://sales/rfqs`, so an agent can subscribe for the fill without knowing the URI.
+
+Migration note (2026-07-28): none of the three is reshaped by the RC — annotations and
+icons are stable registration metadata, and resource links are ordinary content blocks.
+They needed no `IInvocationDispatcher`-style seam beyond the single `McpSurfaceMap`
+mapping point.
+
 ## Dev & demo flow
 
 1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on

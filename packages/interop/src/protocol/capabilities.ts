@@ -13,6 +13,41 @@ export const TOOL_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 export const JsonSchemaSchema = z.record(z.string(), z.unknown());
 export type JsonSchema = z.infer<typeof JsonSchemaSchema>;
 
+/**
+ * An icon for a tool, resource, or launchable app (MCP SEP-973). `src` is any URL the
+ * client can render — for the self-contained demo these are inline `data:` SVG URIs, so
+ * branding travels with the capability and needs no asset server. Optional `sizes` is a
+ * single descriptor like "48x48" (the MCP client may hold several icons and pick one).
+ * Kept deliberately minimal — the fields the C# SDK's `Icon` actually surfaces.
+ */
+export const IconSchema = z.object({
+  src: z.string().min(1),
+  mimeType: z.string().optional(),
+  sizes: z.string().optional(),
+});
+export type Icon = z.infer<typeof IconSchema>;
+
+/**
+ * MCP tool behaviour hints (2025-11-25 `ToolAnnotations`). Every field is an OPTIONAL
+ * hint, never a guarantee — a client uses them to shape its UX (e.g. auto-run a
+ * read-only/idempotent tool, but confirm before a non-read-only one). They are advisory
+ * metadata, so they simply ride the registration wire and surface on `Tool.annotations`;
+ * nothing in the bridge's dispatch path branches on them.
+ */
+export const ToolAnnotationsSchema = z.object({
+  /** Human-friendly display title (distinct from the programmatic tool name). */
+  title: z.string().optional(),
+  /** The tool does not modify its environment. */
+  readOnlyHint: z.boolean().optional(),
+  /** The tool may perform destructive updates (only meaningful when not read-only). */
+  destructiveHint: z.boolean().optional(),
+  /** Repeated calls with the same args have no additional effect. */
+  idempotentHint: z.boolean().optional(),
+  /** The tool interacts with an open/unpredictable world (e.g. the web). */
+  openWorldHint: z.boolean().optional(),
+});
+export type ToolAnnotations = z.infer<typeof ToolAnnotationsSchema>;
+
 export const ToolBindingSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('intent'),
@@ -37,6 +72,10 @@ export const ToolDefinitionSchema = z.object({
   outputSchema: JsonSchemaSchema.optional(),
   /** Bridge-enforced invocation deadline. */
   timeoutMs: z.number().int().positive().max(120_000).optional(),
+  /** Optional MCP behaviour hints, surfaced on the built Tool for client UX. */
+  annotations: ToolAnnotationsSchema.optional(),
+  /** Optional branding icons, surfaced on the built Tool (SEP-973). */
+  icons: z.array(IconSchema).optional(),
   binding: ToolBindingSchema,
 });
 export type ToolDefinition = z.infer<typeof ToolDefinitionSchema>;
@@ -52,6 +91,8 @@ export const ResourceDefinitionSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
   mimeType: z.string().optional(),
+  /** Optional branding icons, surfaced on the built Resource (SEP-973). */
+  icons: z.array(IconSchema).optional(),
   binding: ResourceBindingSchema,
 });
 export type ResourceDefinition = z.infer<typeof ResourceDefinitionSchema>;

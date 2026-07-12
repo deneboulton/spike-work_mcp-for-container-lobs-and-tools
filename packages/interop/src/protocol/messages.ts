@@ -55,6 +55,47 @@ export const ChannelMessageSchema = z.discriminatedUnion('type', [
 ]);
 export type ChannelMessage = z.infer<typeof ChannelMessageSchema>;
 
+// ---------------------------------------------------------------------------
+// Tool results that carry resource links (MCP resource_link content blocks)
+// ---------------------------------------------------------------------------
+
+/**
+ * A resource_link a tool result can carry: a pointer to an MCP resource the agent may
+ * read or subscribe to next. `name` is required by the MCP content block; the rest are
+ * optional display metadata. This is how a `create-fx-order` result hands back the desk
+ * blotter/RFQ URI so the caller can subscribe for the fill without knowing URIs a priori.
+ */
+export const ResourceLinkSchema = z.object({
+  uri: z.string().min(1),
+  name: z.string().min(1),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  mimeType: z.string().optional(),
+});
+export type ResourceLink = z.infer<typeof ResourceLinkSchema>;
+
+/** Discriminator for the tool-result wrapper — namespaced so it can't collide with a domain result's own `type`. */
+export const TOOL_RESULT_TYPE = 'platform.toolResult';
+
+/**
+ * Optional wrapper a tool handler may return INSTEAD of a bare result, so a tool call
+ * can attach resource_link content blocks alongside its structured result.
+ *
+ * Backward compatible by construction: a handler that returns a bare value keeps
+ * working — the bridge only unwraps a response payload carrying this exact `type`
+ * discriminator, and validates `structured` (not the wrapper) against the tool's
+ * registered outputSchema. The wrapper is a pure wire convention; the kernel forwards
+ * the correlated response verbatim, so no kernel-topology change is needed to carry it.
+ */
+export const ToolResultEnvelopeSchema = z.object({
+  type: z.literal(TOOL_RESULT_TYPE),
+  /** The structured result the client sees (validated against outputSchema by the bridge). */
+  structured: z.unknown().optional(),
+  /** Resource links appended to the MCP tool result as resource_link content blocks. */
+  resourceLinks: z.array(ResourceLinkSchema).optional(),
+});
+export type ToolResultEnvelope = z.infer<typeof ToolResultEnvelopeSchema>;
+
 /** Payloads carried on `platform/broadcast/<contextType>`. */
 export const BroadcastSchema = z.object({
   type: z.literal('broadcast'),

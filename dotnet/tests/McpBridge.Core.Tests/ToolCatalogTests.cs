@@ -293,6 +293,135 @@ public class ToolCatalogTests
         Assert.Contains("kernel topology", outcome.Text);
     }
 
+    // ------------------------------------------------------ annotations + icons
+
+    private sealed class CannedDispatcher(JsonElement result) : IInvocationDispatcher
+    {
+        public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct) =>
+            Task.FromResult(result);
+    }
+
+    private static CapabilityRegistration TraderWithAnnotationsAndIcons()
+    {
+        var reg = FxTraderRegistration("inst-t", "fx-trader");
+        return reg with
+        {
+            Tools =
+            [
+                reg.Tools[0] with
+                {
+                    Annotations = new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = false, IdempotentHint = false },
+                    Icons = [new IconDefinition { Src = "trader-icon", MimeType = "image/svg+xml", Sizes = "48x48" }],
+                },
+                reg.Tools[1],
+            ],
+        };
+    }
+
+    [Fact]
+    public void Annotations_and_icons_surface_on_the_built_tool()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        registry.Register(TraderWithAnnotationsAndIcons(), "s1");
+
+        var tool = catalog.List().Single(t => t.Name == "create-fx-order");
+
+        Assert.False(tool.Annotations!.ReadOnlyHint);
+        Assert.False(tool.Annotations.IdempotentHint);
+        var icon = Assert.Single(tool.Icons);
+        Assert.Equal("trader-icon", icon.Src);
+    }
+
+    [Fact]
+    public void Merged_tool_carries_primary_annotations_and_icons_from_live_and_launchable_desks()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        registry.Register(TraderWithAnnotationsAndIcons(), "s1");
+        // fx-sales is only launchable (not running), yet its branding must still appear.
+        launchables.Set([new LaunchableApp
+        {
+            AppId = "fx-sales",
+            Intents = ["CreateFxOrder"],
+            Icons = [new IconDefinition { Src = "sales-icon" }],
+        }]);
+
+        var tool = catalog.List().Single(t => t.Name == "create-fx-order");
+
+        // Primary (fx-trader) owns the annotations; icons merge live + launchable.
+        Assert.False(tool.Annotations!.ReadOnlyHint);
+        Assert.Equal(["trader-icon", "sales-icon"], tool.Icons.Select(i => i.Src));
+    }
+
+    [Fact]
+    public async Task A_handler_result_wrapper_surfaces_the_structured_result_and_resource_links()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        // The app answered with a tool.result wrapper: structured payload + a blotter link.
+        var wrapped = JsonOf("""
+            {
+              "type": "platform.toolResult",
+              "structured": { "orderId": "ORD-1", "status": "PENDING_APPROVAL", "deskMessage": "ok" },
+              "resourceLinks": [{ "uri": "fx://blotter", "name": "FX trade blotter", "mimeType": "application/json" }]
+            }
+            """);
+        var catalog = new ToolCatalog(registry, launchables, new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        var outcome = await catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            CancellationToken.None);
+
+        Assert.False(outcome.IsError);
+        // structuredContent is the UNWRAPPED result, not the envelope.
+        Assert.Equal("ORD-1", outcome.Structured!.Value.GetProperty("orderId").GetString());
+        Assert.False(outcome.Structured.Value.TryGetProperty("resourceLinks", out _));
+        var link = Assert.Single(outcome.ResourceLinks);
+        Assert.Equal("fx://blotter", link.Uri);
+        Assert.Equal("FX trade blotter", link.Name);
+    }
+
+    [Fact]
+    public async Task A_wrapper_whose_structured_part_violates_the_outputSchema_is_rejected()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var registration = FxTraderRegistration();
+        registration = registration with
+        {
+            Tools =
+            [
+                registration.Tools[0] with
+                {
+                    OutputSchema = JsonOf("""
+                        { "type": "object", "properties": { "orderId": { "type": "string" } }, "required": ["orderId"] }
+                        """),
+                },
+            ],
+        };
+        registry.Register(registration, "s1");
+        // The wrapper's structured part is missing the required orderId — the bridge must
+        // validate the STRUCTURED payload, not the envelope, and reject it.
+        var wrapped = JsonOf("""
+            { "type": "platform.toolResult", "structured": { "status": "PENDING_APPROVAL" },
+              "resourceLinks": [{ "uri": "fx://blotter", "name": "blotter" }] }
+            """);
+        var catalog = new ToolCatalog(registry, launchables, new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
+
+        var outcome = await catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            CancellationToken.None);
+
+        Assert.True(outcome.IsError);
+        Assert.Contains("outputSchema", outcome.Text);
+    }
+
     [Fact]
     public async Task Unknown_targets_list_both_live_and_launchable_candidates()
     {

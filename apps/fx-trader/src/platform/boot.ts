@@ -1,5 +1,5 @@
-import { connectPlatform, type PlatformClient } from '@platform/platform';
-import { createLogger, setLogLevel } from '@platform/interop';
+import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
+import { createLogger, setLogLevel, type Icon } from '@platform/interop';
 import {
   BLOTTER_CHANNEL,
   BLOTTER_URI,
@@ -22,6 +22,20 @@ const log = createLogger('fx-trader');
 
 const APP_ID = 'fx-trader';
 const SIM_TRADE_INTERVAL_MS = 6_500;
+
+/**
+ * Desk branding (SEP-973): an inline data-URI SVG monogram so the demo stays
+ * self-contained (no asset server). Desk 7 is blue; it rides tool + resource
+ * registration and appears next to this desk's capabilities in an MCP client.
+ */
+const DESK_ICON: Icon = {
+  src:
+    "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'>" +
+    "<rect width='48' height='48' rx='10' fill='%230b5cff'/>" +
+    "<text x='24' y='34' font-family='sans-serif' font-size='26' font-weight='700' fill='white' text-anchor='middle'>7</text></svg>",
+  mimeType: 'image/svg+xml',
+  sizes: '48x48',
+};
 
 let clientPromise: Promise<PlatformClient> | undefined;
 
@@ -72,7 +86,7 @@ async function boot(): Promise<PlatformClient> {
 
 /** The UI side of the CreateFxOrder intent: populate the ticket, ask the human. */
 function wireIntentHandlers(client: PlatformClient): void {
-  client.addIntentListener(CREATE_FX_ORDER_INTENT, (context, meta): CreateFxOrderResult => {
+  client.addIntentListener(CREATE_FX_ORDER_INTENT, (context, meta) => {
     const parsed = CreateFxOrderInput.safeParse(context);
     if (!parsed.success) {
       pushActivity('intent', `rejected malformed ${meta.intent} from ${meta.raisedBy}`);
@@ -99,10 +113,26 @@ function wireIntentHandlers(client: PlatformClient): void {
       'intent',
       `${meta.intent} from ${meta.raisedBy}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} → ticket ${draft.orderId}`,
     );
-    return CreateFxOrderOutput.parse({
+    const output: CreateFxOrderResult = CreateFxOrderOutput.parse({
       orderId: draft.orderId,
       status: 'PENDING_APPROVAL',
       deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
+    });
+    // Hand the caller a resource_link to the blotter alongside the structured result:
+    // the order is PENDING_APPROVAL, so an agent's natural next step is to subscribe to
+    // fx://blotter and watch for the fill — this points it there without prior URI
+    // knowledge. Backward compatible: the bridge unwraps this, validates `output`
+    // against the registered outputSchema, and the structuredContent is unchanged.
+    return toolResult(output, {
+      resourceLinks: [
+        {
+          uri: BLOTTER_URI,
+          name: 'FX trade blotter',
+          title: 'Desk 7 blotter',
+          description: `Subscribe to watch ${draft.orderId} settle once the trader approves.`,
+          mimeType: 'application/json',
+        },
+      ],
     });
   });
 }
@@ -118,6 +148,13 @@ function registerCapabilities(client: PlatformClient): void {
     input: CreateFxOrderInput,
     output: CreateFxOrderOutput,
     timeoutMs: 10_000,
+    // Annotation hints for client permission UX. Placing an order mutates desk state
+    // (a ticket is created and a human is prompted), so it is NOT read-only. It is NOT
+    // destructive — it only ever appends a new ticket/order, never deletes or overwrites
+    // — and NOT idempotent, because each call creates a distinct order. A cautious client
+    // should therefore confirm with the user before invoking it.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    icons: [DESK_ICON],
     intent: CREATE_FX_ORDER_INTENT,
     contextType: FX_ORDER_CONTEXT_TYPE,
   });
@@ -131,6 +168,7 @@ function registerCapabilities(client: PlatformClient): void {
     name: 'FX trade blotter',
     description: 'Desk 7 trade blotter. Subscribe for live updates as trades are booked.',
     mimeType: 'application/json',
+    icons: [DESK_ICON],
     channelId: BLOTTER_CHANNEL,
     snapshot: () => {
       pushActivity('resource', 'blotter snapshot served (resources/read)');
@@ -185,6 +223,10 @@ function registerQuoteTool(client: PlatformClient): void {
     description: 'Get an indicative bid/ask quote for a currency pair from the desk pricer.',
     input: GetQuoteInput,
     output: GetQuoteOutput,
+    // Pure read: no state changes, and asking twice yields the same shape of answer —
+    // a client may safely auto-run it without a confirmation prompt.
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    icons: [DESK_ICON],
     handler: ({ pair }) => {
       const quote = indicativeQuote(pair);
       pushActivity('tool', `get-fx-quote served: ${pair} ${quote.bid}/${quote.ask}`);
