@@ -4,6 +4,10 @@ A demonstration platform that exposes capabilities of frontend apps (hosted in a
 OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP server**
 (latest MCP spec, streamable HTTP) running on the same desktop.
 
+> Sequence and flow diagrams for everything described here live in
+> [docs/FLOWS.md](docs/FLOWS.md) — this document is the *why*, that one is the
+> *what moves when*.
+
 The demo domain is FX trading — an order ticket populated via intents, and a trade
 blotter streamed as a subscribable MCP resource — but the point of the exercise is the
 **wiring**: registration workflows, interop abstractions, and production-grade

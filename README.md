@@ -10,7 +10,9 @@ and, in the kernel topology, **launch apps that aren't even running yet**.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design: the platform bus, the wire
 protocol, capability registration, the two topologies, and the production-grade
 posture (retries, backoff, timeouts, correlation ids, heartbeats/TTL, bounded queues,
-validation at every boundary).
+validation at every boundary). [docs/FLOWS.md](docs/FLOWS.md) has the sequence and
+flow diagrams — registration, tool calls hop by hop, launch-on-intent, resource
+streaming, and the self-healing flows.
 
 ## Two topologies, one protocol
 
