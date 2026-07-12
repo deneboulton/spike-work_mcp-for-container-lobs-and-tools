@@ -40,6 +40,13 @@ export interface PlatformBusOptions {
 export interface RequestOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * Interim, non-terminal progress for this request. Invoked once per
+   * {@link MessageKind.Progress} envelope the responder emits (see reportProgress),
+   * and never after the request settles. Optional and additive: omit it and the
+   * request behaves exactly as before, progress frames arriving for it are dropped.
+   */
+  onProgress?: (payload: unknown) => void;
 }
 
 export type EnvelopeHandler = (env: Envelope) => void;
@@ -48,6 +55,7 @@ export type RequestHandler = (payload: unknown, env: Envelope) => Promise<unknow
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (err: PlatformError) => void;
+  onProgress?: (payload: unknown) => void;
 }
 
 /**
@@ -181,7 +189,11 @@ export class PlatformBus {
     const timeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
 
     const promise = new Promise<unknown>((resolve, reject) => {
-      this.pending.set(env.id, { resolve, reject });
+      this.pending.set(env.id, {
+        resolve,
+        reject,
+        ...(options?.onProgress ? { onProgress: options.onProgress } : {}),
+      });
     });
 
     try {
@@ -206,6 +218,31 @@ export class PlatformBus {
     return this.subscribe(topic, (env) => {
       if (env.kind !== MessageKind.Request) return;
       void this.serveRequest(env, handler);
+    });
+  }
+
+  /**
+   * Emit an interim, non-terminal progress update for a request currently being
+   * served. `request` is the request envelope the handler received; the update is
+   * addressed to that requester's private reply inbox and correlated to its id, so it
+   * unwinds along the exact same path the eventual response will — the requester's
+   * pending `onProgress` fires, its pending map is untouched.
+   *
+   * Deliberately NOT queued: if the bus is mid-reconnect the frame is dropped, never
+   * buffered. Progress is advisory; a stale narration frame delivered after a hop
+   * recovers would be worse than a missing one.
+   */
+  reportProgress(request: Envelope, payload: unknown): void {
+    if (this.state !== 'connected') return;
+    const env = createEnvelope({
+      kind: MessageKind.Progress,
+      topic: Topics.replies(request.source.instanceId),
+      source: this.identity,
+      payload,
+      correlationId: request.id,
+    });
+    void this.transport.send(env).catch((err) => {
+      this.log.debug('progress frame dropped', { err: String(err) });
     });
   }
 
@@ -342,6 +379,10 @@ export class PlatformBus {
       this.settleResponse(env);
       return;
     }
+    if (env.kind === MessageKind.Progress) {
+      this.deliverProgress(env);
+      return;
+    }
     const set = this.handlers.get(env.topic);
     if (!set) return;
     for (const handler of [...set]) {
@@ -350,6 +391,22 @@ export class PlatformBus {
       } catch (err) {
         this.log.error('topic handler threw', { topic: env.topic, err: String(err) });
       }
+    }
+  }
+
+  private deliverProgress(env: Envelope): void {
+    const correlationId = env.correlationId;
+    if (!correlationId) return;
+    const pending = this.pending.get(correlationId);
+    // Unknown or late (arriving after the request already settled and was removed) —
+    // drop harmlessly. This is the compatibility guarantee: progress for a request we
+    // no longer track, or never tracked, is a no-op, not an error. Crucially we do NOT
+    // touch the pending map here — progress must never settle the request.
+    if (!pending?.onProgress) return;
+    try {
+      pending.onProgress(env.payload);
+    } catch (err) {
+      this.log.warn('onProgress handler threw', { correlationId, err: String(err) });
     }
   }
 

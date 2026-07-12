@@ -273,6 +273,59 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Invocation_progress_serializes_to_the_ts_wire_shape()
+    {
+        var frame = new InvocationProgress { Progress = 2, Message = "launching fx-sales…" };
+
+        var json = JsonSerializer.SerializeToElement(frame, PlatformJson.Options);
+
+        // Must satisfy InvocationProgressSchema in protocol/kernel.ts: the discriminator
+        // is serialized (house rule), the counter is present, total is omitted (not null).
+        Assert.Equal("invocation.progress", json.GetProperty("type").GetString());
+        Assert.Equal(2, json.GetProperty("progress").GetDouble());
+        Assert.Equal("launching fx-sales…", json.GetProperty("message").GetString());
+        Assert.False(json.TryGetProperty("total", out _));
+    }
+
+    [Fact]
+    public void Parses_a_ts_invocation_progress_frame()
+    {
+        // Shape the kernel/router emit on a MessageKind.Progress envelope payload.
+        const string wire = """
+        { "type": "invocation.progress", "progress": 3, "total": 4, "message": "raising intent" }
+        """;
+
+        var frame = JsonSerializer.Deserialize<InvocationProgress>(wire, PlatformJson.Options);
+
+        Assert.NotNull(frame);
+        Assert.Equal(3d, frame.Progress);
+        Assert.Equal(4d, frame.Total);
+        Assert.Equal("raising intent", frame.Message);
+        // The discriminator is derived (expression-bodied), so it round-trips regardless
+        // of what the incoming JSON said — deserialize ignores it, serialize re-derives it.
+        Assert.Equal(KernelMessageTypes.InvocationProgress, frame.Type);
+    }
+
+    [Fact]
+    public void Progress_envelope_carries_the_frame_correlated_like_a_response()
+    {
+        // A progress envelope is a normal Envelope of kind "progress", correlated to the
+        // request id and addressed to the requester's reply inbox — same carriage as a
+        // response, just non-terminal.
+        var env = Envelope.Create(
+            MessageKind.Progress,
+            Topics.Replies("inst-1"),
+            new Participant("platform-kernel", "kernel-1"),
+            new InvocationProgress { Progress = 1, Message = "received intent CreateFxOrder" },
+            correlationId: "req-1");
+
+        var json = JsonSerializer.SerializeToElement(env, PlatformJson.Options);
+        Assert.Equal("progress", json.GetProperty("kind").GetString());
+        Assert.Equal("req-1", json.GetProperty("correlationId").GetString());
+        Assert.Equal("invocation.progress", json.GetProperty("payload").GetProperty("type").GetString());
+    }
+
+    [Fact]
     public void Ws_frames_round_trip()
     {
         var env = Envelope.Create(MessageKind.Publish, "t/x", new Participant("a", "b"), new { n = 1 });

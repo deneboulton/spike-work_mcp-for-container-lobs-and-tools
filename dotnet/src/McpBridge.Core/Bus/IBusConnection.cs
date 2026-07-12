@@ -36,4 +36,13 @@ public interface IBusConnection : IAsyncDisposable
 
     /// <summary>Request/response with a hard deadline. Fails fast when disconnected.</summary>
     Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, CancellationToken ct);
+
+    /// <summary>
+    /// Request/response as above, plus an optional sink for interim
+    /// <see cref="MessageKind.Progress"/> frames correlated to this request. The sink
+    /// fires zero or more times before the request settles and never after. Additive:
+    /// pass a null <paramref name="onProgress"/> for exactly the old behaviour, and
+    /// progress frames for a request no one is tracking are dropped harmlessly.
+    /// </summary>
+    Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, Action<JsonElement>? onProgress, CancellationToken ct);
 }

@@ -334,6 +334,12 @@ only backstop).
 - **Idempotent bulk sync.** A burst of `register*` calls at startup collapses into one
   message; the full set is re-sent as one unit, so there is no partial-update ordering
   to get wrong.
+- **Progress + logging narration — handled for you.** When a call takes several hops
+  (kernel topology, especially launch-on-intent), the platform narrates the stages to
+  the MCP client as `notifications/progress` (if it sent a `progressToken`) and forwards
+  the registration/invocation lifecycle as `notifications/message` (if it enabled
+  logging). You emit nothing for either — no progress API to call, no log lines to
+  produce; the bridge and router generate them from the hops your call already takes.
 
 **Your app owns:**
 
@@ -354,9 +360,6 @@ only backstop).
 The surface is growing. These are **planned** — do not code against them yet; this
 section (and the API above) updates in the same commit as each item lands:
 
-- **Progress narration** — `notifications/progress` for multi-second calls.
-- **MCP logging channel** — the correlated hop story forwarded to the client via
-  `notifications/message`.
 - **Elicitation** — the bridge asks the user to disambiguate handlers / consent to
   launch, capability-gated.
 - **Task-shaped deferred results** — return "pending" now, resolve the true terminal

@@ -3,6 +3,7 @@ import {
   KernelQueryHandlersResponseSchema,
   KernelTopics,
   PlatformError,
+  ProgressReporter,
   RouterRouteSchema,
   Topics,
   TypedEmitter,
@@ -26,6 +27,10 @@ export interface InteropRouterOptions {
   hopMarginMs?: number;
   /** How often to re-ask the kernel for handlers while a launched app boots. */
   launchPollIntervalMs?: number;
+  /** Minimum gap between emitted progress frames (advisory narration is throttled). */
+  progressThrottleMs?: number;
+  /** Hard cap on progress frames emitted per invocation. */
+  progressMaxUpdates?: number;
   logger?: Logger;
 }
 
@@ -74,6 +79,8 @@ export class InteropRouterCore {
   private readonly defaultTimeoutMs: number;
   private readonly hopMarginMs: number;
   private readonly launchPollIntervalMs: number;
+  private readonly progressThrottleMs: number;
+  private readonly progressMaxUpdates: number;
   private subscription: Unsubscribe | undefined;
 
   constructor(
@@ -89,6 +96,8 @@ export class InteropRouterCore {
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 10_000;
     this.hopMarginMs = options?.hopMarginMs ?? 250;
     this.launchPollIntervalMs = options?.launchPollIntervalMs ?? 300;
+    this.progressThrottleMs = options?.progressThrottleMs ?? 100;
+    this.progressMaxUpdates = options?.progressMaxUpdates ?? 20;
   }
 
   start(): void {
@@ -113,8 +122,17 @@ export class InteropRouterCore {
     const invocation = parsed.data.invocation;
     const what = invocation.type === 'intent' ? invocation.intent : invocation.topic;
     this.activity('route', `${invocation.type} ${what}${invocation.target ? ` → ${invocation.target.appId}` : ''} (from ${env.source.appId})`);
+    // Narrate the stages back upstream along THIS request's correlation. The reporter
+    // bounds/throttles the frames; reportProgress drops them if the bus is mid-blip.
+    // Emission is unconditional — cheap and advisory — because the router cannot know
+    // whether the far MCP client asked for progress; the bridge relays only if it did.
+    const reporter = new ProgressReporter((frame) => this.bus.reportProgress(env, frame), {
+      minIntervalMs: this.progressThrottleMs,
+      maxUpdates: this.progressMaxUpdates,
+    });
+    reporter.report(`received ${invocation.type} ${what}`);
     try {
-      return await this.route(invocation);
+      return await this.route(invocation, reporter);
     } catch (err) {
       const perr = PlatformError.from(err);
       this.activity('error', `${invocation.type} ${what} failed: ${perr.code} ${perr.message}`);
@@ -122,12 +140,17 @@ export class InteropRouterCore {
     }
   }
 
-  async route(invocation: Invocation): Promise<unknown> {
+  async route(invocation: Invocation, reporter?: ProgressReporter): Promise<unknown> {
+    // A silent reporter for direct callers that don't care about narration (the
+    // ingress path always passes a real one). Progress is advisory: the router's
+    // routing logic reads identically whether or not anyone is listening.
+    const progress = reporter ?? new ProgressReporter(() => undefined);
     const deadline = Date.now() + (invocation.timeoutMs ?? this.defaultTimeoutMs) - this.hopMarginMs;
 
     if (invocation.type === 'request') {
       // Request bindings are point-to-point by construction (the registering app
       // owns the topic) — nothing to resolve, just enforce the deadline.
+      progress.report(`dispatching request ${invocation.topic}`);
       return this.bus.request(invocation.topic, invocation.payload, {
         timeoutMs: this.remaining(deadline),
       });
@@ -140,11 +163,11 @@ export class InteropRouterCore {
       const live = handlers.find(
         (h) => h.appId === appId && (instanceId === undefined || h.instanceId === instanceId),
       );
-      if (live) return this.raise(invocation, live, deadline);
-      return this.launchAndRaise(appId, invocation, deadline);
+      if (live) return this.raise(invocation, live, deadline, progress);
+      return this.launchAndRaise(appId, invocation, deadline, progress);
     }
 
-    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline);
+    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline, progress);
     if (handlers.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -153,7 +176,7 @@ export class InteropRouterCore {
     }
 
     const launchable = this.directory?.declaringIntent(invocation.intent) ?? [];
-    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline);
+    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline, progress);
     if (launchable.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -170,6 +193,7 @@ export class InteropRouterCore {
     appId: string,
     invocation: Extract<Invocation, { type: 'intent' }>,
     deadline: number,
+    progress: ProgressReporter,
   ): Promise<unknown> {
     const entry = this.directory?.lookup(appId);
     if (!entry || !entry.intents.includes(invocation.intent)) {
@@ -180,6 +204,7 @@ export class InteropRouterCore {
     }
 
     this.activity('launch', `launching ${appId} (${this.launcher.name}) to handle ${invocation.intent}`);
+    progress.report(`launching ${appId}…`);
     try {
       await this.launcher.launch(entry);
     } catch (err) {
@@ -191,12 +216,24 @@ export class InteropRouterCore {
     // The launched app must register with the kernel before the raise: only its
     // live registration — not the registry document — proves it and its schemas
     // are actually there. Poll the authority until it appears or the budget dies.
+    //
+    // The "waiting" narration is emitted SPARINGLY (once up front, then at most every
+    // ~1s) rather than on every poll tick: the poll runs several times a second, and a
+    // progress frame per tick would be noise. The reporter's own throttle would also
+    // drop most of them, but pacing here keeps the intent explicit — each emitted
+    // "waiting" frame is a real ~second of elapsed wait, an honest signal, not filler.
+    progress.report(`waiting for ${appId} to register…`);
+    let lastWaitingAt = Date.now();
     while (this.remaining(deadline) > this.hopMarginMs) {
       const handlers = await this.queryHandlers(invocation.intent, deadline);
       const live = handlers.find((h) => h.appId === appId);
       if (live) {
         this.activity('launch', `${appId} registered — delivering ${invocation.intent}`);
-        return this.raise(invocation, live, deadline);
+        return this.raise(invocation, live, deadline, progress);
+      }
+      if (Date.now() - lastWaitingAt >= 1_000) {
+        progress.report(`still waiting for ${appId} to register…`);
+        lastWaitingAt = Date.now();
       }
       await sleep(Math.min(this.launchPollIntervalMs, this.remaining(deadline)));
     }
@@ -211,6 +248,7 @@ export class InteropRouterCore {
     invocation: Extract<Invocation, { type: 'intent' }>,
     target: { appId: string; instanceId: string },
     deadline: number,
+    progress: ProgressReporter,
   ): Promise<unknown> {
     // Tool arguments become the FDC3-style context, stamped with the registered
     // context type (the router stamps because it is the last hop that knows the
@@ -225,6 +263,7 @@ export class InteropRouterCore {
       target,
     };
     this.activity('raise', `${invocation.intent} → ${target.appId}/${target.instanceId.slice(0, 8)}`);
+    progress.report(`raising ${invocation.intent} → ${target.appId}`);
     return this.bus.request(Topics.intent(invocation.intent), raise, {
       timeoutMs: this.remaining(deadline),
     });

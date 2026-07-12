@@ -39,6 +39,15 @@ public static class MessageKind
     public const string Request = "request";
     public const string Response = "response";
     public const string Error = "error";
+
+    /// <summary>
+    /// Interim, NON-terminal update for an in-flight request. Correlated exactly like a
+    /// response (CorrelationId = the request Id) and delivered to the requester's reply
+    /// inbox, but it does not settle the pending request. Progress narration rides this
+    /// kind (Stage 3). Additive: a peer that never emits it, or never recognises it,
+    /// behaves exactly as before — the bridge only ever RECEIVES it (see BusConnection).
+    /// </summary>
+    public const string Progress = "progress";
 }
 
 /// <summary>Well-known topic space. Keep in sync with envelope.ts (+ kernel.ts).</summary>

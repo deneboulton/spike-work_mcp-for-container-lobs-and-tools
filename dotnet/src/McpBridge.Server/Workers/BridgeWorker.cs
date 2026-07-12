@@ -14,12 +14,17 @@ public sealed class BridgeWorker(
     IControlPlane controlPlane,
     ICapabilityRegistry registry,
     BridgeNotifier notifier,
+    McpLogForwarder logForwarder,
     BridgeOptions options,
     ILogger<BridgeWorker> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         notifier.Attach();
+        // Subscribe the MCP logging channel to the same lifecycle seams (registry +
+        // control-plane resync) before the control plane starts producing events. The
+        // forwarder is a singleton; the container disposes it (detaching) on shutdown.
+        logForwarder.Attach();
         controlPlane.Attach();
         await bus.StartAsync(stoppingToken).ConfigureAwait(false);
         controlPlane.PublishHello();

@@ -17,6 +17,15 @@ export const MessageKind = {
   Response: 'response',
   /** Failed reply to a request; payload is a SerializedError. */
   Error: 'error',
+  /**
+   * Interim, NON-terminal update for an in-flight request. Correlated exactly like a
+   * response (`correlationId` = the request `id`) and delivered to the requester's
+   * reply inbox, but it does NOT settle the pending request — zero, one or many may
+   * arrive before the eventual response/error. Progress narration (Stage 3) rides
+   * this kind: it is purely additive, so a peer that never emits it, or one that
+   * doesn't recognise it, behaves exactly as before (see PlatformBus.onEnvelope).
+   */
+  Progress: 'progress',
 } as const;
 export type MessageKind = (typeof MessageKind)[keyof typeof MessageKind];
 
@@ -29,7 +38,13 @@ export type Participant = z.infer<typeof ParticipantSchema>;
 export const EnvelopeSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),
   id: z.string().min(1),
-  kind: z.enum([MessageKind.Publish, MessageKind.Request, MessageKind.Response, MessageKind.Error]),
+  kind: z.enum([
+    MessageKind.Publish,
+    MessageKind.Request,
+    MessageKind.Response,
+    MessageKind.Error,
+    MessageKind.Progress,
+  ]),
   topic: z.string().min(1),
   correlationId: z.string().min(1).optional(),
   source: ParticipantSchema,

@@ -224,7 +224,7 @@ public class ToolCatalogTests
         public ResolvedInvocation? Last;
         public JsonElement Result = JsonDocument.Parse("""{ "status": "QUOTED" }""").RootElement;
 
-        public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct)
+        public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
         {
             Last = invocation;
             return Task.FromResult(Result);
@@ -297,7 +297,7 @@ public class ToolCatalogTests
 
     private sealed class CannedDispatcher(JsonElement result) : IInvocationDispatcher
     {
-        public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, CancellationToken ct) =>
+        public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct) =>
             Task.FromResult(result);
     }
 

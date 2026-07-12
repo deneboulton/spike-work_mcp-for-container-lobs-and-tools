@@ -184,6 +184,44 @@ gate) → router → app, visible hop-by-hop in the two feeds; and the data plan
 does NOT — subscribe `fx://blotter` and note the kernel feed stays silent while
 updates stream.
 
+#### Watching progress during a launch-on-intent call
+
+Repeat the headline `create-fx-order → fx-sales` call, but have your MCP client attach
+a **`progressToken`** (in MCP Inspector, calls carry one automatically; over raw JSON-RPC
+put `"_meta": { "progressToken": 42 }` in the `tools/call` params). As the router
+launches fx-sales and waits for it to register, the client receives a stream of
+`notifications/progress` narrating the hops:
+
+```
+progress 1 — received intent CreateFxOrder
+progress 2 — launching fx-sales…
+progress 3 — waiting for fx-sales to register…
+progress 4 — raising CreateFxOrder → fx-sales
+```
+
+then the ordinary `QUOTED` result. Progress is advisory — send no token and the call
+behaves exactly as before (no progress, same result). App-direct topology emits none
+by design (no launch, no hops).
+
+#### Turning on the MCP logging channel
+
+The bridge declares the MCP `logging` capability. Send **`logging/setLevel`** with
+`{"level":"info"}` (or `"debug"`), then drive the surface — register an app, call a
+tool, subscribe a resource, run the launch call above. Each lifecycle event arrives as
+`notifications/message`, filtered to your level, tagged with a stable logger name:
+
+```
+[info]    bridge.session  mcp session started (transport=wshub, topology=kernel)
+[info]    bridge.registry app registered: fx-trader (2 tool(s), 1 resource(s))
+[info]    bridge.tools    tool call dispatched: create-fx-order
+[info]    bridge.launch   launching fx-sales…
+[info]    bridge.tools    tool call ok: create-fx-order → fx-sales in 843ms
+[warning] bridge.registry app evicted (no heartbeat): fx-sales (…)
+```
+
+Default level is `warning` (quiet until you opt in). The per-envelope hot paths stay
+silent by design — this is lifecycle narration, not a packet trace.
+
 ### Script reference
 
 | Script | What it runs |
@@ -193,7 +231,7 @@ updates stream.
 | `npm run bridge` / `npm run bridge:kernel` | just the bridge, app-direct / kernel |
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
-| `npm test` / `dotnet test dotnet` | 52 vitest / 55 xunit |
+| `npm test` / `dotnet test dotnet` | 67 vitest / 75 xunit |
 
 ## Run in the OpenFin container
 

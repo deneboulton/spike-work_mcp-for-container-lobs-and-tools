@@ -293,6 +293,9 @@ describe('ingress → router → app', () => {
       defaultTimeoutMs: 900,
       hopMarginMs: 50,
       launchPollIntervalMs: 25,
+      // These fast tests emit distinct stages within milliseconds; disable the
+      // advisory throttle so each stage is observable (the demo keeps the default).
+      progressThrottleMs: 0,
     });
     router.start();
 
@@ -440,6 +443,108 @@ describe('ingress → router → app', () => {
         },
       }),
     ).rejects.toMatchObject({ code: 'AMBIGUOUS_HANDLER' });
+  });
+
+  it('narrates routing stages back to the caller as progress, without settling the request', async () => {
+    const { hub, satellite } = await harness([], noLauncher);
+    const app = new FakeApp(hub, 'fx-sales', 'sales-1');
+    await app.start();
+    cleanups.push(() => app.bus.close());
+
+    const progress: Array<{ progress: number; message?: string }> = [];
+    const result = await satellite.request(
+      KernelTopics.kernelIngress,
+      {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000 },
+          target: { appId: 'fx-sales' },
+          timeoutMs: 900,
+        },
+      },
+      { onProgress: (p) => progress.push(p as { progress: number; message?: string }) },
+    );
+
+    // The response — not a progress frame — is what settled the request.
+    expect(result).toEqual({ status: 'QUOTED' });
+    // Stages flowed router → kernel → satellite along the ingress correlation.
+    const messages = progress.map((p) => p.message ?? '');
+    expect(messages.some((m) => m.includes('received'))).toBe(true);
+    expect(messages.some((m) => m.includes('raising') && m.includes('fx-sales'))).toBe(true);
+    // Monotonic progress counter, as MCP requires.
+    expect(progress.map((p) => p.progress)).toEqual([...progress.map((_, i) => i + 1)]);
+  });
+
+  it('narrates the launch-on-intent stages and does not spam a "waiting" frame per poll tick', async () => {
+    const hub = new MemoryHub();
+    const app = new FakeApp(hub, 'fx-sales', 'sales-1');
+    const launcher: AppLauncher = {
+      name: 'fake',
+      launch: async () => {
+        // Register a little after launch, forcing a few poll ticks in between.
+        void wait(120).then(() => app.start());
+      },
+    };
+    const kernelBus = bus(hub, 'platform-kernel');
+    await kernelBus.start();
+    const directory = new AppDirectory([
+      { appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] },
+    ]);
+    const kernel = new KernelControlPlane(kernelBus, {
+      helloIntervalMs: 60_000,
+      sweepIntervalMs: 60_000,
+      directory,
+    });
+    kernel.start();
+    const routerBus = bus(hub, 'interop-router');
+    await routerBus.start();
+    const router = new InteropRouterCore(routerBus, launcher, directory, {
+      defaultTimeoutMs: 2_000,
+      hopMarginMs: 50,
+      launchPollIntervalMs: 25, // several ticks during the 120ms boot
+      progressThrottleMs: 0, // see every distinct stage in this fast test
+    });
+    router.start();
+    const satellite = bus(hub, 'mcp-bridge');
+    await satellite.start();
+    cleanups.push(async () => {
+      router.stop();
+      kernel.stop();
+      await routerBus.close();
+      await kernelBus.close();
+      await satellite.close();
+      await app.bus.close();
+    });
+
+    const progress: Array<{ message?: string }> = [];
+    const result = await satellite.request(
+      KernelTopics.kernelIngress,
+      {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'GBPUSD', side: 'SELL', notional: 5_000_000 },
+          target: { appId: 'fx-sales' },
+          timeoutMs: 2_000,
+        },
+      },
+      { timeoutMs: 2_500, onProgress: (p) => progress.push(p as { message?: string }) },
+    );
+
+    expect(result).toEqual({ status: 'QUOTED' });
+    const messages = progress.map((p) => p.message ?? '');
+    expect(messages.some((m) => m.includes('launching fx-sales'))).toBe(true);
+    expect(messages.some((m) => m.includes('waiting'))).toBe(true);
+    expect(messages.some((m) => m.includes('raising'))).toBe(true);
+    // Throttled polling: the "waiting" narration is emitted sparingly (once up front,
+    // then only every ~1s) — NOT once per 25ms poll tick over the 120ms boot.
+    const waiting = messages.filter((m) => m.includes('waiting'));
+    expect(waiting.length).toBeLessThanOrEqual(2);
   });
 
   it('routes request-binding invocations straight to the topic', async () => {

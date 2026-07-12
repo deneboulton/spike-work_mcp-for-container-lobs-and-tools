@@ -28,6 +28,13 @@ public interface IControlPlane : IDisposable
     /// <summary>Where this bridge's control-plane traffic lives (topology-dependent).</summary>
     string ControlTopic { get; }
 
+    /// <summary>
+    /// Raised (with the instanceId) when the bridge asks a live-but-unknown instance to
+    /// re-register — the resync path. Advisory, for the MCP logging channel only; the
+    /// resync itself proceeds regardless of whether anyone is listening.
+    /// </summary>
+    event Action<string>? ResyncRequested;
+
     void Attach();
     void PublishHello();
 }
@@ -52,6 +59,9 @@ public sealed class ControlPlane : IControlPlane
 
     /// <summary>Where this bridge's control-plane traffic lives (topology-dependent).</summary>
     public string ControlTopic { get; }
+
+    /// <inheritdoc />
+    public event Action<string>? ResyncRequested;
 
     public ControlPlane(
         IBusConnection bus,
@@ -151,6 +161,7 @@ public sealed class ControlPlane : IControlPlane
                         "heartbeat from unknown instance {AppId}/{InstanceId}; requesting resync",
                         beat.AppId, beat.InstanceId);
                     _bus.Publish(ControlTopic, new BridgeResyncMessage { InstanceId = beat.InstanceId });
+                    ResyncRequested?.Invoke(beat.InstanceId);
                 }
                 break;
             }

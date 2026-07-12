@@ -35,7 +35,7 @@ public sealed class BusConnection : IBusConnection
     private readonly ILogger _log;
     private readonly BusConnectionOptions _options;
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<Envelope>> _pending = new();
+    private readonly ConcurrentDictionary<string, PendingRequest> _pending = new();
     private readonly ConcurrentDictionary<string, List<Func<Envelope, ValueTask>>> _handlers = new();
     private readonly ConcurrentQueue<Envelope> _outboundQueue = new();
     // Deliberately never disposed: this SemaphoreSlim's AvailableWaitHandle is never
@@ -158,8 +158,20 @@ public sealed class BusConnection : IBusConnection
         }
     }
 
+    /// <summary>
+    /// A pending request's completion source plus an optional interim-progress sink.
+    /// The sink is invoked (never on the completion path) for every <see
+    /// cref="MessageKind.Progress"/> envelope correlated to this request, and is dropped
+    /// silently once the request settles and its entry leaves the pending map.
+    /// </summary>
+    private sealed record PendingRequest(TaskCompletionSource<Envelope> Tcs, Action<JsonElement>? OnProgress);
+
     /// <summary>Request/response with a hard deadline. Fails fast when disconnected.</summary>
-    public async Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, CancellationToken ct)
+    public Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, CancellationToken ct) =>
+        RequestAsync(topic, payload, timeout, onProgress: null, ct);
+
+    /// <inheritdoc />
+    public async Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, Action<JsonElement>? onProgress, CancellationToken ct)
     {
         if (!_connected)
         {
@@ -167,7 +179,7 @@ public sealed class BusConnection : IBusConnection
         }
         var env = Envelope.Create(MessageKind.Request, topic, Identity, payload);
         var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[env.Id] = tcs;
+        _pending[env.Id] = new PendingRequest(tcs, onProgress);
 
         try
         {
@@ -200,6 +212,43 @@ public sealed class BusConnection : IBusConnection
         finally
         {
             _pending.TryRemove(env.Id, out _);
+        }
+    }
+
+    /// <summary>
+    /// Emit an interim, non-terminal progress frame for a request currently being served,
+    /// addressed to that requester's reply inbox and correlated to its id — the exact
+    /// path the eventual response takes, so the requester's <c>onProgress</c> fires and
+    /// its pending entry is untouched. Mirrors the TS <c>PlatformBus.reportProgress</c>.
+    ///
+    /// The bridge itself never calls this in production (it is always the CONSUMER of
+    /// progress, entering the container as a satellite), but the method completes the
+    /// symmetric wire contract — a C# participant CAN narrate — and is exercised by the
+    /// receive-path tests. Deliberately NOT queued: if the bus is mid-reconnect the frame
+    /// is dropped, never buffered. Progress is advisory; a stale frame delivered after a
+    /// blip recovers is worse than a missing one.
+    /// </summary>
+    public void ReportProgress(Envelope request, object? payload)
+    {
+        if (!_connected) return;
+        var env = Envelope.Create(
+            MessageKind.Progress,
+            Topics.Replies(request.Source.InstanceId),
+            Identity,
+            payload,
+            correlationId: request.Id);
+        _ = SafeSendProgressAsync(env);
+    }
+
+    private async Task SafeSendProgressAsync(Envelope env)
+    {
+        try
+        {
+            await _transport.SendAsync(env, _lifetimeToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug("progress frame dropped: {Error}", ex.Message);
         }
     }
 
@@ -306,9 +355,9 @@ public sealed class BusConnection : IBusConnection
     {
         foreach (var key in _pending.Keys)
         {
-            if (_pending.TryRemove(key, out var tcs))
+            if (_pending.TryRemove(key, out var pending))
             {
-                tcs.TrySetException(error);
+                pending.Tcs.TrySetException(error);
             }
         }
     }
@@ -366,6 +415,11 @@ public sealed class BusConnection : IBusConnection
             SettleResponse(env);
             return;
         }
+        if (env.Kind == MessageKind.Progress)
+        {
+            DeliverProgress(env);
+            return;
+        }
         if (!_handlers.TryGetValue(env.Topic, out var list)) return;
         Func<Envelope, ValueTask>[] snapshot;
         lock (list)
@@ -397,10 +451,34 @@ public sealed class BusConnection : IBusConnection
             _log.LogWarning("response without correlationId on {Topic} dropped", env.Topic);
             return;
         }
-        if (_pending.TryRemove(env.CorrelationId, out var tcs))
+        if (_pending.TryRemove(env.CorrelationId, out var pending))
         {
-            tcs.TrySetResult(env);
+            pending.Tcs.TrySetResult(env);
         }
         // Uncorrelated responses (late after timeout) are expected under churn — drop silently.
+    }
+
+    /// <summary>
+    /// Route an interim progress envelope to the still-pending request it correlates to,
+    /// WITHOUT removing it from the pending map — progress is non-terminal, so the
+    /// request keeps waiting for its real response/error. A frame whose request is
+    /// unknown (never tracked) or already settled (removed) is dropped harmlessly: this
+    /// is the compatibility guarantee that lets an old counterparty emit nothing and a
+    /// caller that passed no <c>onProgress</c> ignore whatever arrives. The sink runs on
+    /// the transport's receive path, so its own exceptions are swallowed rather than
+    /// tearing down delivery — advisory progress must never break the call it narrates.
+    /// </summary>
+    private void DeliverProgress(Envelope env)
+    {
+        if (env.CorrelationId is null) return;
+        if (!_pending.TryGetValue(env.CorrelationId, out var pending) || pending.OnProgress is null) return;
+        try
+        {
+            pending.OnProgress(env.Payload);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "onProgress sink threw for correlation {Correlation}", env.CorrelationId);
+        }
     }
 }

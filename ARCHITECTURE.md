@@ -15,6 +15,16 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > SDK tracks it as `v2.0.0-preview.1`. Every planned MCP-feature adoption
 > ([TASKS.md](TASKS.md) Stage 3) builds behind a seam so that migration is a leaf
 > change. Fuller statement in the README's "MCP spec status" section.
+>
+> **Single-revision policy (decision, 2026-07-12):** the repo implements exactly one
+> MCP revision at a time ([docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the
+> anchor). Wire-compat paths — bare results, token-less clients, old apps against a
+> new bridge — are *permanent features of the additive wire*, never "legacy". When
+> the 2026-07-28 migration happens: **tag the last complete 2025-11-25 state, migrate
+> behind the seams, and delete the old-revision shapes in the same commit** — the SDK
+> owns protocol-version negotiation; we do not carry parallel wire shapes. If a
+> transition ever does force temporary coexistence, both shapes get explicit
+> `[MCP <revision>]` labels in code and docs for its duration.
 
 The demo domain is FX trading — an order ticket populated via intents, and a trade
 blotter streamed as a subscribable MCP resource — but the point of the exercise is the
@@ -465,6 +475,71 @@ Migration note (2026-07-28): none of the three is reshaped by the RC — annotat
 icons are stable registration metadata, and resource links are ordinary content blocks.
 They needed no `IInvocationDispatcher`-style seam beyond the single `McpSurfaceMap`
 mapping point.
+
+## Stage 3, Batch 2: progress narration + MCP logging channel
+
+Two observability surfaces, both proven end to end in kernel topology. Both are
+*advisory*: they narrate, they never carry state, and their absence changes nothing.
+
+- **Progress rides a new, non-terminal envelope kind (decision: `progress`, not a new
+  topic).** A tool call over the kernel path is a chain of correlated requests
+  (bridge→kernel→router→app); the natural place for interim narration is *back along the
+  same correlation* the eventual response takes. So we added a fifth `MessageKind`,
+  `progress`, delivered to the requester's reply inbox exactly like a response but
+  **without settling the pending request** — zero or more may precede the one terminal
+  reply. The alternative (a side topic) was rejected: it would need its own subscription,
+  its own correlation scheme, and would not unwind through the kernel's existing
+  request-relay for free. The bus routes a `progress` frame to the pending request's
+  optional `onProgress` sink and leaves the pending map untouched; a frame for an unknown
+  or already-settled request is dropped. This is the whole compatibility story — an old
+  counterparty never emits it, an old bus never recognises it (falls through to "no
+  handler for this reply-inbox topic" and drops it), and a caller that passed no sink
+  ignores it.
+
+- **Advisory means bounded, throttled, and dropped — never queued.** The router owns a
+  `ProgressReporter` that makes the counter monotonic (MCP requires it), throttles
+  back-to-back frames (`progressThrottleMs`, default 100ms), and caps the total per call.
+  The bridge throttles again per session (`McpProgressRelay`) so a chatty upstream can't
+  flood a client. Under bus back-pressure a frame is *dropped*, not buffered: a stale
+  narration delivered after a hop recovers is worse than a missing one. Progress never
+  extends a deadline on either side — the −250ms kernel / −500ms router margins are
+  unchanged.
+
+- **App-direct emits no progress by design.** `DirectInvocationDispatcher` raises the
+  intent itself in one bus round-trip — there is no launch, router, or extra hop to
+  narrate, so the dispatcher simply ignores its progress sink. Only
+  `KernelIngressDispatcher` reports. That asymmetry is intentional: progress is a story
+  about *hops*, and app-direct has none.
+
+- **Core-vs-Server split holds.** The neutral `InvocationProgress` shape lives in Core
+  and travels the seam (`IInvocationDispatcher`/`IToolCatalog` gained an optional
+  `IProgress<InvocationProgress>`); the mapping onto the SDK's `notifications/progress`
+  lives only in the Server layer (`McpProgressRelay`), so `McpBridge.Core` keeps its zero
+  MCP-SDK dependency — the same rule as `McpSurfaceMap`.
+
+- **The logging channel forwards lifecycle, not packets (decision: scope excludes hot
+  paths).** The bridge declares the `logging` capability and records a per-session level
+  from `logging/setLevel`. What it forwards is the *lifecycle* story — app
+  registered/unregistered/evicted, resync, tool call dispatched/completed/failed (name,
+  target, duration, outcome — never payloads), resource subscribe/unsubscribe, launch
+  stages, session-start facts. The per-envelope hot paths stay silent **by design**: a
+  log line per bus message would swamp both the wire and the client and would duplicate
+  what Serilog already records. It runs *alongside* Serilog (a second consumer, not a
+  replacement).
+
+- **Filtering is SDK-free and in Core; forwarding is in Server.** The interesting,
+  testable behaviour — per-session minimum level, default-until-set, drop-on-dead-session
+  fan-out — is `SessionLogRouter` in `McpBridge.Core.Observability`, using a neutral
+  `BridgeLogLevel` mirror of the eight MCP severities. `McpLogForwarder` (Server) is the
+  thin adapter: it maps `BridgeLogRecord`→`notifications/message`, translates
+  `BridgeLogLevel`↔ SDK `LoggingLevel`, and — following the `BridgeNotifier` pattern —
+  subscribes to Core seams with named delegates (a new granular `ICapabilityRegistry.Lifecycle`
+  event and `IControlPlane.ResyncRequested`, added minimally to avoid SDK bleed) plus a
+  few explicit calls at Server-layer lifecycle points. Sends are fire-and-forget; a dead
+  session drops rather than accumulating a queue.
+
+Migration note (2026-07-28): progress and logging are stable spec features, not reshaped
+by the RC — no seam caveat beyond the normal Core-vs-Server discipline.
 
 ## Dev & demo flow
 

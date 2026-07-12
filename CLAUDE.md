@@ -51,6 +51,17 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 - Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): stable =
   2025-11-25 on SDK 1.4.1; the 2026-07-28 RC reshapes tasks/elicitation/sampling —
   build those behind our own seams so migration is a leaf change.
+- **Spec-version labeling discipline**: everything in this repo implements exactly
+  ONE MCP revision (currently 2025-11-25 — docs/SPEC-COVERAGE.md is the anchor).
+  Never label wire-compat paths (bare results, token-less clients, old apps against
+  a new bridge) "legacy" — they are permanent product features of the additive wire,
+  not deprecated code. If a spec migration ever forces two shapes of the same
+  feature to coexist, label BOTH with their revision (e.g. `[MCP 2025-11-25]` /
+  `[MCP 2026-07-28]`) in code comments and docs — but prefer not to coexist at all:
+  **migration policy is tag-then-delete** — tag the last complete old-revision
+  state (e.g. `vX.Y-mcp-2025-11-25`), migrate behind the existing seams, and delete
+  the old-revision shapes in the same migration commit. Protocol-version
+  negotiation is the SDK's job; we do not maintain parallel wire shapes.
 
 ## Build / test / run gotchas
 

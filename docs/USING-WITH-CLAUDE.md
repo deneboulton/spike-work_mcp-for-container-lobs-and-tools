@@ -143,6 +143,17 @@ off two extra tricks.
 So "the desk isn't running" isn't necessarily a dead end — the platform may just start
 it on demand.
 
+- **You can watch it happen.** When Claude's client supports progress (MCP Inspector
+  does; Claude Desktop shows a spinner), a launch-on-intent call streams live status as
+  it runs — *"launching fx-sales… waiting for it to register… raising the order…"* —
+  so a multi-second call isn't a silent wait. It's advisory narration: the result is the
+  same with or without it.
+- **A behind-the-scenes activity log.** Clients that support MCP logging can turn it on
+  (`logging/setLevel`) and see the desk's lifecycle as it happens: apps registering,
+  tool calls dispatched and completed with timings, a desk being launched, a desk
+  dropping off. It's the same hop story, told as log lines — handy when a call behaves
+  unexpectedly and you want to see where it went.
+
 ---
 
 ## Troubleshooting
