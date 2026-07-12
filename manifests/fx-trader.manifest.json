@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/app.json",
+  "startup_app": {
+    "uuid": "fx-trader",
+    "name": "FX Trader — Desk 7",
+    "url": "http://localhost:5173",
+    "autoShow": true,
+    "defaultWidth": 1280,
+    "defaultHeight": 820,
+    "defaultCentered": true,
+    "backgroundColor": "#0a0e14",
+    "contextMenu": true
+  },
+  "runtime": {
+    "version": "stable"
+  },
+  "shortcut": {
+    "company": "MCP Demo",
+    "description": "FX trading demo app exposing MCP capabilities via the bridge",
+    "name": "FX Trader"
+  }
+}

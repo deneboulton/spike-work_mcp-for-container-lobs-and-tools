@@ -1,0 +1,34 @@
+// Core surface
+export { connectInterop, DEFAULT_BUS_URL, type Interop, type InteropOptions } from './interop.js';
+export { PlatformBus, IGNORE_REQUEST, type BusState, type PlatformBusOptions, type RequestOptions } from './bus/bus.js';
+export { IntentRouter, type IntentHandler, type RaiseIntentOptions } from './router/intents.js';
+export { ChannelClient, type ChannelDataListener, type ListenerCountListener, type SnapshotProvider } from './router/channels.js';
+export { BroadcastClient, type ContextListener } from './router/broadcast.js';
+
+// Transports
+export type { Transport, TransportSession } from './transport/transport.js';
+export { WebSocketTransport, type WebSocketTransportOptions } from './transport/websocket.js';
+export { OpenFinTransport, isOpenFin, getOpenFin } from './transport/openfin.js';
+export { MemoryHub, MemoryTransport } from './transport/memory.js';
+
+// Protocol
+export {
+  PROTOCOL_VERSION,
+  MessageKind,
+  Topics,
+  createEnvelope,
+  EnvelopeSchema,
+  type Envelope,
+  type Participant,
+} from './protocol/envelope.js';
+export * from './protocol/control.js';
+export * from './protocol/capabilities.js';
+export * from './protocol/messages.js';
+export { WsFrameSchema, type WsFrame } from './transport/wsFrames.js';
+
+// Utilities
+export { PlatformError, ErrorCodes, isPlatformError, type ErrorCode, type SerializedError } from './errors.js';
+export { withRetry, withTimeout, backoffDelay, sleep, DEFAULT_RETRY, type RetryOptions, type BackoffOptions } from './retry.js';
+export { TypedEmitter, type Unsubscribe } from './events.js';
+export { createLogger, setLogLevel, type Logger, type LogLevel } from './logger.js';
+export { newId } from './ids.js';

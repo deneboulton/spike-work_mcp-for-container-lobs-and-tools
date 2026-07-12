@@ -1,0 +1,237 @@
+using McpBridge.Core.Bridge;
+using McpBridge.Core.Bus;
+using McpBridge.Core.Registry;
+using McpBridge.Server.Mcp;
+using McpBridge.Server.OpenFin;
+using McpBridge.Server.Workers;
+using McpBridge.Server.WsHub;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+
+// ============================================================================
+// McpBridge.Server — composition root.
+//
+// The bridge is two faces glued by McpBridge.Core:
+//
+//   MCP face (this file, bottom half): a streamable-HTTP MCP server built on the
+//   official Microsoft C# SDK (ModelContextProtocol.AspNetCore). All handlers are
+//   *dynamic* — list/call/read/subscribe delegate to the live registry rather than
+//   attribute-discovered static tools, because the tool surface is owned by
+//   frontend apps and changes at runtime (listChanged notifications close the loop).
+//
+//   Platform face (Core + transports): a peer on the container's message fabric.
+//   In dev mode the bridge *hosts* the fabric (BusHub + /bus WebSocket endpoint)
+//   and takes an in-process seat on it; in container mode it joins the OpenFin
+//   InterApplicationBus via OpenFin.Net.Adapter. Same wire protocol either way —
+//   the transport is the only thing that changes (IBusTransport).
+//
+// Everything is singletons by design: the bridge is one logical participant with
+// one registry, one bus seat, and one MCP surface. Per-session state (which MCP
+// client subscribed to what) lives in McpSessionRegistry/ResourceCoordinator keyed
+// by MCP session id, wired up in RunSessionHandler below.
+// ============================================================================
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Logging.AddSimpleConsole(o =>
+{
+    o.SingleLine = true;
+    o.TimestampFormat = "HH:mm:ss.fff ";
+});
+
+// Options pattern with eager validation: a bad Bridge section (unknown transport,
+// nonsensical timeouts) kills the process at startup instead of surfacing as a
+// mysterious runtime failure. Core services receive the unwrapped BridgeOptions —
+// the domain layer stays free of the options framework (see BridgeOptions docs).
+builder.Services.AddOptions<BridgeOptions>()
+    .BindConfiguration(BridgeOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<BridgeOptions>>().Value);
+builder.Services.TryAddSingleton(TimeProvider.System);
+
+// One identity for the bridge's seat on the platform bus; the transport needs it
+// for loopback filtering, the connection for envelope sourcing.
+var bridgeInstanceId = Guid.NewGuid().ToString();
+
+builder.Services.AddSingleton<BusHub>();
+builder.Services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<BridgeOptions>().Transport.ToLowerInvariant() switch
+{
+    // Container mode: join the OpenFin InterApplicationBus via the .NET adapter.
+    "openfin" => new OpenFinTransport(sp.GetRequiredService<BridgeOptions>(), bridgeInstanceId, sp.GetRequiredService<ILogger<OpenFinTransport>>()),
+    // Dev mode: the bridge hosts the fabric itself and takes an in-process seat on it.
+    _ => new LocalHubTransport(sp.GetRequiredService<BusHub>()),
+});
+builder.Services.AddSingleton(sp => new BusConnection(
+    "mcp-bridge",
+    sp.GetRequiredService<IBusTransport>(),
+    sp.GetRequiredService<ILogger<BusConnection>>(),
+    instanceId: bridgeInstanceId));
+builder.Services.AddSingleton(sp => new CapabilityRegistry(
+    sp.GetRequiredService<ILogger<CapabilityRegistry>>(),
+    sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<ToolCatalog>();
+builder.Services.AddSingleton<ResourceCoordinator>();
+builder.Services.AddSingleton<ControlPlane>();
+builder.Services.AddSingleton<McpSessionRegistry>();
+builder.Services.AddSingleton<BridgeNotifier>();
+builder.Services.AddSingleton<WebSocketHubHandler>();
+builder.Services.AddHostedService<BridgeWorker>();
+
+builder.Services
+    .AddMcpServer(mcp =>
+    {
+        mcp.ServerInfo = new Implementation
+        {
+            Name = "mcp-bridge",
+            Title = "OpenFin container MCP bridge",
+            Version = "0.1.0",
+        };
+        mcp.Capabilities = new ServerCapabilities
+        {
+            Tools = new ToolsCapability { ListChanged = true },
+            Resources = new ResourcesCapability { Subscribe = true, ListChanged = true },
+        };
+        mcp.ServerInstructions =
+            "Tools and resources on this server are provided dynamically by frontend apps " +
+            "running in an OpenFin container on this desktop. The surface changes as apps " +
+            "start and stop (listChanged notifications are sent). Intent-backed tools (like " +
+            "create-fx-order) drive real UI a human is watching — results such as " +
+            "PENDING_APPROVAL mean a person must approve in the app. Subscribe to resources " +
+            "(like fx://blotter) to stream live updates.";
+    })
+    .WithHttpTransport(http =>
+    {
+        http.RunSessionHandler = async (context, server, ct) =>
+        {
+            var sessions = context.RequestServices.GetRequiredService<McpSessionRegistry>();
+            var coordinator = context.RequestServices.GetRequiredService<ResourceCoordinator>();
+            var log = context.RequestServices.GetRequiredService<ILogger<Program>>();
+            var sessionId = sessions.Add(server);
+            log.LogInformation("mcp session {Session} started ({ClientHost})", sessionId, context.Connection.RemoteIpAddress);
+            try
+            {
+                await server.RunAsync(ct);
+            }
+            finally
+            {
+                sessions.Remove(sessionId);
+                // Never leak channel listener counts when a client vanishes mid-subscription.
+                coordinator.DropSession(sessionId);
+                log.LogInformation("mcp session {Session} ended", sessionId);
+            }
+        };
+    })
+    .WithListToolsHandler((ctx, ct) =>
+    {
+        var catalog = ctx.Services!.GetRequiredService<ToolCatalog>();
+        return ValueTask.FromResult(new ListToolsResult
+        {
+            Tools = catalog.List().Select(t => new Tool
+            {
+                Name = t.Name,
+                Title = t.Title,
+                Description = t.Description,
+                InputSchema = t.InputSchema,
+                OutputSchema = t.OutputSchema,
+            }).ToList(),
+        });
+    })
+    .WithCallToolHandler(async (ctx, ct) =>
+    {
+        var catalog = ctx.Services!.GetRequiredService<ToolCatalog>();
+        var outcome = await catalog.CallAsync(ctx.Params!.Name, ctx.Params.Arguments, ct);
+        return new CallToolResult
+        {
+            Content = [new TextContentBlock { Text = outcome.Text }],
+            StructuredContent = outcome.Structured,
+            IsError = outcome.IsError,
+        };
+    })
+    .WithListResourcesHandler((ctx, ct) =>
+    {
+        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        return ValueTask.FromResult(new ListResourcesResult
+        {
+            Resources = coordinator.List().Select(r => new Resource
+            {
+                Uri = r.Uri,
+                Name = r.Name,
+                Description = r.Description,
+                MimeType = r.MimeType,
+            }).ToList(),
+        });
+    })
+    .WithReadResourceHandler(async (ctx, ct) =>
+    {
+        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        try
+        {
+            var read = await coordinator.ReadAsync(ctx.Params!.Uri!, ct);
+            return new ReadResourceResult
+            {
+                Contents = [new TextResourceContents { Uri = read.Uri, MimeType = read.MimeType, Text = read.Text }],
+            };
+        }
+        catch (McpBridge.Core.Protocol.PlatformBusException ex)
+        {
+            throw new McpException($"{ex.Code}: {ex.Message}");
+        }
+    })
+    .WithSubscribeToResourcesHandler((ctx, ct) =>
+    {
+        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        try
+        {
+            coordinator.Subscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
+        }
+        catch (McpBridge.Core.Protocol.PlatformBusException ex)
+        {
+            throw new McpException($"{ex.Code}: {ex.Message}");
+        }
+        return ValueTask.FromResult(new EmptyResult());
+    })
+    .WithUnsubscribeFromResourcesHandler((ctx, ct) =>
+    {
+        var coordinator = ctx.Services!.GetRequiredService<ResourceCoordinator>();
+        coordinator.Unsubscribe(ctx.Params!.Uri!, ctx.Server.SessionId ?? "unknown");
+        return ValueTask.FromResult(new EmptyResult());
+    });
+
+var app = builder.Build();
+
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+
+// Dev-mode platform bus: frontend apps connect here when not running under OpenFin.
+app.Map("/bus", async context =>
+{
+    if (!context.WebSockets.IsWebSocketRequest)
+    {
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        await context.Response.WriteAsync("expected a websocket upgrade");
+        return;
+    }
+    var handler = context.RequestServices.GetRequiredService<WebSocketHubHandler>();
+    using var socket = await context.WebSockets.AcceptWebSocketAsync();
+    await handler.HandleAsync(socket, context.RequestAborted);
+});
+
+app.MapMcp("/mcp");
+
+app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/readyz", (BusConnection bus, CapabilityRegistry registry, McpSessionRegistry sessions, BridgeOptions options) =>
+    bus.IsConnected
+        ? Results.Ok(new
+        {
+            status = "ready",
+            transport = options.Transport,
+            apps = registry.LiveByApp().Select(a => new { a.AppId, tools = a.Tools.Count, resources = a.Resources.Count }),
+            mcpSessions = sessions.Count,
+        })
+        : Results.Json(new { status = "bus disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable));
+
+app.Run();
+
+public partial class Program;

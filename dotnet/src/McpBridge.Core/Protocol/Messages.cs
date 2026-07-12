@@ -1,0 +1,120 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace McpBridge.Core.Protocol;
+
+/// <summary>
+/// Control-plane and channel messages.
+/// Keep in sync with packages/interop/src/protocol/{control,messages}.ts.
+/// </summary>
+public static class ControlMessageTypes
+{
+    public const string BridgeHello = "bridge.hello";
+    public const string Heartbeat = "heartbeat";
+    public const string RegisterCapabilities = "capabilities.register";
+    public const string UnregisterCapabilities = "capabilities.unregister";
+    public const string BridgeResync = "bridge.resync";
+}
+
+/// <summary>
+/// Directed re-registration request: sent when a heartbeat arrives from an instance
+/// the registry doesn't know — i.e. the app was TTL-evicted while actually alive
+/// (frozen tab, GC pause, partition). bridge.hello cannot recover that case because
+/// its sessionId is unchanged and the app still believes it is registered.
+/// </summary>
+public sealed record BridgeResyncMessage
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.BridgeResync;
+    public required string InstanceId { get; init; }
+}
+
+public sealed record BridgeHello
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.BridgeHello;
+    public required string SessionId { get; init; }
+    public required int HeartbeatIntervalMs { get; init; }
+}
+
+// Every control/channel record carries its "type" discriminator as an expression-bodied
+// property: serialized on the wire (both sides route on it), ignored on deserialize.
+// Forgetting one is invisible when only the TS side originates the message — the
+// ControlPlane tests exist to catch exactly that drift.
+
+public sealed record HeartbeatMessage
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.Heartbeat;
+    public required string AppId { get; init; }
+    public required string InstanceId { get; init; }
+    public long Seq { get; init; }
+}
+
+public sealed record RegisterCapabilitiesMessage
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.RegisterCapabilities;
+    public required CapabilityRegistration Registration { get; init; }
+}
+
+public sealed record UnregisterCapabilitiesMessage
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.UnregisterCapabilities;
+    public required string AppId { get; init; }
+    public required string InstanceId { get; init; }
+}
+
+public static class ChannelMessageTypes
+{
+    public const string Data = "channel.data";
+    public const string Listeners = "channel.listeners";
+    public const string Snapshot = "channel.snapshot";
+}
+
+public sealed record ChannelDataMessage
+{
+    [JsonPropertyName("type")] public string Type => ChannelMessageTypes.Data;
+    public required string ChannelId { get; init; }
+    public JsonElement Data { get; init; }
+    public long PublishedAt { get; init; }
+}
+
+public sealed record ChannelListenersMessage
+{
+    [JsonPropertyName("type")] public string Type => ChannelMessageTypes.Listeners;
+    public required string ChannelId { get; init; }
+    public required int Count { get; init; }
+}
+
+public sealed record ChannelSnapshotRequest
+{
+    [JsonPropertyName("type")] public string Type => ChannelMessageTypes.Snapshot;
+    public required string ChannelId { get; init; }
+}
+
+public sealed record ChannelSnapshotResponse
+{
+    public JsonElement Data { get; init; }
+    public long AsOf { get; init; }
+}
+
+/// <summary>Payload for intent raises (kind: request on platform/intents/*).</summary>
+public sealed record IntentRaiseMessage
+{
+    [JsonPropertyName("type")] public string Type => "intent.raise";
+    public required string Intent { get; init; }
+    public required JsonElement Context { get; init; }
+    public IntentTarget? Target { get; init; }
+}
+
+public sealed record IntentTarget
+{
+    public required string AppId { get; init; }
+    public string? InstanceId { get; init; }
+}
+
+/// <summary>Reads the "type" discriminator common to control/channel payloads.</summary>
+public static class PayloadType
+{
+    public static string? Of(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+            ? t.GetString()
+            : null;
+}

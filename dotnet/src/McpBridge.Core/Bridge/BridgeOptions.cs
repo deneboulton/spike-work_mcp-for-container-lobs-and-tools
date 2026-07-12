@@ -1,0 +1,56 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace McpBridge.Core.Bridge;
+
+/// <summary>
+/// Bridge tuning, bound from the "Bridge" configuration section.
+///
+/// Design notes:
+/// - This is a plain record with DataAnnotations, validated at the composition root
+///   via AddOptions().ValidateDataAnnotations().ValidateOnStart() — misconfiguration
+///   fails the process at startup, not on the first request that happens to use it.
+/// - Core services take <see cref="BridgeOptions"/> directly rather than
+///   IOptions&lt;BridgeOptions&gt;: the domain layer shouldn't depend on the options
+///   framework, and nothing here needs hot-reload semantics. The unwrap happens once
+///   in Program.cs.
+/// - All timing knobs relate to each other: heartbeat &lt; ttl (an app must get several
+///   beats in before eviction), sweep &lt; ttl (eviction latency), snapshot &lt; tool
+///   timeout (reads should fail faster than interactive calls).
+/// </summary>
+public sealed record BridgeOptions
+{
+    public const string SectionName = "Bridge";
+
+    /// <summary>"wshub" (dev, bridge hosts the fabric) or "openfin" (container mode).</summary>
+    [Required, AllowedValues("wshub", "openfin")]
+    public string Transport { get; init; } = "wshub";
+
+    /// <summary>Cadence apps are told to heartbeat at (via bridge.hello).</summary>
+    [Range(500, 60_000)]
+    public int HeartbeatIntervalMs { get; init; } = 5_000;
+
+    /// <summary>An instance with no heartbeat for this long is evicted from the MCP surface.</summary>
+    [Range(2_000, 300_000)]
+    public int AppTtlMs { get; init; } = 15_000;
+
+    [Range(500, 60_000)]
+    public int SweepIntervalMs { get; init; } = 5_000;
+
+    [Range(1_000, 120_000)]
+    public int HelloIntervalMs { get; init; } = 10_000;
+
+    /// <summary>Default deadline for a tool invocation when the tool didn't register one.</summary>
+    [Range(1_000, 120_000)]
+    public int DefaultToolTimeoutMs { get; init; } = 10_000;
+
+    /// <summary>Deadline for channel snapshot reads (resources/read) before cache fallback.</summary>
+    [Range(250, 30_000)]
+    public int SnapshotTimeoutMs { get; init; } = 3_000;
+
+    /// <summary>OpenFin runtime version channel used by the .NET adapter (container mode).</summary>
+    public string OpenFinRuntimeVersion { get; init; } = "stable";
+    /// <summary>Optional OpenFin RVM licence key used when starting the runtime.</summary>
+    public string? OpenFinLicenseKey { get; init; }
+    /// <summary>Optional OpenFin security realm to join.</summary>
+    public string? OpenFinSecurityRealm { get; init; }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# dotnet
+bin/
+obj/
+*.user
+
+# misc
+.DS_Store
+*.log
+.vite/
+
+# local-only Claude Code permissions
+.claude/settings.local.json

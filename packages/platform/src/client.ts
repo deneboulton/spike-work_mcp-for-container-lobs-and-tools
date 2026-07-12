@@ -1,0 +1,494 @@
+import { z } from 'zod';
+import {
+  BridgeHelloSchema,
+  BridgeResyncSchema,
+  connectInterop,
+  createLogger,
+  ErrorCodes,
+  PlatformError,
+  RegistrationAckSchema,
+  Topics,
+  backoffDelay,
+  sleep,
+  type CapabilityRegistration,
+  type Context,
+  type Heartbeat,
+  type Interop,
+  type InteropOptions,
+  type Logger,
+  type RegisterCapabilities,
+  type RegistrationAck,
+  type ResourceDefinition,
+  type ToolDefinition,
+  type Unsubscribe,
+} from '@platform/interop';
+import { toJsonSchema, toToolInputSchema } from './schema.js';
+import { hostResource, type ResourceHostHandle, type ResourceHostSpec } from './resourceHost.js';
+
+// ---------------------------------------------------------------------------
+// Specs accepted by the registration API (zod in, JSON Schema on the wire)
+// ---------------------------------------------------------------------------
+
+interface ToolSpecBase<In extends z.ZodType> {
+  name: string;
+  title?: string;
+  description: string;
+  input: In;
+  output?: z.ZodType;
+  /** Bridge-enforced invocation deadline (ms). */
+  timeoutMs?: number;
+}
+
+/**
+ * A tool backed by an intent: the bridge raises `intent` with the (validated)
+ * tool arguments as an FDC3-style context of `contextType`. The app must have an
+ * intent listener wired via `interop.intents.addIntentListener` — usually in the
+ * UI, which is exactly the point of the demo.
+ */
+export interface IntentToolSpec<In extends z.ZodType = z.ZodType> extends ToolSpecBase<In> {
+  intent: string;
+  contextType: string;
+}
+
+/** A tool served by a plain request handler (no UI involvement needed). */
+export interface RequestToolSpec<In extends z.ZodType = z.ZodType> extends ToolSpecBase<In> {
+  handler: (input: z.infer<In>) => Promise<unknown> | unknown;
+}
+
+export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'logger'> {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface PlatformClientOptions extends Omit<InteropOptions, 'logger'> {
+  appTitle?: string;
+  logger?: Logger;
+  /**
+   * Send a best-effort capabilities.unregister when the page is being torn down
+   * (pagehide). Without it the bridge still notices via the heartbeat TTL, but
+   * the MCP surface would show dead tools for up to AppTtlMs. Default true.
+   */
+  autoUnregisterOnPageHide?: boolean;
+  /** Heartbeat cadence before the bridge announces its own (ms). */
+  initialHeartbeatIntervalMs?: number;
+  /** Registration retry backoff tuning. */
+  registrationBaseMs?: number;
+  registrationCapMs?: number;
+  /** Deadline for a single capabilities.register request. */
+  registrationTimeoutMs?: number;
+}
+
+export interface PlatformClient {
+  readonly interop: Interop;
+  readonly appId: string;
+
+  /** Register an intent-backed tool. Triggers a (debounced, retried) sync to the bridge. */
+  registerIntentTool<In extends z.ZodType>(spec: IntentToolSpec<In>): void;
+  /** Register a request-backed tool; the handler is wired immediately. */
+  registerRequestTool<In extends z.ZodType>(spec: RequestToolSpec<In>): void;
+  /** Register + host a channel-backed resource. */
+  registerResource<T>(spec: ResourceSpec<T>): ResourceHostHandle<T>;
+
+  /**
+   * Ad-hoc deregistration: removes the tool from the capability set and re-syncs.
+   * Registration is a full-set idempotent upsert, so "deregister one tool" is just
+   * "register everything except it" — the bridge diffs by replacement and emits
+   * listChanged. Request-tool handlers are unwired; a later re-register is allowed.
+   */
+  unregisterTool(name: string): void;
+  /** Ad-hoc deregistration of a resource; disposes its host (producer stops). */
+  unregisterResource(uri: string): void;
+
+  /** Await the current capability set being acknowledged by the bridge. */
+  whenRegistered(): Promise<RegistrationAck>;
+
+  /** Convenience passthroughs for the common interop verbs. */
+  addIntentListener: Interop['intents']['addIntentListener'];
+  broadcast(context: Context): void;
+
+  close(): Promise<void>;
+}
+
+/** Topic a request-backed tool is served on. */
+export function toolRequestTopic(appId: string, toolName: string): string {
+  return `platform/tools/${appId}/${toolName}`;
+}
+
+/**
+ * Connect to the platform and return the registration surface.
+ *
+ * Registration behaviour (all automatic):
+ * - calls accumulate; syncs are debounced so startup bulk registration is one message;
+ * - the full capability set is (re)sent idempotently with retry + backoff until acked;
+ * - a new bridge session (`bridge.hello` with a fresh sessionId) or a bus reconnect
+ *   marks the state dirty and re-registers;
+ * - heartbeats run at the cadence the bridge advertises; the bridge evicts on lapse.
+ */
+export async function connectPlatform(options: PlatformClientOptions): Promise<PlatformClient> {
+  const log = options.logger ?? createLogger('platform', { appId: options.appId });
+  const interop = await connectInterop({ ...options, logger: log });
+  const client = new PlatformClientImpl(interop, options, log);
+  client.startBackground();
+  return client;
+}
+
+class PlatformClientImpl implements PlatformClient {
+  readonly appId: string;
+
+  private readonly tools = new Map<string, ToolDefinition>();
+  private readonly resources = new Map<string, ResourceDefinition>();
+  /** Keyed so ad-hoc deregistration can unwind exactly one capability's wiring. */
+  private readonly toolDisposers = new Map<string, Unsubscribe>();
+  private readonly resourceHandles = new Map<string, ResourceHostHandle<never>>();
+  private readonly disposers: Unsubscribe[] = [];
+
+  private version = 0;
+  private ackedVersion = -1;
+  private ackedSessionId = '';
+  private syncRunning = false;
+  private syncSoonTimer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private heartbeatIntervalMs: number;
+  private heartbeatSeq = 0;
+  private closed = false;
+  private suspended = false;
+
+  private ackWaiters: { resolve: (ack: RegistrationAck) => void; reject: (err: unknown) => void }[] = [];
+  private lastAck: RegistrationAck | undefined;
+
+  constructor(
+    readonly interop: Interop,
+    private readonly options: PlatformClientOptions,
+    private readonly log: Logger,
+  ) {
+    this.appId = options.appId;
+    this.heartbeatIntervalMs = options.initialHeartbeatIntervalMs ?? 5_000;
+  }
+
+  startBackground(): void {
+    // React to bridge session changes (bridge restarts, or bridge came up after us).
+    this.disposers.push(
+      this.interop.bus.subscribe(Topics.control, (env) => {
+        const hello = BridgeHelloSchema.safeParse(env.payload);
+        if (hello.success) {
+          if (hello.data.heartbeatIntervalMs !== this.heartbeatIntervalMs) {
+            this.heartbeatIntervalMs = hello.data.heartbeatIntervalMs;
+            this.startHeartbeat(); // restart at the advertised cadence
+          }
+          if (hello.data.sessionId !== this.ackedSessionId) {
+            this.log.info('new bridge session; re-registering', { sessionId: hello.data.sessionId });
+            this.markDirty();
+          }
+          return;
+        }
+        // The bridge forgot us (TTL eviction while we were frozen/partitioned) and
+        // is asking this instance specifically to register again.
+        const resync = BridgeResyncSchema.safeParse(env.payload);
+        if (resync.success && resync.data.instanceId === this.interop.bus.identity.instanceId) {
+          this.log.warn('bridge requested resync (we were evicted); re-registering', {});
+          this.markDirty();
+        }
+      }),
+    );
+
+    // A transport reconnect may mean we missed a bridge restart — re-register.
+    this.disposers.push(
+      this.interop.bus.events.on('connected', ({ reconnected }) => {
+        if (reconnected) this.markDirty();
+      }),
+    );
+
+    // Graceful teardown for browser apps: pagehide is the last reliable moment to
+    // get a frame out. Best-effort only — the heartbeat TTL remains the backstop
+    // for crashes, kill -9, and power cords.
+    //
+    // Crucially we also SUSPEND after unregistering: a hidden page often survives in
+    // the back/forward cache with its timers merely frozen. Without suspension, one
+    // stray timer tick from that ghost emits a heartbeat, the bridge (correctly)
+    // requests a resync, and the ghost re-registers a surface nobody can see —
+    // zombie resurrection. If the page is restored (pageshow persisted=true) we
+    // resume and re-register deliberately.
+    if (this.options.autoUnregisterOnPageHide !== false && typeof window !== 'undefined') {
+      const onPageHide = (): void => {
+        this.sendUnregisterBestEffort();
+        this.suspend();
+      };
+      const onPageShow = (ev: PageTransitionEvent): void => {
+        if (ev.persisted) this.resume();
+      };
+      window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
+      this.disposers.push(() => {
+        window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
+      });
+    }
+
+    this.startHeartbeat();
+  }
+
+  /** Stop heartbeats and registration syncs; the bridge should forget us. */
+  private suspend(): void {
+    if (this.suspended) return;
+    this.suspended = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = undefined;
+    this.log.info('suspended (page hidden)', {});
+  }
+
+  /** Restored from the back/forward cache: rejoin the platform deliberately. */
+  private resume(): void {
+    if (!this.suspended || this.closed) return;
+    this.suspended = false;
+    this.startHeartbeat();
+    this.markDirty(); // we unregistered on the way out; register again
+    this.log.info('resumed (page restored); re-registering', {});
+  }
+
+  /** Tell the bridge we're going, so it drops us now instead of at the TTL sweep. */
+  private sendUnregisterBestEffort(): void {
+    try {
+      this.interop.bus.publish(Topics.control, {
+        type: 'capabilities.unregister',
+        appId: this.appId,
+        instanceId: this.interop.bus.identity.instanceId,
+      });
+    } catch {
+      /* dying anyway; TTL will catch it */
+    }
+  }
+
+  // ---- registration API ------------------------------------------------------
+
+  registerIntentTool<In extends z.ZodType>(spec: IntentToolSpec<In>): void {
+    this.assertOpen();
+    this.putTool({
+      name: spec.name,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      description: spec.description,
+      inputSchema: toToolInputSchema(spec.input, spec.name),
+      ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      binding: { type: 'intent', intent: spec.intent, contextType: spec.contextType },
+    });
+  }
+
+  registerRequestTool<In extends z.ZodType>(spec: RequestToolSpec<In>): void {
+    this.assertOpen();
+    const topic = toolRequestTopic(this.appId, spec.name);
+    this.putTool({
+      name: spec.name,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      description: spec.description,
+      inputSchema: toToolInputSchema(spec.input, spec.name),
+      ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      binding: { type: 'request', topic },
+    });
+    // Serve the handler behind local validation: bad payloads never reach app code.
+    this.toolDisposers.set(
+      spec.name,
+      this.interop.bus.handleRequests(topic, async (payload) => {
+        const parsed = spec.input.safeParse(payload);
+        if (!parsed.success) {
+          throw new PlatformError(ErrorCodes.ValidationFailed, `invalid input for tool ${spec.name}`, {
+            details: { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) },
+          });
+        }
+        return spec.handler(parsed.data as z.infer<In>);
+      }),
+    );
+  }
+
+  unregisterTool(name: string): void {
+    this.assertOpen();
+    if (!this.tools.delete(name)) return; // unknown name: no-op, not an error
+    this.toolDisposers.get(name)?.();
+    this.toolDisposers.delete(name);
+    this.log.info('tool deregistered', { tool: name });
+    this.markDirty();
+  }
+
+  unregisterResource(uri: string): void {
+    this.assertOpen();
+    if (!this.resources.delete(uri)) return;
+    this.resourceHandles.get(uri)?.dispose(); // stops the producer if running
+    this.resourceHandles.delete(uri);
+    this.log.info('resource deregistered', { uri });
+    this.markDirty();
+  }
+
+  registerResource<T>(spec: ResourceSpec<T>): ResourceHostHandle<T> {
+    this.assertOpen();
+    const def: ResourceDefinition = {
+      uri: spec.uri,
+      name: spec.name,
+      ...(spec.description !== undefined ? { description: spec.description } : {}),
+      mimeType: spec.mimeType ?? 'application/json',
+      binding: { type: 'channel', channelId: spec.channelId },
+    };
+    if (this.resources.has(spec.uri)) {
+      throw new PlatformError(ErrorCodes.ValidationFailed, `resource already registered: ${spec.uri}`);
+    }
+    this.resources.set(spec.uri, def);
+    const handle = hostResource(this.interop.channels, {
+      channelId: spec.channelId,
+      snapshot: spec.snapshot,
+      ...(spec.start ? { start: spec.start } : {}),
+      logger: this.log,
+    });
+    this.resourceHandles.set(spec.uri, handle as ResourceHostHandle<never>);
+    this.markDirty();
+    return handle;
+  }
+
+  whenRegistered(): Promise<RegistrationAck> {
+    if (this.closed) return Promise.reject(new PlatformError(ErrorCodes.Disconnected, 'platform client closed'));
+    if (this.ackedVersion === this.version && this.lastAck) return Promise.resolve(this.lastAck);
+    return new Promise((resolve, reject) => {
+      this.ackWaiters.push({ resolve, reject });
+    });
+  }
+
+  addIntentListener: Interop['intents']['addIntentListener'] = (intent, handler) =>
+    this.interop.intents.addIntentListener(intent, handler);
+
+  broadcast(context: Context): void {
+    this.interop.broadcast.broadcast(context);
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.syncSoonTimer) clearTimeout(this.syncSoonTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    for (const waiter of this.ackWaiters.splice(0)) {
+      waiter.reject(new PlatformError(ErrorCodes.Disconnected, 'platform client closed'));
+    }
+    for (const handle of this.resourceHandles.values()) handle.dispose();
+    this.resourceHandles.clear();
+    for (const off of this.toolDisposers.values()) off();
+    this.toolDisposers.clear();
+    for (const off of this.disposers.splice(0)) off();
+    // Polite best-effort goodbye so the bridge drops us before the TTL sweep.
+    this.sendUnregisterBestEffort();
+    await this.interop.close();
+  }
+
+  // ---- sync machinery ----------------------------------------------------------
+  //
+  // Registration sync is a dirty-version reconciliation loop, not a queue of
+  // messages. Every mutation bumps `version`; the single-flight `syncLoop` keeps
+  // re-sending the FULL capability set until `ackedVersion` catches up. Why this
+  // shape:
+  //   - full-set + idempotent upsert means "the wire is stateless": a lost ack, a
+  //     bridge restart, or three rapid mutations all collapse into "send the current
+  //     truth again" — there is no partial-update ordering to get wrong;
+  //   - external events (bridge.hello with a new session id, bridge.resync, transport
+  //     reconnect) don't need special messages — they just invalidate `ackedVersion`
+  //     and kick the same loop;
+  //   - the 25ms debounce turns an app's burst of register* calls at startup into a
+  //     single registration message.
+
+  private putTool(def: ToolDefinition): void {
+    if (this.tools.has(def.name)) {
+      throw new PlatformError(ErrorCodes.ValidationFailed, `tool already registered: ${def.name}`);
+    }
+    this.tools.set(def.name, def);
+    this.markDirty();
+  }
+
+  private markDirty(): void {
+    this.version++;
+    if (this.ackedVersion >= this.version) this.ackedVersion = -1;
+    // Debounce so a burst of register* calls at startup becomes one message.
+    if (this.syncSoonTimer) clearTimeout(this.syncSoonTimer);
+    this.syncSoonTimer = setTimeout(() => this.kickSync(), 25);
+  }
+
+  private kickSync(): void {
+    if (this.suspended) return; // dormant pages must not talk to the bridge
+    if (!this.syncRunning) void this.syncLoop();
+  }
+
+  private async syncLoop(): Promise<void> {
+    this.syncRunning = true;
+    try {
+      let attempt = 0;
+      while (!this.closed && this.ackedVersion !== this.version) {
+        const version = this.version;
+        try {
+          const ack = await this.sendRegistration();
+          this.lastAck = ack;
+          this.ackedVersion = version;
+          this.ackedSessionId = ack.bridgeSessionId;
+          attempt = 0;
+          if (this.ackedVersion === this.version) {
+            for (const waiter of this.ackWaiters.splice(0)) waiter.resolve(ack);
+            this.log.info('capabilities registered', {
+              tools: ack.tools.length,
+              resources: ack.resources.length,
+              accepted: ack.accepted,
+            });
+          }
+        } catch (err) {
+          attempt++;
+          const delay = backoffDelay(attempt, {
+            baseMs: this.options.registrationBaseMs ?? 500,
+            capMs: this.options.registrationCapMs ?? 10_000,
+          });
+          this.log.warn('registration attempt failed; retrying', {
+            attempt,
+            retryInMs: delay,
+            err: err instanceof Error ? err.message : String(err),
+          });
+          await sleep(delay);
+        }
+      }
+    } finally {
+      this.syncRunning = false;
+    }
+    // Config changed while we were finishing up — go again.
+    if (!this.closed && this.ackedVersion !== this.version) this.kickSync();
+  }
+
+  private async sendRegistration(): Promise<RegistrationAck> {
+    const registration: CapabilityRegistration = {
+      appId: this.appId,
+      instanceId: this.interop.bus.identity.instanceId,
+      ...(this.options.appTitle !== undefined ? { appTitle: this.options.appTitle } : {}),
+      tools: [...this.tools.values()],
+      resources: [...this.resources.values()],
+    };
+    const message: RegisterCapabilities = { type: 'capabilities.register', registration };
+    const raw = await this.interop.bus.request(Topics.control, message, {
+      timeoutMs: this.options.registrationTimeoutMs ?? 5_000,
+    });
+    const ack = RegistrationAckSchema.safeParse(raw);
+    if (!ack.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed registration ack from bridge');
+    }
+    return ack.data;
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.closed) return;
+    this.heartbeatTimer = setInterval(() => {
+      const beat: Heartbeat = {
+        type: 'heartbeat',
+        appId: this.appId,
+        instanceId: this.interop.bus.identity.instanceId,
+        seq: this.heartbeatSeq++,
+      };
+      // publish() buffers while reconnecting; stale beats are harmless.
+      this.interop.bus.publish(Topics.control, beat);
+    }, this.heartbeatIntervalMs);
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new PlatformError(ErrorCodes.Disconnected, 'platform client closed');
+  }
+}

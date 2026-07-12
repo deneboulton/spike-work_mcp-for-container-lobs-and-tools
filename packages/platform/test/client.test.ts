@@ -1,0 +1,349 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import {
+  MemoryHub,
+  MemoryTransport,
+  PlatformBus,
+  Topics,
+  RegisterCapabilitiesSchema,
+  setLogLevel,
+  type CapabilityRegistration,
+  type RegistrationAck,
+} from '@platform/interop';
+import { connectPlatform, toolRequestTopic, type PlatformClient } from '../src/index.js';
+
+setLogLevel('error');
+
+function wait(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Minimal in-memory stand-in for the .NET bridge's control-plane behaviour. */
+class FakeBridge {
+  readonly bus: PlatformBus;
+  readonly registrations: CapabilityRegistration[] = [];
+  sessionId = 'session-1';
+  acceptRegistrations = true;
+
+  constructor(hub: MemoryHub) {
+    this.bus = new PlatformBus({
+      appId: 'mcp-bridge',
+      transport: new MemoryTransport(hub),
+      requestTimeoutMs: 500,
+      reconnectBaseMs: 1,
+      reconnectCapMs: 5,
+    });
+  }
+
+  async start(): Promise<void> {
+    await this.bus.start();
+    this.bus.handleRequests(Topics.control, (payload) => {
+      const reg = RegisterCapabilitiesSchema.safeParse(payload);
+      if (!reg.success) throw new Error('unsupported control request');
+      if (!this.acceptRegistrations) throw new Error('bridge rejecting registrations');
+      this.registrations.push(reg.data.registration);
+      const ack: RegistrationAck = {
+        accepted: true,
+        bridgeSessionId: this.sessionId,
+        tools: reg.data.registration.tools.map((t) => ({ name: t.name, accepted: true })),
+        resources: reg.data.registration.resources.map((r) => ({ name: r.uri, accepted: true })),
+      };
+      return ack;
+    });
+  }
+
+  hello(): void {
+    this.bus.publish(Topics.control, {
+      type: 'bridge.hello',
+      sessionId: this.sessionId,
+      heartbeatIntervalMs: 1_000,
+    });
+  }
+
+  emitListeners(channelId: string, count: number): void {
+    this.bus.publish(Topics.channel(channelId), { type: 'channel.listeners', channelId, count });
+  }
+}
+
+describe('PlatformClient registration', () => {
+  const cleanups: (() => Promise<void>)[] = [];
+
+  async function makeClient(hub: MemoryHub, appId = 'fx-trader'): Promise<PlatformClient> {
+    const client = await connectPlatform({
+      appId,
+      appTitle: 'FX Trader',
+      transport: new MemoryTransport(hub),
+      registrationBaseMs: 5,
+      registrationCapMs: 20,
+      registrationTimeoutMs: 200,
+      busOptions: { requestTimeoutMs: 500, reconnectBaseMs: 1, reconnectCapMs: 5 },
+    });
+    cleanups.push(() => client.close());
+    return client;
+  }
+
+  afterEach(async () => {
+    await Promise.all(cleanups.splice(0).map((fn) => fn().catch(() => undefined)));
+  });
+
+  it('bulk-registers accumulated tools and resources in one message', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerIntentTool({
+      name: 'create-fx-order',
+      description: 'Populate the order ticket',
+      input: z.object({ symbol: z.string(), side: z.enum(['BUY', 'SELL']) }),
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+    });
+    client.registerRequestTool({
+      name: 'get-quote',
+      description: 'Get an indicative quote',
+      input: z.object({ symbol: z.string() }),
+      handler: ({ symbol }) => ({ symbol, bid: 1.1, ask: 1.2 }),
+    });
+    client.registerResource({
+      uri: 'fx://blotter',
+      name: 'FX blotter',
+      channelId: 'fx.blotter',
+      snapshot: () => [],
+    });
+
+    const ack = await client.whenRegistered();
+    expect(ack.accepted).toBe(true);
+    // Debounce coalesced the three register calls into a single registration.
+    expect(bridge.registrations).toHaveLength(1);
+    const reg = bridge.registrations[0]!;
+    expect(reg.appId).toBe('fx-trader');
+    expect(reg.tools.map((t) => t.name).sort()).toEqual(['create-fx-order', 'get-quote']);
+    expect(reg.tools.find((t) => t.name === 'create-fx-order')?.binding).toEqual({
+      type: 'intent',
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+    });
+    expect(reg.tools.find((t) => t.name === 'get-quote')?.inputSchema['type']).toBe('object');
+    expect(reg.resources[0]?.binding.channelId).toBe('fx.blotter');
+  });
+
+  it('keeps retrying registration until the bridge becomes available', async () => {
+    const hub = new MemoryHub();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'late-tool',
+      description: 'registered before the bridge exists',
+      input: z.object({}),
+      handler: () => 'ok',
+    });
+    const acked = client.whenRegistered();
+
+    await wait(100); // several failed attempts happen here
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+
+    const ack = await acked;
+    expect(ack.accepted).toBe(true);
+    expect(bridge.registrations.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('re-registers when the bridge requests a resync (evicted while alive)', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'a-tool',
+      description: 'x',
+      input: z.object({}),
+      handler: () => 'ok',
+    });
+    await client.whenRegistered();
+    expect(bridge.registrations).toHaveLength(1);
+    const instanceId = bridge.registrations[0]!.instanceId;
+
+    // The bridge evicted us (frozen tab) and now sees our heartbeat: it asks this
+    // specific instance to register again. Same bridge session — hello wouldn't help.
+    bridge.bus.publish(Topics.control, { type: 'bridge.resync', instanceId });
+    await wait(150);
+    expect(bridge.registrations.length).toBeGreaterThanOrEqual(2);
+
+    // A resync addressed to some other instance must be ignored.
+    const countBefore = bridge.registrations.length;
+    bridge.bus.publish(Topics.control, { type: 'bridge.resync', instanceId: 'someone-else' });
+    await wait(150);
+    expect(bridge.registrations.length).toBe(countBefore);
+  });
+
+  it('re-registers when the bridge announces a new session', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'a-tool',
+      description: 'x',
+      input: z.object({}),
+      handler: () => 'ok',
+    });
+    await client.whenRegistered();
+    expect(bridge.registrations).toHaveLength(1);
+
+    bridge.sessionId = 'session-2'; // simulated bridge restart
+    bridge.hello();
+    await wait(150);
+
+    expect(bridge.registrations.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('serves request-bound tools with input validation', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'get-quote',
+      description: 'quote',
+      input: z.object({ symbol: z.string().min(6) }),
+      handler: ({ symbol }) => ({ symbol, bid: 1.0847 }),
+    });
+    await client.whenRegistered();
+
+    const topic = toolRequestTopic('fx-trader', 'get-quote');
+    await expect(bridge.bus.request(topic, { symbol: 'EURUSD' })).resolves.toEqual({
+      symbol: 'EURUSD',
+      bid: 1.0847,
+    });
+    await expect(bridge.bus.request(topic, { symbol: 'no' })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+  });
+
+  it('ad-hoc deregistration re-syncs a reduced capability set and unwires handlers', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'get-quote',
+      description: 'quote',
+      input: z.object({ symbol: z.string() }),
+      handler: ({ symbol }) => ({ symbol }),
+    });
+    client.registerRequestTool({
+      name: 'keep-me',
+      description: 'stays registered',
+      input: z.object({}),
+      handler: () => 'ok',
+    });
+    await client.whenRegistered();
+    const topic = toolRequestTopic('fx-trader', 'get-quote');
+    await expect(bridge.bus.request(topic, { symbol: 'EURUSD' })).resolves.toEqual({ symbol: 'EURUSD' });
+
+    client.unregisterTool('get-quote');
+    await client.whenRegistered();
+
+    // The bridge received a full-set re-registration without the removed tool…
+    const last = bridge.registrations.at(-1)!;
+    expect(last.tools.map((t) => t.name)).toEqual(['keep-me']);
+    // …and the handler is unwired, so calls now time out instead of being served.
+    await expect(bridge.bus.request(topic, { symbol: 'EURUSD' }, { timeoutMs: 100 })).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+
+    // Re-registering the same name after deregistration is allowed.
+    client.registerRequestTool({
+      name: 'get-quote',
+      description: 'quote v2',
+      input: z.object({ symbol: z.string() }),
+      handler: ({ symbol }) => ({ symbol, v: 2 }),
+    });
+    await client.whenRegistered();
+    await expect(bridge.bus.request(topic, { symbol: 'EURUSD' })).resolves.toEqual({ symbol: 'EURUSD', v: 2 });
+  });
+
+  it('deregistering a resource disposes its host (producer stops)', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    let running = 0;
+    client.registerResource({
+      uri: 'fx://blotter',
+      name: 'blotter',
+      channelId: 'fx.blotter',
+      snapshot: () => [],
+      start: () => {
+        running++;
+        return () => {
+          running--;
+        };
+      },
+    });
+    await client.whenRegistered();
+    bridge.emitListeners('fx.blotter', 1);
+    await wait(20);
+    expect(running).toBe(1);
+
+    client.unregisterResource('fx://blotter');
+    await client.whenRegistered();
+    expect(running).toBe(0); // dispose stopped the producer immediately
+    expect(bridge.registrations.at(-1)!.resources).toHaveLength(0);
+  });
+
+  it('starts and stops resource producers with the subscriber count', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    let running = 0;
+    client.registerResource({
+      uri: 'fx://blotter',
+      name: 'blotter',
+      channelId: 'fx.blotter',
+      snapshot: () => [{ id: 'snap' }],
+      start: (publish) => {
+        running++;
+        publish([{ id: 'live' }]);
+        return () => {
+          running--;
+        };
+      },
+    });
+    await client.whenRegistered();
+
+    const seen: unknown[] = [];
+    bridge.bus.subscribe(Topics.channel('fx.blotter'), (env) => {
+      const p = env.payload as { type: string; data?: unknown };
+      if (p.type === 'channel.data') seen.push(p.data);
+    });
+
+    bridge.emitListeners('fx.blotter', 1);
+    await wait(20);
+    expect(running).toBe(1);
+    expect(seen).toEqual([[{ id: 'live' }]]);
+
+    bridge.emitListeners('fx.blotter', 2);
+    await wait(20);
+    expect(running).toBe(1); // already producing; no double start
+
+    bridge.emitListeners('fx.blotter', 0);
+    await wait(20);
+    expect(running).toBe(0);
+
+    // Snapshot requests are answered regardless of producer state.
+    const snapshot = await bridge.bus.request(Topics.channel('fx.blotter'), {
+      type: 'channel.snapshot',
+      channelId: 'fx.blotter',
+    });
+    expect(snapshot).toMatchObject({ data: [{ id: 'snap' }] });
+  });
+});

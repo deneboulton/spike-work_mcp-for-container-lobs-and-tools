@@ -1,0 +1,233 @@
+# MCP-for-Container: Architecture
+
+A demonstration platform that exposes capabilities of frontend apps (hosted in an
+OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP server**
+(latest MCP spec, streamable HTTP) running on the same desktop.
+
+The demo domain is FX trading — an order ticket populated via intents, and a trade
+blotter streamed as a subscribable MCP resource — but the point of the exercise is the
+**wiring**: registration workflows, interop abstractions, and production-grade
+resilience (retries, backoff, timeouts, correlation, reconnection, validation).
+
+```
+┌─────────────────────────────  Desktop  ─────────────────────────────┐
+│                                                                     │
+│  ┌───────── OpenFin container ─────────┐   ┌──────  .NET 10  ─────┐ │
+│  │ ┌──────────────┐  ┌──────────────┐  │   │  McpBridge.Server    │ │
+│  │ │  fx-trader   │  │  fx-sales    │  │   │  ┌────────────────┐  │ │
+│  │ │  (React)     │  │  (stretch)   │  │   │  │ MCP endpoint   │◄─┼─┼── MCP client
+│  │ ├──────────────┤  ├──────────────┤  │   │  │ (streamable    │  │ │   (Claude, etc.)
+│  │ │ @platform/*  │  │ @platform/*  │  │   │  │  HTTP)         │  │ │
+│  │ └──────┬───────┘  └──────┬───────┘  │   │  └───────┬────────┘  │ │
+│  │        │    platform bus │          │   │  McpBridge.Core      │ │
+│  │        ▼                 ▼          │   │  registry · broker   │ │
+│  │  OpenFin InterApplicationBus ◄──────┼───┼─► OpenFin.Net.Adapter│ │
+│  └─────────────────────────────────────┘   │  (or WS hub in dev)  │ │
+│                                            └──────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+## Projects
+
+| Path | What it is |
+|---|---|
+| `packages/interop` | TypeScript interop library: the **platform bus** (envelope protocol over pluggable transports) and an **FDC3-like router** (intents, channels, broadcast) built on top of it. |
+| `packages/platform` | The **platform API**: MCP capability registration (`registerCapabilities`), tool hosts, resource hosts, heartbeating. Apps call this at startup. |
+| `apps/fx-trader` | React 19 + Vite frontend: FX order ticket, blotter, quote panel. Registers its capabilities with the bridge on startup. |
+| `dotnet/src/McpBridge.Core` | Business logic: capability registry (with liveness/TTL), invocation broker (correlation, timeouts, retries), bus transports, wire contracts. |
+| `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP server (streamable HTTP via `ModelContextProtocol.AspNetCore`), WebSocket bus hub for dev mode, health endpoints. |
+| `dotnet/tests/McpBridge.Core.Tests` | xUnit tests for registry, broker, protocol. |
+| `manifests/` | OpenFin platform/app manifests. |
+
+Libraries are build-time only (npm workspaces + TS project references) — no packaging/publishing.
+
+## The platform bus
+
+Everything rides one wire protocol: a JSON **envelope** published to logical **topics**.
+
+```jsonc
+{
+  "v": 1,
+  "id": "uuid",                    // unique message id
+  "kind": "publish|request|response|error",
+  "topic": "platform/control",
+  "correlationId": "uuid",         // request/response pairing
+  "source": { "appId": "fx-trader", "instanceId": "uuid" },
+  "ts": 1760000000000,
+  "payload": { }
+}
+```
+
+Two transports implement the same contract:
+
+- **OpenFin transport** — envelopes ride the OpenFin InterApplicationBus (one IAB topic
+  per platform topic). The .NET side joins via `OpenFin.Net.Adapter`. This is the
+  container-mode path.
+- **WebSocket transport (dev mode)** — the bridge hosts a WS hub (`/bus`); clients send
+  `bus.subscribe`/`bus.unsubscribe` and the hub routes envelopes by topic. This lets the
+  entire system run and be tested in a plain browser with no OpenFin runtime installed.
+
+Transport selection is automatic: if `window.fin` is present, OpenFin; otherwise WS.
+
+### Topic space
+
+| Topic | Purpose |
+|---|---|
+| `platform/control` | Registration, heartbeats, bridge hello. |
+| `platform/intents/<IntentName>` | Intent raise (request) and resolution (response). |
+| `platform/channels/<channelId>` | Channel data, snapshots, listener lifecycle. |
+| `platform/broadcast/<contextType>` | Fire-and-forget context broadcast (stretch). |
+
+## Capability registration
+
+At startup an app builds its capability manifest and registers it against its `appId`:
+
+```ts
+const platform = await connectPlatform({ appId: 'fx-trader' });
+
+await platform.registerCapabilities({
+  tools: [{
+    name: 'create-fx-order',
+    description: 'Populate the FX order ticket for user approval',
+    inputSchema: CreateFxOrderSchema,      // zod — serialized to JSON Schema
+    outputSchema: CreateFxOrderResult,
+    binding: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order' },
+  }],
+  resources: [{
+    uri: 'fx://blotter',
+    name: 'FX trade blotter',
+    mimeType: 'application/json',
+    binding: { type: 'channel', channelId: 'fx.blotter' },
+  }],
+});
+```
+
+- Registration is **idempotent** per `(appId, instanceId)` and re-sent automatically on
+  reconnect (the bridge announces a session id in `bridge.hello`; a new session id
+  triggers re-registration).
+- Apps heartbeat on `platform/control`; the bridge evicts registrations whose heartbeats
+  lapse (TTL sweep) and emits MCP `listChanged` notifications when the tool/resource
+  surface changes.
+- Bulk and single registration are both supported; the bridge validates every definition
+  (schema shape, name rules, binding integrity) and acks with per-item results.
+
+## Tool invocation (intent binding)
+
+1. MCP client calls `create-fx-order` on the bridge.
+2. Bridge validates arguments against the registered JSON Schema.
+3. Bridge publishes a `request` envelope on `platform/intents/CreateFxOrder` with the
+   arguments mapped to a context payload (`{ type: 'demo.fx.order', ... }`).
+4. The app's intent router delivers it to the registered listener; the UI populates the
+   order ticket; the listener returns an acknowledgement (`{ orderId, status }`).
+5. The response envelope (matched by `correlationId`) becomes the MCP tool result.
+
+Timeouts are enforced at the bridge (per-tool, configurable); handler errors travel back
+as structured `error` envelopes with codes, and map to MCP tool errors — never hangs.
+
+Responses are first-class and correlated: the raise is a `request`-kind envelope, and
+the handler's return value comes back as a `response` envelope addressed to the
+bridge's private reply inbox with `correlationId` = the request's `id` — the FDC3
+*IntentResolution* pattern, not a second fire-and-forget intent. When the tool
+registered an `outputSchema`, the bridge validates the response against it before the
+MCP client sees it: outputs are a contract too, enforced at the same trust boundary
+as inputs.
+
+When **multiple apps** register the same intent (stretch), the tool gains an optional
+`targetAppId` argument; ambiguous calls fail fast with the candidate list so the agent
+can choose — a poor man's intent resolver.
+
+## Resources (channel binding)
+
+Resources are backed by interop channels with **listener-count lifecycle**:
+
+1. MCP client subscribes to `fx://blotter` → bridge emits `channel.listeners`
+   (`{ channelId, count }`) on the channel topic.
+2. The app's `ResourceHost` was given a producer function at registration; it starts the
+   producer when count goes 0→1 and stops it when count returns to 0.
+3. Producer output is published as `channel.data`; the bridge caches the latest payload
+   and emits MCP `notifications/resources/updated`.
+4. `resources/read` without a subscription round-trips a `channel.snapshot` request to
+   the app (with timeout + cached fallback).
+
+## Graceful deregistration
+
+Capabilities leave the surface as deliberately as they join it:
+
+- **Ad hoc**: `unregisterTool(name)` / `unregisterResource(uri)` remove one capability
+  and re-sync. Registration being a full-set idempotent upsert makes partial
+  deregistration free at the bridge — it diffs by replacement and emits `listChanged`
+  only when the surface genuinely changed.
+- **At close**: apps send a best-effort `capabilities.unregister` on `pagehide` (the
+  surface updates in ~1s instead of waiting out the TTL) and then **suspend** —
+  heartbeats and syncs stop, so a page parked in the back/forward cache cannot
+  zombie-register itself; `pageshow(persisted)` resumes and re-registers deliberately.
+  The heartbeat TTL remains the backstop for crashes.
+- **Live subscriptions survive**: an MCP subscription belongs to the client↔bridge
+  relationship, not to the providing app. When a provider vanishes mid-subscription,
+  reads fail fast ("offline; subscriptions stay armed"), subscribers get a
+  resources/updated nudge, and when the app returns the bridge replays the current
+  listener count so the producer restarts — the client's stream resumes without
+  resubscribing.
+- **`bridge.resync`**: if the bridge receives a heartbeat from an instance it doesn't
+  know, the app was evicted while actually alive (frozen tab, GC pause, partition).
+  `bridge.hello` can't fix that — its session id hasn't changed — so the bridge sends
+  a directed resync request and the addressed instance re-registers.
+
+## Production-grade posture (both sides)
+
+- **Retries/backoff**: exponential with full jitter and caps; connection retry is
+  infinite with state events, request retry only for transient transport failures
+  (never for handler errors — no double-fired intents).
+- **Timeouts everywhere**: every request has a deadline and an `AbortSignal`/
+  `CancellationToken`; pending requests are failed on disconnect, not leaked.
+- **Correlation**: every request/response pair carries a `correlationId`; the broker
+  rejects unknown/duplicate correlations.
+- **Validation at every boundary**: zod on the TS side, JSON Schema evaluation +
+  System.Text.Json contracts on the .NET side. Invalid input never reaches a handler.
+- **Liveness**: heartbeats with TTL eviction; MCP surface reflects only live apps.
+- **Bounded queues**: outbound publishes buffer (bounded, oldest-dropped) while
+  reconnecting; requests fail fast when disconnected.
+- **Structured errors**: one error taxonomy (`TIMEOUT`, `NO_HANDLER`, `VALIDATION_FAILED`,
+  `DISCONNECTED`, `HANDLER_ERROR`, …) mapped consistently to MCP error responses.
+- **Observability**: structured logging with correlation ids on both sides; bridge
+  exposes `/healthz` and `/readyz`.
+
+## Production adaptation: the kernel topology
+
+The production container this demo may graduate into has an always-on hidden OpenFin
+window ("kernel") acting as orchestrator. The demo's *direct* model — every app talks
+to the bridge itself — becomes the kernel-less dev mode; in production the kernel
+slots in as an aggregation tier without disturbing the bridge core:
+
+- **Registration**: apps register capabilities with the kernel; the kernel forwards a
+  consolidated registry to the bridge over one bus link. Liveness becomes authoritative
+  (the kernel *knows* when a view closes — exact, immediate eviction) and the
+  heartbeat/TTL + `bridge.hello`/`bridge.resync` machinery demotes to a backstop on the
+  single bridge↔kernel connection instead of N app connections.
+- **Invocation**: today's `intent`/`request` bindings keep working unchanged (the bridge
+  raises on the platform protocol; apps built on @platform/platform answer directly —
+  zero extra hops). A third binding type — `fdc3` — lets the kernel translate calls into
+  *native* `fdc3.raiseIntent` via the interop broker, reaching third-party FDC3 apps
+  that never adopted the platform lib, with resolver UI and context groups. The
+  discriminated binding union is the seam that lets both coexist.
+- **Policy**: the kernel is the container-side enforcement point for which capabilities
+  may be exposed to an AI agent at all (entitlements/allowlist), complementing the
+  bridge's schema validation at the desktop trust boundary.
+- **Failure model**: with one aggregation point, "provider gone" can become a
+  whole-surface event — which is exactly what the resource coordinator's provider-loss
+  semantics were built for: MCP subscriptions stay armed across the blip and streams
+  resume when the kernel re-registers the surface.
+
+Everything on the .NET side (registry, tool catalog with input/output schema
+enforcement, resource lifecycle, MCP session handling) is indifferent to *who* answers
+a bus request, so the adaptation is additive: new binding type + kernel forwarding,
+no re-architecture.
+
+## Dev & demo flow
+
+1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on
+   `http://localhost:7346/mcp`, WS bus on `ws://localhost:7346/bus`.
+2. `npm run dev` — fx-trader on Vite (browser dev mode) or launch via OpenFin manifest.
+3. Point an MCP client (Claude Code/Desktop, MCP Inspector) at the streamable HTTP
+   endpoint; tools/resources appear as apps register; call `create-fx-order` and watch
+   the ticket populate; subscribe to `fx://blotter` and watch trades stream.

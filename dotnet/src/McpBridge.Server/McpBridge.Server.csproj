@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- MCPEXP002: HttpServerTransportOptions.RunSessionHandler is experimental; it is
+         the supported hook for per-session tracking (resource subscriptions must be
+         cleaned up when a session dies), so we opt in knowingly. -->
+    <NoWarn>$(NoWarn);MCPEXP002</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="1.4.1" />
+    <PackageReference Include="OpenFin.Net.Adapter" Version="44.146.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\McpBridge.Core\McpBridge.Core.csproj" />
+  </ItemGroup>
+
+</Project>

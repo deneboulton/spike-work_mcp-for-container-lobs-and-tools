@@ -1,0 +1,282 @@
+import { connectPlatform, type PlatformClient } from '@platform/platform';
+import { createLogger, setLogLevel } from '@platform/interop';
+import {
+  BLOTTER_CHANNEL,
+  BLOTTER_URI,
+  CREATE_FX_ORDER_INTENT,
+  CreateFxOrderInput,
+  CreateFxOrderOutput,
+  FX_ORDER_CONTEXT_TYPE,
+  GetQuoteInput,
+  GetQuoteOutput,
+  INSTRUMENT_CONTEXT_TYPE,
+  type BlotterRow,
+  type CreateFxOrderResult,
+  type OrderDraft,
+} from '../domain/contracts.js';
+import { indicativeQuote, randomPair, round } from '../domain/market.js';
+import { appendBlotterRow, getState, pushActivity, subscribe, update } from '../domain/store.js';
+
+setLogLevel('info');
+const log = createLogger('fx-trader');
+
+const APP_ID = 'fx-trader';
+const SIM_TRADE_INTERVAL_MS = 6_500;
+
+let clientPromise: Promise<PlatformClient> | undefined;
+
+/** Idempotent app bootstrap: connect, wire handlers, register capabilities. */
+export function bootPlatform(): Promise<PlatformClient> {
+  clientPromise ??= boot().catch((err) => {
+    // connectPlatform retries forever internally; reaching here means something
+    // unexpected (e.g. programming error) — surface it and allow a retry.
+    clientPromise = undefined;
+    throw err;
+  });
+  return clientPromise;
+}
+
+async function boot(): Promise<PlatformClient> {
+  update({ busState: 'connecting' });
+  const client = await connectPlatform({
+    appId: APP_ID,
+    appTitle: 'FX Trader — Desk 7',
+    busUrl: (import.meta.env['VITE_BUS_URL'] as string | undefined) ?? 'ws://localhost:7346/bus',
+    logger: log,
+  });
+
+  update({ busState: client.interop.bus.currentState, transportName: client.interop.transportName });
+  client.interop.bus.events.on('stateChanged', ({ state }) => {
+    update({ busState: state });
+    pushActivity('bus', `bus ${state}`);
+  });
+
+  wireIntentHandlers(client);
+  registerCapabilities(client);
+  wireBroadcast(client);
+
+  client
+    .whenRegistered()
+    .then((ack) => {
+      update({ registration: ack.accepted ? 'registered' : 'error', bridgeSessionId: ack.bridgeSessionId });
+      pushActivity(
+        'app',
+        `capabilities registered with bridge session ${ack.bridgeSessionId.slice(0, 8)} (${ack.tools.length} tools, ${ack.resources.length} resources)`,
+      );
+    })
+    .catch(() => update({ registration: 'error' }));
+
+  pushActivity('app', `connected via ${client.interop.transportName} transport`);
+  return client;
+}
+
+/** The UI side of the CreateFxOrder intent: populate the ticket, ask the human. */
+function wireIntentHandlers(client: PlatformClient): void {
+  client.addIntentListener(CREATE_FX_ORDER_INTENT, (context, meta): CreateFxOrderResult => {
+    const parsed = CreateFxOrderInput.safeParse(context);
+    if (!parsed.success) {
+      pushActivity('intent', `rejected malformed ${meta.intent} from ${meta.raisedBy}`);
+      throw new Error(
+        `invalid ${FX_ORDER_CONTEXT_TYPE} context: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
+      );
+    }
+    if (parsed.data.orderType === 'LIMIT' && parsed.data.limitRate === undefined) {
+      throw new Error('LIMIT orders require limitRate');
+    }
+    if (getState().draft) {
+      throw new Error('a ticket is already awaiting trader approval — try again shortly');
+    }
+
+    const draft: OrderDraft = {
+      ...parsed.data,
+      orderId: `ORD-${Date.now().toString(36).toUpperCase()}`,
+      receivedAt: new Date().toISOString(),
+      source: 'AGENT',
+      raisedBy: meta.raisedBy,
+    };
+    update({ draft, watchPair: draft.pair });
+    pushActivity(
+      'intent',
+      `${meta.intent} from ${meta.raisedBy}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} → ticket ${draft.orderId}`,
+    );
+    return CreateFxOrderOutput.parse({
+      orderId: draft.orderId,
+      status: 'PENDING_APPROVAL',
+      deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
+    });
+  });
+}
+
+function registerCapabilities(client: PlatformClient): void {
+  // Tool 1: intent-bound. The bridge raises CreateFxOrder; the listener above reacts.
+  client.registerIntentTool({
+    name: 'create-fx-order',
+    title: 'Create FX order ticket',
+    description:
+      'Populate the FX order ticket on the trading desk for trader approval. ' +
+      'Returns the ticket id; the trade appears in the blotter once the trader approves.',
+    input: CreateFxOrderInput,
+    output: CreateFxOrderOutput,
+    timeoutMs: 10_000,
+    intent: CREATE_FX_ORDER_INTENT,
+    contextType: FX_ORDER_CONTEXT_TYPE,
+  });
+
+  // Tool 2: request-bound. Served headlessly by the app, no UI involvement.
+  registerQuoteTool(client);
+
+  // Resource: the blotter, streamed over a channel with subscriber-count lifecycle.
+  client.registerResource<BlotterRow[]>({
+    uri: BLOTTER_URI,
+    name: 'FX trade blotter',
+    description: 'Desk 7 trade blotter. Subscribe for live updates as trades are booked.',
+    mimeType: 'application/json',
+    channelId: BLOTTER_CHANNEL,
+    snapshot: () => {
+      pushActivity('resource', 'blotter snapshot served (resources/read)');
+      return getState().blotter;
+    },
+    start: (publish) => {
+      pushActivity('resource', 'first MCP subscriber — blotter stream started');
+      update({ blotterSubscribers: 1 });
+
+      // 1) Publish on every real blotter change.
+      let lastPublished = getState().blotter;
+      const unsubscribeStore = subscribe(() => {
+        const rows = getState().blotter;
+        if (rows !== lastPublished) {
+          lastPublished = rows;
+          publish(rows);
+        }
+      });
+
+      // 2) Simulated desk flow so subscribers see movement without human input.
+      const simTimer = setInterval(() => {
+        const pair = randomPair();
+        const side = Math.random() > 0.5 ? 'BUY' : 'SELL';
+        const quote = indicativeQuote(pair);
+        appendBlotterRow({
+          id: crypto.randomUUID(),
+          time: new Date().toISOString(),
+          pair,
+          side,
+          notional: round(500_000 + Math.random() * 9_500_000, 0),
+          rate: side === 'BUY' ? quote.ask : quote.bid,
+          status: 'FILLED',
+          source: 'SIM',
+          account: 'SIM-FLOW',
+        });
+      }, SIM_TRADE_INTERVAL_MS);
+
+      return () => {
+        pushActivity('resource', 'last MCP subscriber left — blotter stream stopped');
+        update({ blotterSubscribers: 0 });
+        clearInterval(simTimer);
+        unsubscribeStore();
+      };
+    },
+  });
+}
+
+function registerQuoteTool(client: PlatformClient): void {
+  client.registerRequestTool({
+    name: 'get-fx-quote',
+    title: 'Get indicative FX quote',
+    description: 'Get an indicative bid/ask quote for a currency pair from the desk pricer.',
+    input: GetQuoteInput,
+    output: GetQuoteOutput,
+    handler: ({ pair }) => {
+      const quote = indicativeQuote(pair);
+      pushActivity('tool', `get-fx-quote served: ${pair} ${quote.bid}/${quote.ask}`);
+      return GetQuoteOutput.parse(quote);
+    },
+  });
+}
+
+/**
+ * Ad-hoc capability lifecycle demo: taking the pricer offline deregisters just the
+ * get-fx-quote tool. The bridge shrinks the MCP surface and pushes tools/list_changed
+ * to connected clients; bringing it back re-registers the same tool.
+ */
+export function setPricerOnline(online: boolean): void {
+  void bootPlatform().then((client) => {
+    if (online) {
+      registerQuoteTool(client);
+      pushActivity('tool', 'pricer back online — get-fx-quote re-registered');
+    } else {
+      client.unregisterTool('get-fx-quote');
+      pushActivity('tool', 'pricer offline — get-fx-quote deregistered');
+    }
+    update({ pricerOnline: online });
+  });
+}
+
+function wireBroadcast(client: PlatformClient): void {
+  client.interop.broadcast.addContextListener(INSTRUMENT_CONTEXT_TYPE, (context, meta) => {
+    const pair = typeof context['pair'] === 'string' ? context['pair'].replace('/', '').toUpperCase() : undefined;
+    if (!pair) return;
+    update({ watchPair: pair });
+    pushActivity('bus', `instrument broadcast from ${meta.from}: watching ${pair}`);
+  });
+}
+
+// ---- trader actions (called from the UI) -------------------------------------
+
+export function approveDraft(): void {
+  const draft = getState().draft;
+  if (!draft) return;
+  const quote = indicativeQuote(draft.pair);
+  const rate =
+    draft.orderType === 'LIMIT' && draft.limitRate !== undefined
+      ? draft.limitRate
+      : draft.side === 'BUY'
+        ? quote.ask
+        : quote.bid;
+  appendBlotterRow({
+    id: draft.orderId,
+    time: new Date().toISOString(),
+    pair: draft.pair,
+    side: draft.side,
+    notional: draft.notional,
+    rate,
+    status: 'FILLED',
+    source: draft.source,
+    account: draft.account,
+  });
+  pushActivity('app', `trader approved ${draft.orderId}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} @ ${rate}`);
+  update({ draft: null });
+}
+
+export function rejectDraft(): void {
+  const draft = getState().draft;
+  if (!draft) return;
+  appendBlotterRow({
+    id: draft.orderId,
+    time: new Date().toISOString(),
+    pair: draft.pair,
+    side: draft.side,
+    notional: draft.notional,
+    rate: 0,
+    status: 'REJECTED',
+    source: draft.source,
+    account: draft.account,
+  });
+  pushActivity('app', `trader rejected ${draft.orderId}`);
+  update({ draft: null });
+}
+
+export function createManualDraft(partial: { pair: string; side: 'BUY' | 'SELL'; notional: number }): void {
+  if (getState().draft) return;
+  const draft: OrderDraft = {
+    pair: partial.pair,
+    side: partial.side,
+    notional: partial.notional,
+    orderType: 'MARKET',
+    account: 'DEMO-DESK-7',
+    orderId: `ORD-${Date.now().toString(36).toUpperCase()}`,
+    receivedAt: new Date().toISOString(),
+    source: 'MANUAL',
+  };
+  update({ draft, watchPair: draft.pair });
+  pushActivity('app', `manual ticket ${draft.orderId} opened`);
+}

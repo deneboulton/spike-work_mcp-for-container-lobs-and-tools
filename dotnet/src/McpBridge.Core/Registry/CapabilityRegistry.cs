@@ -1,0 +1,185 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using McpBridge.Core.Protocol;
+using Microsoft.Extensions.Logging;
+
+namespace McpBridge.Core.Registry;
+
+public sealed record RegisteredApp
+{
+    public required CapabilityRegistration Registration { get; init; }
+    public required DateTimeOffset LastSeen { get; init; }
+}
+
+public sealed record RegistryChange(bool ToolsChanged, bool ResourcesChanged);
+
+/// <summary>
+/// Live capability state, keyed by app instance. Instances that stop heartbeating
+/// are evicted by <see cref="Sweep"/>; every mutation that alters the MCP surface
+/// raises <see cref="Changed"/> so the server can emit listChanged notifications.
+/// </summary>
+public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, TimeProvider? time = null)
+{
+    [GeneratedRegex("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")]
+    private static partial Regex ToolNamePattern();
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly ConcurrentDictionary<string, RegisteredApp> _byInstance = new();
+
+    public event Action<RegistryChange>? Changed;
+
+    public RegistrationAck Register(CapabilityRegistration registration, string bridgeSessionId)
+    {
+        var toolResults = new List<RegistrationItemResult>();
+        var acceptedTools = new List<ToolDefinition>();
+        foreach (var tool in registration.Tools)
+        {
+            var error = ValidateTool(tool);
+            toolResults.Add(new RegistrationItemResult { Name = tool.Name, Accepted = error is null, Error = error });
+            if (error is null) acceptedTools.Add(tool);
+            else log.LogWarning("rejected tool {Tool} from {AppId}: {Error}", tool.Name, registration.AppId, error);
+        }
+
+        var resourceResults = new List<RegistrationItemResult>();
+        var acceptedResources = new List<ResourceDefinition>();
+        foreach (var resource in registration.Resources)
+        {
+            var error = ValidateResource(resource);
+            resourceResults.Add(new RegistrationItemResult { Name = resource.Uri, Accepted = error is null, Error = error });
+            if (error is null) acceptedResources.Add(resource);
+            else log.LogWarning("rejected resource {Uri} from {AppId}: {Error}", resource.Uri, registration.AppId, error);
+        }
+
+        var sanitized = registration with { Tools = acceptedTools, Resources = acceptedResources };
+
+        // Registration is idempotent and apps re-send their full set on every
+        // reconnect and bridge hello — which under churn can be often. Only raise
+        // Changed (→ MCP listChanged notifications) when the surface actually
+        // differs from what this instance already registered; otherwise clients get
+        // notification-spammed into pointless tools/list refetches.
+        var isNoOp = _byInstance.TryGetValue(registration.InstanceId, out var existing)
+                     && RegistrationsEquivalent(existing.Registration, sanitized);
+
+        _byInstance[registration.InstanceId] = new RegisteredApp
+        {
+            Registration = sanitized,
+            LastSeen = _time.GetUtcNow(),
+        };
+
+        if (isNoOp)
+        {
+            log.LogDebug("idempotent re-registration from {AppId}/{InstanceId}; surface unchanged",
+                registration.AppId, Shorten(registration.InstanceId));
+        }
+        else
+        {
+            log.LogInformation(
+                "registered {AppId}/{InstanceId}: {Tools} tool(s), {Resources} resource(s)",
+                registration.AppId, Shorten(registration.InstanceId), acceptedTools.Count, acceptedResources.Count);
+            Changed?.Invoke(new RegistryChange(true, true));
+        }
+
+        return new RegistrationAck
+        {
+            Accepted = toolResults.All(r => r.Accepted) && resourceResults.All(r => r.Accepted),
+            BridgeSessionId = bridgeSessionId,
+            Tools = toolResults,
+            Resources = resourceResults,
+        };
+    }
+
+    /// <summary>Refresh liveness. Unknown instances return false — the app must (re)register.</summary>
+    public bool Heartbeat(string appId, string instanceId)
+    {
+        if (!_byInstance.TryGetValue(instanceId, out var existing) || existing.Registration.AppId != appId)
+        {
+            return false;
+        }
+        _byInstance[instanceId] = existing with { LastSeen = _time.GetUtcNow() };
+        return true;
+    }
+
+    public void Unregister(string appId, string instanceId)
+    {
+        if (_byInstance.TryRemove(instanceId, out _))
+        {
+            log.LogInformation("unregistered {AppId}/{InstanceId}", appId, Shorten(instanceId));
+            Changed?.Invoke(new RegistryChange(true, true));
+        }
+    }
+
+    /// <summary>Evict instances whose heartbeats lapsed. Returns the number evicted.</summary>
+    public int Sweep(TimeSpan ttl)
+    {
+        var cutoff = _time.GetUtcNow() - ttl;
+        var evicted = 0;
+        foreach (var (instanceId, app) in _byInstance)
+        {
+            if (app.LastSeen < cutoff && _byInstance.TryRemove(instanceId, out _))
+            {
+                evicted++;
+                log.LogWarning(
+                    "evicted {AppId}/{InstanceId} (no heartbeat since {LastSeen:O})",
+                    app.Registration.AppId, Shorten(instanceId), app.LastSeen);
+            }
+        }
+        if (evicted > 0)
+        {
+            Changed?.Invoke(new RegistryChange(true, true));
+        }
+        return evicted;
+    }
+
+    /// <summary>
+    /// Live registrations, newest instance per appId winning (a restarted app briefly
+    /// coexists with its dying predecessor until the TTL sweep catches up).
+    /// </summary>
+    public IReadOnlyList<CapabilityRegistration> LiveByApp()
+    {
+        return _byInstance.Values
+            .GroupBy(a => a.Registration.AppId)
+            .Select(g => g.OrderByDescending(a => a.LastSeen).First().Registration)
+            .ToList();
+    }
+
+    public CapabilityRegistration? FindInstance(string instanceId) =>
+        _byInstance.TryGetValue(instanceId, out var app) ? app.Registration : null;
+
+    private static string? ValidateTool(ToolDefinition tool)
+    {
+        if (!ToolNamePattern().IsMatch(tool.Name)) return "tool name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
+        if (string.IsNullOrWhiteSpace(tool.Description)) return "description is required";
+        if (tool.InputSchema.ValueKind != JsonValueKind.Object) return "inputSchema must be a JSON Schema object";
+        if (!tool.InputSchema.TryGetProperty("type", out var type) || type.GetString() != "object")
+            return "inputSchema must describe an object";
+        return tool.Binding.Type switch
+        {
+            "intent" when string.IsNullOrWhiteSpace(tool.Binding.Intent) => "intent binding requires an intent name",
+            "intent" when string.IsNullOrWhiteSpace(tool.Binding.ContextType) => "intent binding requires a contextType",
+            "request" when string.IsNullOrWhiteSpace(tool.Binding.Topic) => "request binding requires a topic",
+            "intent" or "request" => null,
+            _ => $"unknown binding type '{tool.Binding.Type}'",
+        };
+    }
+
+    private static string? ValidateResource(ResourceDefinition resource)
+    {
+        if (string.IsNullOrWhiteSpace(resource.Uri)) return "uri is required";
+        if (!Uri.TryCreate(resource.Uri, UriKind.Absolute, out _)) return "uri must be a valid absolute URI";
+        if (string.IsNullOrWhiteSpace(resource.Name)) return "name is required";
+        if (resource.Binding.Type != "channel") return $"unknown binding type '{resource.Binding.Type}'";
+        if (string.IsNullOrWhiteSpace(resource.Binding.ChannelId)) return "channel binding requires a channelId";
+        return null;
+    }
+
+    /// <summary>
+    /// Structural equality via the wire encoding: cheap (registrations are small,
+    /// re-registration is not hot-path) and automatically covers every field —
+    /// including nested JSON Schemas — without hand-maintained comparers.
+    /// </summary>
+    private static bool RegistrationsEquivalent(CapabilityRegistration a, CapabilityRegistration b) =>
+        JsonSerializer.Serialize(a, PlatformJson.Options) == JsonSerializer.Serialize(b, PlatformJson.Options);
+
+    private static string Shorten(string id) => id.Length > 8 ? id[..8] : id;
+}
