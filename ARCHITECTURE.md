@@ -21,6 +21,56 @@ blotter streamed as a subscribable MCP resource — but the point of the exercis
 **wiring**: registration workflows, interop abstractions, and production-grade
 resilience (retries, backoff, timeouts, correlation, reconnection, validation).
 
+## Design feedback (open — awaiting a decision)
+
+Standing section for design observations that deserve deliberate thought before
+anyone acts on them. Reviews and audits append here; items leave this list only by
+being decided (adopted → an ARCHITECTURE decision note / TASKS.md item, or rejected →
+recorded with the why). Nothing here is a bug.
+
+1. **Native container interop as the delivery plane (Stage 4 candidate — see
+   TASKS.md).** Proposal under consideration: app teams keep using the container's
+   own interop (`raiseIntent`, context channels) for invocation and data, and the
+   platform API shrinks to *schema registration* — the registered contract is what
+   the kernel shares with the .NET satellite for the MCP surface. Assessment so far:
+   adoption cost for app teams drops to near zero; the container becomes the liveness
+   authority (window lifecycle beats heartbeats — the bfcache-zombie class disappears);
+   and the swap lands in the seams built for it (the router's raise binding,
+   `IInvocationDispatcher`). Four things native interop does NOT provide and must stay
+   ours: (a) schema validation at the bridge, before dispatch and on outputs — the
+   container is a courier, not a contract enforcer; (b) a result/error convention —
+   `IntentResolution.getResult()` is thinner than our structured error taxonomy;
+   (c) demand-driven resources — plain context channels are last-context-wins
+   broadcast; FDC3 **PrivateChannels** (`onAddContextListener`/`onUnsubscribe`) are
+   the promising fit for our 0→1/→0 producer lifecycle and are the one real unknown
+   to spike; (d) the satellite stays outside the interop fabric — the kernel/router
+   bridges native interop to the API-key ingress; the .NET side never speaks FDC3.
+   Two standing rules carry over verbatim: live registration stays authoritative
+   (never the static registry), and MCP-originated raises resolve programmatically
+   (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
+   regression from fail-fast-with-candidates).
+
+2. **Asymmetric output-schema enforcement between the desks** (docs audit,
+   2026-07-12). fx-trader registers `CreateFxOrderOutput` and gets bridge-side output
+   validation; fx-sales registers no output schema, so its `QUOTED` result is
+   unvalidated. Legitimate demo variety, but if app teams copy the pattern, decide
+   whether declaring an output schema should be *recommended* or *required* platform
+   guidance (APP-TEAMS.md currently documents both behaviours without prescribing).
+
+3. **Status vocabulary is three local conventions, not one contract** (docs audit,
+   2026-07-12). `PENDING_APPROVAL` (trader output schema), `FILLED`/`REJECTED`
+   (blotter rows), `QUOTED` (sales bare result) are defined in three unrelated
+   places. Fine at demo scale; at platform scale, decide whether order-shaped
+   intents should share a published status contract that skills and agent guidance
+   can rely on (the fx-trader SKILL.md currently groups them by origin to avoid
+   implying one enum).
+
+4. **Inline SVG icon sanitization is the client's job — verify the production
+   client does it** (Batch 1 review, 2026-07-12). The bridge forwards registrant
+   icon `src` values (data-URI SVGs) verbatim per SEP-973; registrants are
+   first-party today, but the production posture should confirm the consuming MCP
+   client sanitizes or sandboxes SVG before inline render.
+
 ```
 ┌─────────────────────────────  Desktop  ─────────────────────────────┐
 │                                                                     │

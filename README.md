@@ -14,6 +14,11 @@ validation at every boundary). [docs/FLOWS.md](docs/FLOWS.md) has the sequence a
 flow diagrams — registration, tool calls hop by hop, launch-on-intent, resource
 streaming, and the self-healing flows.
 
+> **Design feedback queue:** open design observations awaiting a deliberate
+> decision live in [ARCHITECTURE.md → "Design feedback (open — awaiting a
+> decision)"](ARCHITECTURE.md#design-feedback-open--awaiting-a-decision). Reviews
+> append there; check it before proposing or starting structural work.
+
 ## MCP spec status — read before extending
 
 Built against the current stable MCP revision **2025-11-25**

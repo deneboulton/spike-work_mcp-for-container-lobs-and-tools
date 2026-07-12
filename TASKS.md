@@ -343,6 +343,28 @@ exactly as written up). Suites: 52 vitest / 55 xunit.
   Docs: keep the "MCP spec status" callouts in README/ARCHITECTURE/this file in
   lockstep — they are the first thing a reviewer should hit.
 
+## Stage 4 candidates (not committed — recorded for deliberation)
+
+> Open design thinking that feeds these lives in **ARCHITECTURE.md → "Design
+> feedback (open — awaiting a decision)"** — read that section first; it is the
+> queue this list draws from.
+
+- [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** When the 2026-07-28
+  revision finals: the order ticket rendered *inside* the MCP client. (Carried from
+  the Stage 3 migration-watch item.)
+- [ ] **Native container interop as the delivery plane — design note + spike.**
+  Dene's proposal (2026-07-12): app teams use the container's own intents/context
+  channels for invocation/data; the platform API reduces to *schema registration*,
+  and the registered contract is what the kernel shares with the .NET satellite.
+  Assessment recorded in ARCHITECTURE.md Design feedback #1 (delivery plane swaps;
+  registration/control plane — validation, error taxonomy, liveness, launch — stays
+  ours; satellite never speaks FDC3). **Spike first**: FDC3 PrivateChannels
+  (`onAddContextListener`/`onUnsubscribe`) as the demand-driven resource lifecycle —
+  the one mapping with a real unknown. Acceptance sketch: InteropRouterCore grows an
+  `fdc3` raise binding behind the existing seam; app-direct and kernel-bus modes keep
+  working unchanged; targetAppId targeting survives (no resolver UI on headless
+  calls); bridge-side input/output validation demonstrably still gates every call.
+
 ## Audience docs (added 2026-07-12): platform-consumer documentation
 
 Two documents for the people who *consume* the platform rather than build it.
