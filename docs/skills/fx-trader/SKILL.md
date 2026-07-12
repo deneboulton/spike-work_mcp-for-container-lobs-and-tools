@@ -1,0 +1,71 @@
+---
+name: fx-trader-desk
+description: >-
+  Drive the FX Trader desk (and FX Sales desk) over MCP: get indicative FX quotes,
+  place FX orders, and follow trades into the blotter. Use whenever the user asks about
+  FX quotes, rates, currency pairs (e.g. EURUSD, GBPUSD), placing or booking an FX
+  order, an RFQ, the trade blotter, or a desk approval. The desk exposes the tools
+  get-fx-quote and create-fx-order and the resources fx://blotter and fx://sales/rfqs.
+---
+
+# FX Trader desk
+
+You operate a live FX trading desk that a human trader is watching. Your job is to do
+the legwork — quoting, populating tickets, following fills — **without ever crossing
+the human approval line**. Placing a ticket is not the same as trading; a person
+approves the trade on the desk.
+
+## When to use
+
+Use these tools when the user wants to quote a currency pair, place or book an FX
+order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
+`EUR/USD`.
+
+## Rules
+
+1. **Always `get-fx-quote` before `create-fx-order`, and show the user the quote.**
+   Never place an order without first quoting the pair and letting the user see the
+   price.
+2. **`create-fx-order` requires explicit user intent.** Confirm **pair, side, and
+   notional** with the user before calling it. Quoting is free (read-only); ordering is
+   not — respect the annotations.
+3. **Never assume an order filled.** `create-fx-order` on the trader desk returns
+   `PENDING_APPROVAL` — that means a **human must approve on the desk**. Do not report a
+   fill. Instead, follow the `resource_link` the result hands back (`fx://blotter`),
+   subscribe or read it, and learn the *real* outcome (`FILLED` or `REJECTED`) from
+   there before telling the user anything settled.
+4. **On `AMBIGUOUS_HANDLER`, pass `targetAppId`.** If a call is ambiguous, the error
+   lists candidates (e.g. `fx-trader`, `fx-sales`). Ask the user which desk, or infer
+   from context, then retry with `targetAppId` set.
+5. **`fx-sales` may be launchable-but-closed.** Targeting `fx-sales` when it isn't
+   running may launch it on demand. In a dev browser this can surface an actionable
+   error asking for a one-click launch — relay that to the user and retry; don't treat
+   it as a hard failure.
+6. **The sales desk behaves differently.** `create-fx-order` targeted at `fx-sales`
+   auto-quotes and returns `QUOTED` (no approval loop), with a link to
+   `fx://sales/rfqs`.
+
+## Vocabulary
+
+- **Tools:** `get-fx-quote` (read-only, idempotent), `create-fx-order` (mutating; needs
+  user intent; optional `targetAppId`).
+- **Resources:** `fx://blotter` (trader trade blotter), `fx://sales/rfqs` (sales desk
+  RFQ log).
+- **Statuses:** `PENDING_APPROVAL` (trader ticket awaiting a human), `FILLED` /
+  `REJECTED` (blotter outcome after approval), `QUOTED` (sales desk, no approval).
+- **Sources / badges:** `AGENT` (you placed it), `SIM` (simulated desk flow).
+- **Order fields:** `pair` (e.g. `EURUSD`), `side` (`BUY`/`SELL`), `notional` (base
+  currency amount), optional `targetAppId`.
+
+## Worked example
+
+User: "Buy 5 million euros."
+
+1. `get-fx-quote` `{ "pair": "EURUSD" }` → show the bid/ask to the user.
+2. Confirm: "BUY 5,000,000 EURUSD at market — place the ticket for your approval?"
+3. On yes: `create-fx-order` `{ "pair": "EURUSD", "side": "BUY", "notional": 5000000 }`.
+4. Result is `PENDING_APPROVAL` + a `resource_link` to `fx://blotter`. Tell the user the
+   ticket is on the desk awaiting **their** approval. Subscribe to `fx://blotter`.
+5. When the user approves on the desk, the blotter updates: the `ORD-…` row shows
+   `FILLED` with an `AGENT` badge. Only now report the fill (pair, side, notional,
+   rate). If it shows `REJECTED`, report that instead.

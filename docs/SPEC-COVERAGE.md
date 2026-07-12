@@ -1,0 +1,58 @@
+# MCP 2025-11-25 spec-coverage map
+
+The "start here" index for anyone auditing this repo's fidelity to the MCP
+**2025-11-25** spec. Each row: a spec feature → its status here → where to see it
+proven. Legend: ✅ showcased end to end · 🔜 planned (Stage 3, with batch/item) ·
+❌ deliberately out of scope.
+
+> **Maintenance rule:** this file must be updated in the **same commit** as any change
+> that alters coverage — the same rule the audience docs and FLOWS/README worked
+> examples follow. A ✅ with a stale file pointer is a bug.
+
+Built against stable **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1**
+(full support). The **2026-07-28** revision is a locked release candidate that reshapes
+a few planned items — see the [RC deltas](#2026-07-28-rc-deltas) section. Every ✅ below
+carries a real, verified file pointer.
+
+## Coverage
+
+| Spec feature | Status | Where it's proven |
+|---|---|---|
+| **initialize / capability negotiation** | ✅ | Handled by the SDK; the bridge declares its capabilities in `dotnet/src/McpBridge.Server/Program.cs` (`ServerCapabilities`: `Tools{ListChanged}`, `Resources{Subscribe, ListChanged}`) with `ServerInfo`/`ServerInstructions`. `GET /readyz` shows transport, topology, live + launchable apps. README "Kernel-topology demo". |
+| **tools/list + listChanged** | ✅ | `WithListToolsHandler` in `Program.cs` lists the live registry (dynamic, not attribute-discovered); `listChanged` fired by `dotnet/src/McpBridge.Server/Mcp/BridgeNotifier.cs` (`OnRegistryChanged` → `ToolListChangedNotification`). ARCHITECTURE "Capability registration"; FLOWS "Capability registration". |
+| **tools/call with structuredContent** | ✅ | `WithCallToolHandler` in `Program.cs` sets `CallToolResult.StructuredContent`. Tools: `create-fx-order` (intent), `get-fx-quote` (request). README "Things to try"; FLOWS "Tool call". |
+| **input schema validation** | ✅ | Bridge validates arguments against the registered JSON Schema **before** dispatch: `dotnet/src/McpBridge.Core/Bridge/ToolCatalog.cs`. Schemas authored from zod in `packages/platform/src/schema.ts`. ARCHITECTURE "Tool invocation" step 2; TASKS.md e2e "bad args → rejected at the bridge". |
+| **output schema validation** | ✅ | Handler responses validated against the registered `outputSchema` before the client sees them: `ToolCatalog.cs`. Demoed via `CreateFxOrderOutput` in `apps/fx-trader/src/domain/contracts.ts`. TASKS.md Round 2 "Output-schema enforcement at the bridge". |
+| **tool annotations** | ✅ (Batch 1) | `ToolAnnotationsSchema` in `packages/interop/src/protocol/capabilities.ts`; mapped by `McpSurfaceMap.ToAnnotations` in `Program.cs`. `get-fx-quote` = readOnly+idempotent, `create-fx-order` = neither (`apps/fx-trader/src/platform/boot.ts`). README "Reading tool annotations"; ARCHITECTURE "Stage 3, Batch 1". |
+| **icons (SEP-973)** | ✅ (Batch 1) | `IconSchema` in `capabilities.ts`; `McpSurfaceMap.ToIcons` in `Program.cs`. Inline data-URI monograms `DESK_ICON` in `apps/fx-trader/src/platform/boot.ts` + `apps/fx-sales/src/boot.ts`; launchable-app icons ride `kernel.registry`. README "Branded tools and resources". |
+| **resource_link content blocks** | ✅ (Batch 1) | `ResourceLinkSchema` + `ToolResultEnvelopeSchema` in `packages/interop/src/protocol/messages.ts`; `toolResult` helper in `packages/platform/src/client.ts`; emitted as `ResourceLinkBlock` in `Program.cs` `WithCallToolHandler`. `create-fx-order` links `fx://blotter`/`fx://sales/rfqs`. README "Worked example: place an order…"; FLOWS "Tool call" return leg; ARCHITECTURE Batch 1. |
+| **resources/list + read** | ✅ | `WithListResourcesHandler` + `WithReadResourceHandler` in `Program.cs`; snapshot round-trip in `dotnet/src/McpBridge.Core/Bridge/ResourceCoordinator.cs` (cache fallback). Resource `fx://blotter` in `apps/fx-trader/src/platform/boot.ts`. FLOWS "Resource lifecycle". |
+| **resources/subscribe + updated** | ✅ | `WithSubscribeToResourcesHandler` / `WithUnsubscribeFromResourcesHandler` in `Program.cs`; `resources/updated` from `BridgeNotifier.OnResourceUpdated`. Demand-driven producer lifecycle (0→1 start / →0 stop) in `packages/platform/src/resourceHost.ts`. README "Read / subscribe fx://blotter"; FLOWS "Subscription survival across provider loss". |
+| **resource templates + completions** | 🔜 | Planned — Stage 3 "Resource templates + completions" (`fx://orders/{orderId}` template + `completion/complete` served live from the app's blotter). No `resources/templates/list` or completion handler exists today (verified absent in `Program.cs`). TASKS.md Stage 3. |
+| **logging channel** | 🔜 (Batch 2, in flight) | Planned — Stage 3 "MCP logging channel": forward lifecycle events via `notifications/message`, honouring `logging/setLevel`, fed alongside the existing Serilog pipeline (`IMcpLogForwarder` seam). Not yet wired. TASKS.md Stage 3. |
+| **progress** | 🔜 (Batch 2, in flight) | Planned — Stage 3 "Progress — upstream hop narration": `notifications/progress` on a client `progressToken`, showcased on launch-on-intent. New upstream `invocation.progress` message class. TASKS.md Stage 3; FLOWS launch-on-intent diagram (to gain progress arrows). |
+| **elicitation** | 🔜 | Planned — Stage 3 "Elicitation — ambiguity + launch consent": capability-gated single-select over handler candidates and launch consent, bridge↔client only. Headless clients keep today's fail-fast. TASKS.md Stage 3. |
+| **tasks** | 🔜 (headline) | Planned — Stage 3 "Tasks — durable approval lifecycle": `create-fx-order`'s `PENDING_APPROVAL` becomes a task completed by **Approve ▸ Fill** with the true terminal result, retrieved via `tasks/get`/`tasks/result`; durable state behind an `ITaskStore` seam. TASKS.md Stage 3; ARCHITECTURE (planned note on why approval is task-shaped). |
+| **sampling (incl. SEP-1577)** | 🔜 (stretch) | Planned — Stage 3 "Sampling with tools (SEP-1577)": app-initiated `sampling/createMessage` (a "Summarise blotter" button), gated on client support, demoed behind MCP Inspector. New app-initiated bridge-bound request class. TASKS.md Stage 3. |
+| **prompts** | ❌ | Out of scope — no prompt-template use case in the FX demo domain, and nothing would exercise the topology. Verified: no `WithPrompt*`/prompts capability in `Program.cs` and no prompts capability advertised. |
+| **roots** | ❌ | Out of scope — `roots` is a **client-side** capability (the client exposes filesystem/URI roots to the server). The bridge is a desktop capability broker with no need to consume client roots; it advertises none and requests none. |
+| **pagination** | ❌ | Not implemented — the list handlers (`tools/list`, `resources/list`) return the full set with no `nextCursor` (`Program.cs`: `catalog.List()` / `coordinator.List()` mapped straight to results). Honest reason: the surface is a handful of desk capabilities; cursoring would be ceremony with nothing to page. Would become warranted if a deployment aggregated many apps. |
+
+## 2026-07-28 RC deltas
+
+The **2026-07-28** revision (locked release candidate, final 28 July 2026; C# SDK
+tracks it as `v2.0.0-preview.1`) reshapes the wire shape of three planned items. Per
+the house rule, each is being built behind our own seam so the migration is a leaf
+change. These deltas are mirrored in the "MCP spec status" callouts in
+[README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md), and
+[TASKS.md](../TASKS.md) — keep all four in lockstep.
+
+| Feature | RC delta |
+|---|---|
+| **tasks** | Move from experimental core to an **official extension** (`io.modelcontextprotocol/tasks`, **SEP-2663**). The `ITaskStore` seam is mandatory for exactly this reason. |
+| **elicitation** | Rebuilt as a stateless **Multi Round-Trip Request** (**MRTR, SEP-2322**): the server returns `InputRequiredResult` + opaque state and the client re-issues the call, instead of the server calling the client. The elicitation call sits behind one interface so the swap is contained. |
+| **sampling** | Same **MRTR (SEP-2322)** reshaping as elicitation; same seam rule. |
+
+Annotations, icons, and resource links (the shipped Batch 1 features) are **not**
+reshaped by the RC — they are stable registration metadata and ordinary content blocks,
+mapped in exactly one place (`McpSurfaceMap` in `Program.cs`).

@@ -349,7 +349,7 @@ Two documents for the people who *consume* the platform rather than build it.
 Both live in `docs/`, are versioned with the code, and must be updated in the
 same commit as any Stage 3 item that changes the surface they describe.
 
-- [ ] **Doc 1 — App-team integration guide** (`docs/APP-TEAMS.md`) — audience:
+- [x] **Doc 1 — App-team integration guide** (`docs/APP-TEAMS.md`) — audience:
   developers on other teams who write apps/views hosted in our container and
   integrate via the platform API (`@platform/platform`). We own the container;
   they own the app. Covers: connecting (`connectPlatform`), registering
@@ -361,7 +361,7 @@ same commit as any Stage 3 item that changes the surface they describe.
   the app must do. Style: concise copy-paste snippets per capability, one
   "minimal complete app" example, a "contract with the platform" checklist —
   NOT an architecture tour (link to ARCHITECTURE.md for that).
-- [ ] **Doc 2 — End-user agent walkthrough** (`docs/USING-WITH-CLAUDE.md`) —
+- [x] **Doc 2 — End-user agent walkthrough** (`docs/USING-WITH-CLAUDE.md`) —
   audience: end-users of an app (received via the container) who want to drive
   it through an agentic MCP client, assumed Claude (Claude Desktop / Claude
   Code). Written as the doc an app team would ship with their app; use the most
@@ -371,7 +371,7 @@ same commit as any Stage 3 item that changes the surface they describe.
   worked conversation (quote → place order → approval → watch the fill via the
   blotter), what the human still controls (the approval), and troubleshooting
   (desk not running → launch-on-intent behaviour).
-- [ ] **Doc 2 sibling — Claude Skill file** (`docs/skills/fx-trader/SKILL.md`) —
+- [x] **Doc 2 sibling — Claude Skill file** (`docs/skills/fx-trader/SKILL.md`) —
   the skill an app team would distribute alongside Doc 2: name/description
   frontmatter tuned for triggering ("FX orders", "blotter", "quote"), tool-use
   guidance (always quote before ordering; never assume an order filled —
@@ -379,7 +379,7 @@ same commit as any Stage 3 item that changes the surface they describe.
   gate), and the desk's URI/tool vocabulary. Update as Stage 3 lands tasks and
   elicitation, since those change the interaction contract.
 
-- [ ] **Doc 3 — MCP spec coverage map** (`docs/SPEC-COVERAGE.md`) — audience:
+- [x] **Doc 3 — MCP spec coverage map** (`docs/SPEC-COVERAGE.md`) — audience:
   this repo's readers/reviewers. A concise table-of-features walk of the MCP
   **2025-11-25** spec: each spec feature (tools, resources, subscriptions,
   listChanged, annotations, icons, resource links, logging, progress,
