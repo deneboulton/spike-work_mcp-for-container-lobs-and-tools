@@ -15,3 +15,6 @@ obj/
 
 # local-only Claude Code permissions
 .claude/settings.local.json
+
+# serilog rolling files (bridge)
+dotnet/src/McpBridge.Server/logs/

@@ -24,14 +24,32 @@ public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceI
     private IRuntime? _runtime;
     private IInterApplicationBus? _iab;
     private IBusTransportSession? _session;
-    private int _downSignalled;
 
     public string Name => "openfin";
+
+    /// <summary>
+    /// Per-connect down-signal state. Each ConnectAsync builds a fresh runtime, and a
+    /// discarded runtime's Disconnected event can still fire AFTER the replacement
+    /// session is up — so the guard must belong to the session the handler was created
+    /// for, never to the transport (a transport-level flag reset on reconnect is
+    /// exactly the race). Signalling the captured session also lets BusConnection's
+    /// epoch check drop stale notifications instead of tearing down the new session.
+    /// </summary>
+    private sealed class DownOnce(IBusTransportSession session, ILogger log)
+    {
+        private int _fired;
+
+        public void Signal(string reason)
+        {
+            if (Interlocked.Exchange(ref _fired, 1) == 1) return;
+            log.LogWarning("openfin session down: {Reason}", reason);
+            session.OnDown(reason);
+        }
+    }
 
     public async Task ConnectAsync(IBusTransportSession session, CancellationToken ct)
     {
         _session = session;
-        _downSignalled = 0;
         _listeners.Clear();
 
         var runtimeOptions = new RuntimeOptions
@@ -46,7 +64,12 @@ public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceI
         }
 
         var runtime = new RuntimeFactory().GetRuntimeInstance(runtimeOptions);
-        runtime.Disconnected += (_, _) => SignalDown("openfin runtime disconnected");
+        var downOnce = new DownOnce(session, log);
+        // The handler stays attached to this (soon discarded on reconnect) runtime
+        // object deliberately: it, the guard and the stale session all become
+        // unreachable together, and a late Disconnected can only ever down the
+        // session it belonged to.
+        runtime.Disconnected += (_, _) => downOnce.Signal("openfin runtime disconnected");
 
         log.LogInformation("connecting to OpenFin runtime {Version}…", options.OpenFinRuntimeVersion);
         await runtime.ConnectAsync().WaitAsync(ct).ConfigureAwait(false);
@@ -138,13 +161,6 @@ public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceI
             return;
         }
         _session?.OnEnvelope(envelope);
-    }
-
-    private void SignalDown(string reason)
-    {
-        if (Interlocked.Exchange(ref _downSignalled, 1) == 1) return;
-        log.LogWarning("openfin session down: {Reason}", reason);
-        _session?.OnDown(reason);
     }
 
     private IInterApplicationBus RequireIab() =>

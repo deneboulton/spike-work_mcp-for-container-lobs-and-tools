@@ -1,0 +1,355 @@
+import {
+  ErrorCodes,
+  KernelIngressSchema,
+  KernelQueryHandlersSchema,
+  KernelTopics,
+  PlatformError,
+  RegisterCapabilitiesSchema,
+  Topics,
+  TypedEmitter,
+  createLogger,
+  newId,
+  type CapabilityRegistration,
+  type ControlMessage,
+  type Envelope,
+  type KernelQueryHandlersResponse,
+  type Logger,
+  type PlatformBus,
+  type RegistrationAck,
+  type RouterRoute,
+  type Unsubscribe,
+} from '@platform/interop';
+import { z } from 'zod';
+import { AppDirectory } from './appDirectory.js';
+import { AllowAllIngressGate, type IngressGate } from './ingressGate.js';
+import { KernelRegistry } from './registry.js';
+
+const ControlPayloadSchema = z.looseObject({ type: z.string() });
+
+export interface KernelControlPlaneOptions {
+  /** Interval apps are told to heartbeat at (via bridge.hello). */
+  heartbeatIntervalMs?: number;
+  /** How often the kernel re-announces itself on platform/control. */
+  helloIntervalMs?: number;
+  /** Liveness TTL backstop for apps that die without unregistering. */
+  appTtlMs?: number;
+  sweepIntervalMs?: number;
+  /** Deadline for a single forwarded registration to be acked by the bridge. */
+  forwardTimeoutMs?: number;
+  ingressGate?: IngressGate;
+  /** Hosted app registry (launch metadata pushed to the bridge). Optional: the kernel works without one. */
+  directory?: AppDirectory;
+  logger?: Logger;
+}
+
+export interface KernelActivity {
+  at: number;
+  kind:
+    | 'register'
+    | 'unregister'
+    | 'evict'
+    | 'resync'
+    | 'bridge-hello'
+    | 'forward'
+    | 'ingress'
+    | 'ingress-rejected'
+    | 'warn';
+  text: string;
+}
+
+export interface KernelEvents extends Record<string, unknown> {
+  activity: KernelActivity;
+  changed: undefined;
+}
+
+/**
+ * The kernel: the container's registration authority and the validated entry
+ * point for satellite ingress.
+ *
+ * Apps are none the wiser. They speak the exact platform/control protocol they
+ * always did — bridge.hello, capabilities.register → ack, heartbeats, resync —
+ * and the kernel simply IS the thing answering now. The app-facing contract is
+ * the API boundary; which window implements it is a container concern. (That is
+ * why the hello message keeps its `bridge.hello` name and `bridgeSessionId` ack
+ * field: renaming them would leak the topology change into every app.)
+ *
+ * Behind that contract the kernel aggregates: every accepted registration is
+ * forwarded — identity delegated, payload untouched — over the single
+ * kernel↔bridge link (`platform/kernel/bridge`), where the .NET bridge applies
+ * its own MCP-surface validation exactly as before. Sessions are layered on
+ * purpose: a kernel restart makes apps re-register (they see a new hello
+ * sessionId); a bridge restart makes the KERNEL re-forward everything (it sees a
+ * new bridge hello on the link) while apps never notice.
+ *
+ * Healing model: forwards are also replayed, idempotently, on EVERY bridge hello
+ * — not just session changes. A forward lost to a transient blip therefore heals
+ * within one hello interval without any extra bookkeeping (dirty flags, retry
+ * queues), and the bridge's structural comparison suppresses no-op listChanged
+ * notifications on the replays. Aggregation is also why bridge.resync gets
+ * cheaper here: the kernel re-sends from its own store instead of bothering the
+ * app.
+ */
+export class KernelControlPlane {
+  readonly sessionId = newId();
+  readonly events = new TypedEmitter<KernelEvents>();
+  readonly registry: KernelRegistry;
+
+  private readonly bus: PlatformBus;
+  private readonly gate: IngressGate;
+  private readonly directory: AppDirectory | undefined;
+  private readonly log: Logger;
+  private readonly heartbeatIntervalMs: number;
+  private readonly helloIntervalMs: number;
+  private readonly appTtlMs: number;
+  private readonly sweepIntervalMs: number;
+  private readonly forwardTimeoutMs: number;
+
+  private bridgeSessionId: string | undefined;
+  private readonly subscriptions: Unsubscribe[] = [];
+  private readonly timers: ReturnType<typeof setInterval>[] = [];
+  private started = false;
+
+  constructor(bus: PlatformBus, options?: KernelControlPlaneOptions) {
+    this.bus = bus;
+    this.registry = new KernelRegistry();
+    this.gate = options?.ingressGate ?? new AllowAllIngressGate();
+    this.directory = options?.directory;
+    this.log = options?.logger ?? createLogger('kernel');
+    this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 5_000;
+    this.helloIntervalMs = options?.helloIntervalMs ?? 10_000;
+    this.appTtlMs = options?.appTtlMs ?? 15_000;
+    this.sweepIntervalMs = options?.sweepIntervalMs ?? 5_000;
+    this.forwardTimeoutMs = options?.forwardTimeoutMs ?? 3_000;
+    this.registry.events.on('changed', () => this.events.emit('changed', undefined));
+  }
+
+  get currentBridgeSessionId(): string | undefined {
+    return this.bridgeSessionId;
+  }
+
+  start(): void {
+    if (this.started) throw new PlatformError(ErrorCodes.Internal, 'kernel already started');
+    this.started = true;
+
+    // App-facing: the kernel now owns platform/control.
+    this.subscriptions.push(
+      this.bus.handleRequests(Topics.control, (payload, env) => this.handleControlRequest(payload, env)),
+      this.bus.subscribe(Topics.control, (env) => this.handleControlPublish(env)),
+      // Bridge-facing: the single aggregation link.
+      this.bus.subscribe(KernelTopics.kernelBridge, (env) => this.handleBridgeLink(env)),
+      // Satellite ingress and liveness queries.
+      this.bus.handleRequests(KernelTopics.kernelIngress, (payload, env) => this.handleIngress(payload, env)),
+      this.bus.handleRequests(KernelTopics.kernelQuery, (payload) => this.handleQuery(payload)),
+    );
+
+    this.publishHello();
+    // Tracked with the topic subscriptions so stop() detaches it — a listener on
+    // the bus's emitter would otherwise outlive this control plane.
+    this.subscriptions.push(this.bus.events.on('connected', () => this.publishHello()));
+
+    this.timers.push(
+      setInterval(() => this.publishHello(), this.helloIntervalMs),
+      setInterval(() => this.sweepExpired(), this.sweepIntervalMs),
+    );
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearInterval(t);
+    this.timers.length = 0;
+    for (const unsub of this.subscriptions) unsub();
+    this.subscriptions.length = 0;
+    this.started = false;
+  }
+
+  private publishHello(): void {
+    this.bus.publish(Topics.control, {
+      type: 'bridge.hello',
+      sessionId: this.sessionId,
+      heartbeatIntervalMs: this.heartbeatIntervalMs,
+    });
+  }
+
+  // ---------------------------------------------------------------- app-facing
+
+  private handleControlRequest(payload: unknown, env: Envelope): RegistrationAck {
+    const parsed = RegisterCapabilitiesSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed capabilities.register payload', {
+        details: { issues: parsed.error.issues.slice(0, 3).map((i) => i.message) },
+      });
+    }
+    const registration = parsed.data.registration;
+
+    // Same anti-spoof rule the bridge applied in app-direct mode: an app may only
+    // register itself. Delegation happens on the OTHER side of the kernel.
+    if (registration.instanceId !== env.source.instanceId || registration.appId !== env.source.appId) {
+      throw new PlatformError(
+        ErrorCodes.ValidationFailed,
+        `registration identity (${registration.appId}/${registration.instanceId}) must match envelope source (${env.source.appId}/${env.source.instanceId})`,
+      );
+    }
+
+    this.registry.register(registration);
+    this.activity('register', `${registration.appId} registered ${registration.tools.length} tool(s), ${registration.resources.length} resource(s)`);
+
+    // The app's ack reflects KERNEL acceptance; syncing the bridge is the
+    // kernel's own job (fire-and-forget here, healed by hello replay).
+    void this.forwardRegistration(registration);
+
+    return {
+      accepted: true,
+      bridgeSessionId: this.sessionId,
+      tools: registration.tools.map((t) => ({ name: t.name, accepted: true })),
+      resources: registration.resources.map((r) => ({ name: r.uri, accepted: true })),
+    };
+  }
+
+  private handleControlPublish(env: Envelope): void {
+    const parsed = ControlPayloadSchema.safeParse(env.payload);
+    if (!parsed.success) return;
+    const message = env.payload as ControlMessage;
+    switch (message.type) {
+      case 'heartbeat': {
+        if (this.registry.heartbeat(message.instanceId)) {
+          // Only relay liveness for instances we know — otherwise a bridge-side
+          // resync would name an instance the kernel could not re-forward.
+          this.bus.publish(KernelTopics.kernelBridge, message);
+        } else {
+          this.activity('resync', `heartbeat from unknown ${message.appId}/${message.instanceId.slice(0, 8)} — requesting re-registration`);
+          this.bus.publish(Topics.control, { type: 'bridge.resync', instanceId: message.instanceId });
+        }
+        break;
+      }
+      case 'capabilities.unregister': {
+        if (this.registry.unregister(message.appId, message.instanceId)) {
+          this.activity('unregister', `${message.appId} unregistered`);
+          this.bus.publish(KernelTopics.kernelBridge, message);
+        }
+        break;
+      }
+      case 'bridge.hello': {
+        // Someone else is claiming control-plane authority — almost certainly a
+        // bridge left running in app-direct mode alongside the kernel.
+        this.activity('warn', `foreign bridge.hello on platform/control from ${env.source.appId} — is an app-direct bridge running?`);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private sweepExpired(): void {
+    for (const expired of this.registry.sweep(this.appTtlMs)) {
+      const { appId, instanceId } = expired.registration;
+      this.activity('evict', `${appId} evicted (no heartbeat in ${this.appTtlMs}ms)`);
+      // Tell the bridge immediately instead of letting its own TTL backstop lapse.
+      this.bus.publish(KernelTopics.kernelBridge, { type: 'capabilities.unregister', appId, instanceId });
+    }
+  }
+
+  // -------------------------------------------------------------- bridge-facing
+
+  private handleBridgeLink(env: Envelope): void {
+    const parsed = ControlPayloadSchema.safeParse(env.payload);
+    if (!parsed.success) return;
+    switch (parsed.data.type) {
+      case 'bridge.hello': {
+        const hello = env.payload as { sessionId: string };
+        const changed = hello.sessionId !== this.bridgeSessionId;
+        this.bridgeSessionId = hello.sessionId;
+        if (changed) {
+          this.activity('bridge-hello', `bridge session ${hello.sessionId.slice(0, 8)} — forwarding ${this.registry.size} registration(s)`);
+          this.events.emit('changed', undefined);
+        }
+        // Replay on EVERY hello (idempotent) — this is the healing path for any
+        // forward lost to a transient blip. See class doc.
+        void this.forwardAll();
+        this.pushRegistry();
+        break;
+      }
+      case 'bridge.resync': {
+        const resync = env.payload as { instanceId: string };
+        const live = this.registry.get(resync.instanceId);
+        if (live) {
+          this.activity('resync', `bridge asked to resync ${live.registration.appId} — served from kernel store`);
+          void this.forwardRegistration(live.registration);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private async forwardRegistration(registration: CapabilityRegistration): Promise<void> {
+    try {
+      await this.bus.request(
+        KernelTopics.kernelBridge,
+        { type: 'capabilities.register', registration },
+        { timeoutMs: this.forwardTimeoutMs },
+      );
+      this.activity('forward', `forwarded ${registration.appId} to the bridge`);
+    } catch (err) {
+      // Not an error state for the app (it is registered with the kernel); the
+      // hello replay heals the bridge side within one interval.
+      this.log.warn('registration forward failed; will heal on next bridge hello', {
+        appId: registration.appId,
+        err: String(err),
+      });
+    }
+  }
+
+  private async forwardAll(): Promise<void> {
+    for (const registration of this.registry.all()) {
+      await this.forwardRegistration(registration);
+    }
+  }
+
+  private pushRegistry(): void {
+    if (!this.directory) return;
+    this.bus.publish(KernelTopics.kernelBridge, this.directory.toKernelRegistryMessage());
+  }
+
+  // ------------------------------------------------------------------- ingress
+
+  private async handleIngress(payload: unknown, env: Envelope): Promise<unknown> {
+    const parsed = KernelIngressSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed kernel.ingress payload', {
+        details: { issues: parsed.error.issues.slice(0, 3).map((i) => i.message) },
+      });
+    }
+
+    const verdict = this.gate.validate(env);
+    if (!verdict.ok) {
+      this.activity('ingress-rejected', `ingress from ${env.source.appId} rejected: ${verdict.reason}`);
+      // The taxonomy has no UNAUTHORIZED code (nothing needed one until now);
+      // production would add one rather than overload VALIDATION_FAILED's meaning.
+      throw new PlatformError(ErrorCodes.ValidationFailed, `ingress rejected: ${verdict.reason}`);
+    }
+
+    const invocation = parsed.data.invocation;
+    const what = invocation.type === 'intent' ? invocation.intent : invocation.topic;
+    this.activity('ingress', `${env.source.appId} → ${invocation.type} ${what}${invocation.target ? ` (target ${invocation.target.appId})` : ''}`);
+
+    // Hand delivery to the Interop Router. The hop margin keeps the deadline
+    // hierarchy strict (caller > kernel > router > app) so the most specific
+    // timeout error is the one that surfaces.
+    const routeRequest: RouterRoute = { type: 'router.route', invocation };
+    const budget = (invocation.timeoutMs ?? 10_000) - 250;
+    return this.bus.request(KernelTopics.routerRoute, routeRequest, { timeoutMs: Math.max(budget, 500) });
+  }
+
+  private handleQuery(payload: unknown): KernelQueryHandlersResponse {
+    const parsed = KernelQueryHandlersSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed kernel.query payload');
+    }
+    return { handlers: this.registry.liveHandlersOf(parsed.data.intent) };
+  }
+
+  private activity(kind: KernelActivity['kind'], text: string): void {
+    this.log.info(text);
+    this.events.emit('activity', { at: Date.now(), kind, text });
+  }
+}

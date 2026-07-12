@@ -29,7 +29,7 @@ public sealed class IgnoreRequest
 /// correlation-id request/response with deadlines, pending requests failed fast on
 /// disconnect, bounded buffering of fire-and-forget publishes.
 /// </summary>
-public sealed class BusConnection : IAsyncDisposable
+public sealed class BusConnection : IBusConnection
 {
     private readonly IBusTransport _transport;
     private readonly ILogger _log;
@@ -38,10 +38,17 @@ public sealed class BusConnection : IAsyncDisposable
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Envelope>> _pending = new();
     private readonly ConcurrentDictionary<string, List<Func<Envelope, ValueTask>>> _handlers = new();
     private readonly ConcurrentQueue<Envelope> _outboundQueue = new();
+    // Deliberately never disposed: this SemaphoreSlim's AvailableWaitHandle is never
+    // touched, so no kernel handle exists and Dispose would reclaim nothing — while
+    // introducing a real shutdown race against a reconnect loop still in its finally.
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    // Captured once: a token stays usable after its (cancelled) source is disposed,
+    // while `_lifetimeToken` on a disposed source throws. All internal code uses this.
+    private readonly CancellationToken _lifetimeToken;
 
     private int _sessionEpoch;
+    private int _disposed;
     private volatile bool _connected;
     private bool _everConnected;
 
@@ -57,12 +64,13 @@ public sealed class BusConnection : IAsyncDisposable
         _transport = transport;
         _log = log;
         _options = options ?? new BusConnectionOptions();
+        _lifetimeToken = _lifetime.Token;
     }
 
     /// <summary>Connects, retrying forever; resolves once the first session is up.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
         await ConnectLoopAsync(linked.Token).ConfigureAwait(false);
     }
 
@@ -113,7 +121,7 @@ public sealed class BusConnection : IAsyncDisposable
             Envelope reply;
             try
             {
-                var result = await handler(env, _lifetime.Token).ConfigureAwait(false);
+                var result = await handler(env, _lifetimeToken).ConfigureAwait(false);
                 if (ReferenceEquals(result, IgnoreRequest.Instance)) return;
                 reply = Envelope.Create(MessageKind.Response, replyTopic, Identity, result, env.Id);
             }
@@ -127,7 +135,7 @@ public sealed class BusConnection : IAsyncDisposable
             }
             try
             {
-                await _transport.SendAsync(reply, _lifetime.Token).ConfigureAwait(false);
+                await _transport.SendAsync(reply, _lifetimeToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -172,7 +180,7 @@ public sealed class BusConnection : IAsyncDisposable
         }
 
         var deadline = timeout ?? _options.DefaultRequestTimeout;
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeToken);
         timeoutCts.CancelAfter(deadline);
         try
         {
@@ -197,9 +205,17 @@ public sealed class BusConnection : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // Idempotent: DI containers, tests and `await using` blocks may all reach here.
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        // Flip _connected first so any racing Publish/RequestAsync fails fast at the
+        // gate instead of reaching a cancelled token or a closing transport.
+        _connected = false;
         await _lifetime.CancelAsync().ConfigureAwait(false);
         FailAllPending(new PlatformBusException(ErrorCodes.Disconnected, "bus closed"));
         await _transport.CloseAsync().ConfigureAwait(false);
+        // Safe only after CancelAsync has unwound everyone holding _lifetimeToken;
+        // the CTS (unlike the semaphore above) can root timer state worth reclaiming.
+        _lifetime.Dispose();
     }
 
     // ---- connection management ------------------------------------------------
@@ -277,7 +293,7 @@ public sealed class BusConnection : IAsyncDisposable
         {
             try
             {
-                await ConnectLoopAsync(_lifetime.Token).ConfigureAwait(false);
+                await ConnectLoopAsync(_lifetimeToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -303,7 +319,7 @@ public sealed class BusConnection : IAsyncDisposable
     {
         try
         {
-            await _transport.SendAsync(env, _lifetime.Token).ConfigureAwait(false);
+            await _transport.SendAsync(env, _lifetimeToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -333,7 +349,7 @@ public sealed class BusConnection : IAsyncDisposable
     {
         try
         {
-            await _transport.SubscribeAsync(topic, _lifetime.Token).ConfigureAwait(false);
+            await _transport.SubscribeAsync(topic, _lifetimeToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

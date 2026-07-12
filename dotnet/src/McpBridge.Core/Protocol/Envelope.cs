@@ -41,10 +41,16 @@ public static class MessageKind
     public const string Error = "error";
 }
 
-/// <summary>Well-known topic space. Keep in sync with envelope.ts.</summary>
+/// <summary>Well-known topic space. Keep in sync with envelope.ts (+ kernel.ts).</summary>
 public static class Topics
 {
     public const string Control = "platform/control";
+
+    // Kernel topology (see KernelMessages.cs): the bridge's control link to the
+    // kernel, and the validated satellite ingress it submits invocations through.
+    public const string KernelBridge = "platform/kernel/bridge";
+    public const string KernelIngress = "platform/kernel/ingress";
+
     public static string Intent(string intentName) => $"platform/intents/{intentName}";
     public static string Channel(string channelId) => $"platform/channels/{channelId}";
     public static string Broadcast(string contextType) => $"platform/broadcast/{contextType}";

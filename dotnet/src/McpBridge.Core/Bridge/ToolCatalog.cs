@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Json.Schema;
-using McpBridge.Core.Bus;
 using McpBridge.Core.Protocol;
 using McpBridge.Core.Registry;
 using Microsoft.Extensions.Logging;
@@ -26,18 +25,32 @@ public sealed record ToolCallOutcome
 
 /// <summary>
 /// Maps registered tool definitions onto the MCP tool surface and executes calls:
-/// validate against the registered JSON Schema, resolve the providing app, translate
-/// to an intent raise or a direct request, await the correlated reply with a deadline.
+/// validate against the registered JSON Schema, resolve the providing app, hand the
+/// resolved invocation to the topology's dispatcher, await the correlated reply.
 ///
 /// When several apps register the same tool name, the exposed tool gains an optional
 /// <c>targetAppId</c> argument and ambiguous calls fail fast with the candidate list,
 /// so the MCP client (agent or human) chooses the resolver.
+///
+/// Launchable (latent) candidates: in kernel topology the <see cref="LaunchDirectory"/>
+/// may declare apps that COULD handle a tool's intent but aren't running. Those appIds
+/// join the targetAppId enum (marked "launch on demand"), and calls addressed to one
+/// dispatch with a null instance — the Interop Router starts the app and waits for its
+/// live registration before raising. The tool's schema always comes from a live
+/// provider; latents never define surface, only extra resolution targets.
 /// </summary>
+public interface IToolCatalog
+{
+    IReadOnlyList<CatalogTool> List();
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct);
+}
+
 public sealed class ToolCatalog(
-    CapabilityRegistry registry,
-    BusConnection bus,
+    ICapabilityRegistry registry,
+    ILaunchDirectory launchables,
+    IInvocationDispatcher dispatcher,
     BridgeOptions options,
-    ILogger<ToolCatalog> log)
+    ILogger<ToolCatalog> log) : IToolCatalog
 {
     public const string TargetAppIdArg = "targetAppId";
 
@@ -49,7 +62,8 @@ public sealed class ToolCatalog(
         {
             var (name, providers) = group;
             var primary = providers[0];
-            if (providers.Count == 1)
+            var latents = LatentsFor(providers);
+            if (providers.Count == 1 && latents.Count == 0)
             {
                 return new CatalogTool
                 {
@@ -61,14 +75,16 @@ public sealed class ToolCatalog(
                 };
             }
 
-            var appIds = providers.Select(p => p.App.AppId).ToList();
-            var described = string.Join(", ", providers.Select(p => $"{p.App.AppId} ({p.App.AppTitle ?? p.App.AppId})"));
+            var appIds = providers.Select(p => p.App.AppId).Concat(latents.Select(l => l.AppId)).ToList();
+            var described = string.Join(", ", providers
+                .Select(p => $"{p.App.AppId} ({p.App.AppTitle ?? p.App.AppId}, running)")
+                .Concat(latents.Select(l => $"{l.AppId} ({l.Title ?? l.AppId}, not running — will be launched on demand)")));
             return new CatalogTool
             {
                 Name = name,
                 Title = primary.Tool.Title,
                 Description =
-                    $"{primary.Tool.Description}\n\nMultiple apps provide this tool: {described}. " +
+                    $"{primary.Tool.Description}\n\nMultiple apps can handle this tool: {described}. " +
                     $"Pass '{TargetAppIdArg}' to choose which app handles the call.",
                 InputSchema = InjectTargetAppId(primary.Tool.InputSchema, appIds),
                 OutputSchema = primary.Tool.OutputSchema,
@@ -99,24 +115,42 @@ public sealed class ToolCatalog(
             }
         }
 
+        var latents = LatentsFor(providers);
         Provider provider;
+        string? targetInstanceId;
         if (targetAppId is not null)
         {
             var match = providers.FirstOrDefault(p => p.App.AppId == targetAppId);
-            if (match is null)
+            if (match is not null)
             {
-                return Error($"no live app '{targetAppId}' provides tool '{name}'; candidates: {string.Join(", ", providers.Select(p => p.App.AppId))}");
+                provider = match;
+                targetInstanceId = match.App.InstanceId;
             }
-            provider = match;
+            else if (latents.Any(l => l.AppId == targetAppId))
+            {
+                // Launch target: contract (schema, binding, timeout) borrows from the
+                // live primary provider — the same merged surface the client saw in
+                // tools/list. A null instance tells the dispatcher "not running yet";
+                // only the kernel topology's Interop Router can honour that.
+                provider = providers[0];
+                targetInstanceId = null;
+            }
+            else
+            {
+                return Error(
+                    $"no app '{targetAppId}' can handle tool '{name}'; " +
+                    $"candidates: {DescribeCandidates(providers, latents)}");
+            }
         }
         else if (providers.Count == 1)
         {
             provider = providers[0];
+            targetInstanceId = provider.App.InstanceId;
         }
         else
         {
             return Error(
-                $"multiple apps provide '{name}': {string.Join(", ", providers.Select(p => p.App.AppId))}. " +
+                $"multiple apps can handle '{name}': {DescribeCandidates(providers, latents)}. " +
                 $"Call again with '{TargetAppIdArg}' set to one of them.");
         }
 
@@ -129,26 +163,29 @@ public sealed class ToolCatalog(
         var timeout = TimeSpan.FromMilliseconds(provider.Tool.TimeoutMs ?? options.DefaultToolTimeoutMs);
         try
         {
-            var result = provider.Tool.Binding.Type switch
+            var result = await dispatcher.DispatchAsync(new ResolvedInvocation
             {
-                "intent" => await RaiseIntentAsync(provider, args, timeout, ct).ConfigureAwait(false),
-                "request" => await bus.RequestAsync(provider.Tool.Binding.Topic!, args, timeout, ct).ConfigureAwait(false),
-                _ => throw new PlatformBusException(ErrorCodes.Internal, $"unsupported binding '{provider.Tool.Binding.Type}'"),
-            };
+                Binding = provider.Tool.Binding,
+                Arguments = JsonSerializer.SerializeToElement(args, PlatformJson.Options),
+                TargetAppId = targetAppId ?? provider.App.AppId,
+                TargetInstanceId = targetInstanceId,
+                Timeout = timeout,
+            }, ct).ConfigureAwait(false);
 
             // Outputs are a contract too: when the app registered an outputSchema, the
             // correlated response must honour it. Enforcing here (not just in the app)
             // means an MCP client can trust structuredContent regardless of which app —
             // or which version of it — happens to be answering today.
+            var answeredBy = targetAppId ?? provider.App.AppId;
             if (provider.Tool.OutputSchema is { } outputSchema)
             {
                 var outputError = ValidateElement(outputSchema, result);
                 if (outputError is not null)
                 {
                     log.LogWarning("tool {Tool} → {AppId} returned a result violating its outputSchema: {Error}",
-                        name, provider.App.AppId, outputError);
+                        name, answeredBy, outputError);
                     return Error(
-                        $"the app '{provider.App.AppId}' answered, but its response violates the tool's registered outputSchema: {outputError}");
+                        $"the app '{answeredBy}' answered, but its response violates the tool's registered outputSchema: {outputError}");
                 }
             }
 
@@ -161,11 +198,12 @@ public sealed class ToolCatalog(
         }
         catch (PlatformBusException ex)
         {
-            log.LogWarning("tool call {Tool} → {AppId} failed: {Code} {Message}", name, provider.App.AppId, ex.Code, ex.Message);
+            var target = targetAppId ?? provider.App.AppId;
+            log.LogWarning("tool call {Tool} → {AppId} failed: {Code} {Message}", name, target, ex.Code, ex.Message);
             return Error(ex.Code switch
             {
                 ErrorCodes.Timeout =>
-                    $"the app '{provider.App.AppId}' did not answer within {timeout.TotalSeconds:F0}s — it may be busy or awaiting user input",
+                    $"the app '{target}' did not answer within {timeout.TotalSeconds:F0}s — it may be busy or awaiting user input",
                 ErrorCodes.Disconnected =>
                     "the platform bus is currently disconnected; try again shortly",
                 _ => $"{ex.Code}: {ex.Message}",
@@ -173,19 +211,23 @@ public sealed class ToolCatalog(
         }
     }
 
-    private Task<JsonElement> RaiseIntentAsync(Provider provider, JsonObject args, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Launchable apps declaring this tool's intent that are NOT already live
+    /// providers. Only intent bindings can be launched into — a request binding's
+    /// topic exists solely while its owner runs. Empty in app-direct topology
+    /// (nothing populates the directory), so the merge logic is topology-blind.
+    /// </summary>
+    private List<LaunchableApp> LatentsFor(List<Provider> providers)
     {
-        // Tool arguments become the FDC3-style context, stamped with the registered type.
-        var context = args.DeepClone().AsObject();
-        context["type"] = provider.Tool.Binding.ContextType;
-        var payload = new IntentRaiseMessage
-        {
-            Intent = provider.Tool.Binding.Intent!,
-            Context = JsonSerializer.SerializeToElement(context, PlatformJson.Options),
-            Target = new IntentTarget { AppId = provider.App.AppId, InstanceId = provider.App.InstanceId },
-        };
-        return bus.RequestAsync(Topics.Intent(provider.Tool.Binding.Intent!), payload, timeout, ct);
+        var binding = providers[0].Tool.Binding;
+        if (binding.Type != "intent") return [];
+        var liveAppIds = providers.Select(p => p.App.AppId).ToHashSet();
+        return [.. launchables.DeclaringIntent(binding.Intent!).Where(l => !liveAppIds.Contains(l.AppId))];
     }
+
+    private static string DescribeCandidates(List<Provider> providers, List<LaunchableApp> latents) =>
+        string.Join(", ", providers.Select(p => $"{p.App.AppId} (running)")
+            .Concat(latents.Select(l => $"{l.AppId} (launchable)")));
 
     private static string? Validate(JsonElement schemaElement, JsonObject args) =>
         ValidateElement(schemaElement, JsonSerializer.SerializeToElement(args, PlatformJson.Options));

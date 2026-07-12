@@ -23,6 +23,28 @@ public sealed record ResourceReadResult
     public required bool FromCache { get; init; }
 }
 
+/// <summary>MCP resource semantics over interop channels, as the server consumes them.</summary>
+public interface IResourceCoordinator : IDisposable
+{
+    /// <summary>Raised when new data arrives for a resource URI (drives notifications/resources/updated).</summary>
+    event Action<string>? ResourceUpdated;
+
+    IReadOnlyList<CatalogResource> List();
+    void Subscribe(string uri, string sessionId);
+    void Unsubscribe(string uri, string sessionId);
+
+    /// <summary>Called when an MCP session ends for any reason — its subscriptions must not leak.</summary>
+    void DropSession(string sessionId);
+
+    Task<ResourceReadResult> ReadAsync(string uri, CancellationToken ct);
+
+    /// <summary>Replay listener counts to a just-(re)registered producer so live streams resume.</summary>
+    Task ReannounceListenerCountsAsync(CapabilityRegistration registration, CancellationToken ct);
+
+    /// <summary>Which MCP sessions are subscribed to a resource URI right now.</summary>
+    IReadOnlyCollection<string> SessionsFor(string uri);
+}
+
 /// <summary>
 /// Bridges MCP resource semantics onto interop channels:
 /// - MCP subscribe/unsubscribe drives `channel.listeners` lifecycle messages, so app
@@ -31,7 +53,7 @@ public sealed record ResourceReadResult
 /// - reads round-trip a `channel.snapshot` request to the producing app, with the
 ///   cache as fallback when the app is slow or briefly away.
 /// </summary>
-public sealed class ResourceCoordinator : IDisposable
+public sealed class ResourceCoordinator : IResourceCoordinator
 {
     private sealed class ChannelState
     {
@@ -47,22 +69,27 @@ public sealed class ResourceCoordinator : IDisposable
         public readonly Lock Gate = new();
     }
 
-    private readonly BusConnection _bus;
-    private readonly CapabilityRegistry _registry;
+    private readonly IBusConnection _bus;
+    private readonly ICapabilityRegistry _registry;
     private readonly BridgeOptions _options;
     private readonly ILogger _log;
     private readonly ConcurrentDictionary<string, ChannelState> _channels = new();
+    // Named delegate, not an inline lambda: an anonymous handler can never be
+    // detached, so Dispose would leave this object rooted by the registry's event
+    // for the registry's whole lifetime.
+    private readonly Action<RegistryChange> _onRegistryChanged;
 
     /// <summary>Raised when new data arrives for a resource URI (drives notifications/resources/updated).</summary>
     public event Action<string>? ResourceUpdated;
 
-    public ResourceCoordinator(BusConnection bus, CapabilityRegistry registry, BridgeOptions options, ILogger<ResourceCoordinator> log)
+    public ResourceCoordinator(IBusConnection bus, ICapabilityRegistry registry, BridgeOptions options, ILogger<ResourceCoordinator> log)
     {
         _bus = bus;
         _registry = registry;
         _options = options;
         _log = log;
-        _registry.Changed += _ => Reconcile();
+        _onRegistryChanged = _ => Reconcile();
+        _registry.Changed += _onRegistryChanged;
     }
 
     public IReadOnlyList<CatalogResource> List()
@@ -367,6 +394,7 @@ public sealed class ResourceCoordinator : IDisposable
 
     public void Dispose()
     {
+        _registry.Changed -= _onRegistryChanged;
         foreach (var (_, state) in _channels)
         {
             lock (state.Gate)

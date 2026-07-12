@@ -103,6 +103,238 @@ Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[
   .NET OpenFin.Net.Adapter) confirmed speaking the shared envelope protocol —
   the dev-mode WS hub and container mode are now both proven paths.
 
+## Stage 2 (2026-07-12): kernel topology (v0.2)
+
+Branch `kernel-topology`. The production container's shape — always-on hidden
+"kernel" (registration authority + validated satellite ingress) and "Interop
+Router" (delivery + launch-on-intent) — built and verified. Acceptance criterion
+held: **zero app-code changes** — fx-trader/fx-sales run the same build in both
+topologies and cannot tell which one they're in.
+
+- [x] **Protocol additions** — `platform/kernel/bridge` (aggregation link),
+  `platform/kernel/ingress` (validated satellite entry), `platform/router/route`,
+  `platform/kernel/query`; messages `kernel.ingress` (invocation union),
+  `router.route`, `kernel.query.handlers`, `kernel.registry` (launch metadata).
+  Mirrored TS (zod) + C#; golden-JSON wire-compat tests both ways.
+- [x] **@platform/kernel package** — KernelControlPlane (answers `platform/control`
+  exactly as the bridge did → apps unchanged; forwards register/heartbeat/unregister
+  over ONE bridge link with delegated identity; replays all registrations on every
+  bridge hello — lost forwards heal within one interval; serves bridge.resync from
+  its own store without waking the app), KernelRegistry (TTL liveness),
+  AllowAllIngressGate (stub — doc'd discussion of the real API-key check and why
+  credentials belong to the transport session, not message bodies), AppDirectory
+  (hosted app-registry JSON), InteropRouterCore (kernel-queried liveness, targeted
+  raises, launch-on-intent with post-launch wait for LIVE registration),
+  launchers (browser tab / OpenFin window). 11 vitest tests.
+- [x] **Bridge kernel mode** — `--Bridge:Topology=kernel`: ControlPlane swaps to the
+  kernel link and inverts anti-spoof into delegation (only KernelAppId may register,
+  on behalf of anyone); LaunchDirectory absorbs `kernel.registry` pushes;
+  IInvocationDispatcher seam (Direct = old raise path extracted verbatim,
+  KernelIngress = one request through the validated ingress); ToolCatalog adds
+  launchable apps to targetAppId enums ("not running — will be launched on demand")
+  and dispatches launch targets with a null instance. Registry, coordinator,
+  resource lifecycle untouched — the "no re-architecture" claim held. 47 xunit tests.
+- [x] **platform-services app** — Vite multi-page (kernel.html / router.html)
+  diagnostic windows with live activity feeds; `public/app-registry.json` is the
+  hosted registry; OpenFin manifests for both (hidden in prod, shown for demo).
+- [x] **Convenience scripts** — `npm run demo` (app-direct), `npm run demo:kernel`
+  (bridge + all three dev servers via concurrently), `npm run openfin:kernel`
+  (three-manifest container launch), .claude/launch.json entries.
+- [x] **Verified live (dev mode, real MCP client, kernel topology)**:
+  - readyz: `topology: kernel`, launchable list from the registry push;
+  - fx-trader registered *through the kernel* (register → forward observed in the
+    kernel feed) — same app build as app-direct;
+  - `get-fx-quote` via bridge → ingress → router → request topic → app: answered;
+  - `create-fx-order` targeted at live fx-trader: ticket populated, PENDING_APPROVAL;
+  - targetAppId enum `["fx-trader","fx-sales"]` with fx-sales NOT running;
+  - launch-on-intent at latent fx-sales: dev-browser popup-block surfaced as an
+    actionable MCP error in 26ms; app opened + registered through the kernel; the
+    repeat call returned QUOTED in 27ms (in OpenFin the launch is fully automatic —
+    `fin.Window.create` needs no user gesture; single-call path is unit-tested);
+  - fx://blotter subscribe → 4 streamed updates → read → unsubscribe: data plane
+    (channels/snapshots/listener counts) never touches the kernel by design;
+  - TTL evict + resync recovery observed live under the kernel (frozen background
+    tab) — round-2 resilience machinery works unchanged one tier up.
+
+### Lifetime & interface audit (2026-07-12, after review feedback)
+
+Sweep of the .NET side for resource lifetimes and seam discipline:
+
+- **Fixed — undisposed timers**: BridgeWorker's two `PeriodicTimer`s now `using`-scoped.
+- **Fixed — undetachable event handlers**: ControlPlane (`bus.Connected`),
+  ResourceCoordinator (`registry.Changed`) and BridgeNotifier (three handlers) all
+  attached inline lambdas to events they don't own — a subscription with no
+  unsubscribe. Each now keeps named delegates and detaches them on Dispose
+  (BridgeNotifier became IDisposable).
+- **Fixed — BusConnection disposal**: DisposeAsync is now idempotent, flips
+  IsConnected before cancelling so racing calls fail fast at the gate, and disposes
+  its lifetime CTS (token captured up front — a token outlives its disposed source;
+  `_lifetime.Token` does not).
+- **Fixed — OpenFinTransport stale-runtime race**: a discarded runtime's
+  `Disconnected` event could fire after reconnect and tear down the NEW session
+  (the down-once flag was transport-level and reset per connect). The guard is now
+  per-session (`DownOnce` captured in the handler closure), so a late event can only
+  down the session it belonged to — and BusConnection's epoch check drops it.
+- **Documented — deliberate non-disposals**: the two `SemaphoreSlim`s
+  (BusConnection connect gate, per-socket send lock) are intentionally not disposed:
+  neither ever touches `AvailableWaitHandle`, so no kernel handle exists and Dispose
+  would reclaim nothing while racing in-flight holders at shutdown. Cargo-cult
+  disposal there would *add* a failure mode.
+- **Interfaces at every Core seam**: `IBusConnection`, `ICapabilityRegistry`,
+  `IResourceCoordinator`, `IToolCatalog`, `ILaunchDirectory`, `IControlPlane` join
+  the existing `IBusTransport`/`IInvocationDispatcher`. All Core/Server consumers and
+  DI registrations now depend on the interfaces; concretes are named only at the
+  composition root. Deliberately NOT interfaced: options records, protocol/wire
+  records, and composition-root-local helpers (BusHub, McpSessionRegistry,
+  BridgeNotifier) — seams belong where behaviour varies or tests substitute, not on
+  every noun.
+- TS parity fix: the kernel's `bus.events.on('connected')` listener is now tracked
+  and removed by `stop()`.
+
+Suites after the pass: 47 xunit + 42 vitest green.
+
+### Logging provider: Serilog (2026-07-12)
+
+`AddSimpleConsole` was the last non-prod-like piece of the hosting story. Replaced
+with Serilog (canonical two-stage bootstrap: minimal logger from line one so even
+ValidateOnStart failures get captured, then the config-driven logger via
+`AddSerilog(ReadFrom.Configuration)`), console + rolling file sinks
+(`logs/mcp-bridge-<date>.log`, 7-day retention), levels/sinks owned by
+appsettings.json so ops can change them without a recompile, and
+`Log.CloseAndFlush()` on the way out so tail-of-life events — the ones that explain
+an exit — actually hit the file. Verified live: structured file written, readyz
+healthy, apps re-registered through the kernel onto the new session.
+
+The point worth noticing: **zero Core changes**. Every class takes `ILogger<T>`;
+the provider swap happened entirely in the composition root — which is the whole
+argument for logging against the abstraction. Related deliberate decision: the
+per-envelope hot paths do not log at all (by design), so `[LoggerMessage]`
+source-generated logging would buy nothing here; it becomes worth it the day a
+per-message log is unavoidable.
+
+### Known dev-mode caveat
+
+Browser popup blockers eat `window.open` launches that have no user gesture (an
+MCP call never does). The Interop Router window surfaces a click-to-launch card
+(the click IS the gesture), and the MCP error tells the caller exactly that. Some
+embedded browsers navigate the router's own tab instead of opening a new one —
+reopen router.html if so. OpenFin has no such problem; window creation is a
+platform API.
+
+## Stage 3 (planned 2026-07-12): the rest of the MCP spec, end to end
+
+Adopt every 2025-11-25 MCP feature that earns its keep desktop-side, each proven
+end to end (app → kernel → bridge → MCP client) — because in this repo "end to end"
+means the feature exercises the topology, not just the bridge's HTTP edge.
+
+### ⚠️ Spec landscape — read before building any item below
+
+The current stable spec is **2025-11-25**; our `ModelContextProtocol.AspNetCore`
+**1.4.1** supports it fully. The **2026-07-28 revision is a locked release
+candidate** (final 28 July 2026) and reshapes two things this plan builds:
+
+- **tasks** move from experimental core to an official extension
+  (`io.modelcontextprotocol/tasks`, SEP-2663);
+- server-initiated flows (**elicitation**, **sampling**) are rebuilt as stateless
+  **Multi Round-Trip Requests** (SEP-2322): the server returns an
+  `InputRequiredResult` + opaque state and the client re-issues the call, instead
+  of the server calling the client.
+
+The C# SDK already tracks the RC as `v2.0.0-preview.1`. **House rule for every
+item**: build on 1.4.1 now, but keep the feature behind our own seam (the
+`IInvocationDispatcher` discipline) so the wire migration is a leaf change — and
+say so in that item's docs. This warning is mirrored prominently in README
+("MCP spec status") and ARCHITECTURE.md; keep all three in sync as the RC finals.
+
+### Definition of done — applies to every item
+
+1. Wire contracts mirrored TS (zod) + C#, with golden-JSON compat tests both ways.
+2. Verified live end to end over streamable HTTP (MCP Inspector or scripted client).
+3. **Docs shipped with the feature, not after it**: a FLOWS.md sequence diagram
+   (with a "what to notice" line), a worked example use case in the README's
+   "things to try" (real calls, expected output), and — where a design decision
+   was made — an ARCHITECTURE.md note recording why.
+
+### Items (suggested order: cheap wins → progress → elicitation → tasks → templates → sampling)
+
+- [ ] **Tool annotations** — `registerIntentTool`/`registerRequestTool` accept
+  `annotations {readOnlyHint, destructiveHint, idempotentHint, openWorldHint}`;
+  they ride the existing registration wire through the kernel and surface on
+  `Tool` in tools/list. `get-fx-quote` = readOnly + idempotent; `create-fx-order`
+  = neither. Docs: registration section update + README note on how client UIs
+  use hints for permission decisions.
+- [ ] **Icons (SEP-973)** — icons on tools/resources at registration, and on
+  *launchable* apps via `app-registry.json` → `kernel.registry` → LaunchDirectory
+  → tool metadata (desk branding follows the capability). Data-URI icons so the
+  demo stays self-contained. Docs: example use case showing branded tools in
+  Inspector.
+- [ ] **ResourceLink in tool results** — `create-fx-order` returns a
+  `resource_link` content block pointing at the desk's blotter/RFQ resource, so
+  the agent can subscribe for the fill without knowing URIs a priori. Ties the
+  two primitives together in one hop. Docs: FLOWS.md tool-call diagram gains the
+  link on the return leg + README use case ("place order → follow the returned
+  link → watch the fill land").
+- [ ] **MCP logging channel** — forward the correlated hop story to the client
+  via `notifications/message`, honouring `logging/setLevel` per session. Source
+  is the same lifecycle events Serilog already captures (seam: an
+  `IMcpLogForwarder` fed alongside — NOT instead of — the Serilog pipeline).
+  Deliberate scope: registration/invocation lifecycle only; per-envelope hot
+  paths stay silent by design (see the Serilog decision above). Docs: README
+  "watch the hops from inside the client" example.
+- [ ] **Progress — upstream hop narration** — when the client sends a
+  `progressToken`, stream `notifications/progress` for multi-second calls;
+  launch-on-intent is the showcase ("launching fx-sales… waiting for live
+  registration… raising intent…"). This is a genuinely new message class: an
+  *upstream* correlated `invocation.progress` flowing router → kernel → bridge →
+  client along the ingress correlation. Progress is advisory, never load-bearing:
+  bounded + throttled, dropped (not queued) under pressure. Docs: FLOWS.md
+  launch-on-intent diagram gains progress arrows + README example.
+- [ ] **Elicitation — ambiguity + launch consent** — (a) `AMBIGUOUS_HANDLER`
+  stops being fail-fast when the client declares the elicitation capability: the
+  bridge elicits a titled single-select enum of candidates ("fx-trader (running)",
+  "fx-sales (launchable)" — SEP-1330 shapes) and proceeds with the pick;
+  capability-gated so headless clients keep today's fail-fast with candidates.
+  (b) Consent before launch-on-intent ("fx-sales isn't running — launch it?").
+  Bridge↔client only — no app/kernel wire changes. Seam note: 2026-07-28 replaces
+  this wire shape with MRTR; the elicitation call sits behind one interface so the
+  swap is contained. Docs: FLOWS.md diagram of the round trip *inside* a
+  tools/call + README use case; ARCHITECTURE note on capability-gated degradation.
+- [ ] **Tasks — durable approval lifecycle** (headline) — `create-fx-order` on
+  the trader desk currently returns `PENDING_APPROVAL` and the agent must watch
+  the blotter for the outcome. As a task-augmented call, **Approve ▸ Fill**
+  completes the task with the true terminal result (FILLED/REJECTED) and the
+  client retrieves it via `tasks/get`/`tasks/result`. Build: platform API grows a
+  deferred-resolution shape for intent handlers (return "pending" now, resolve by
+  correlation later); a late-completion wire message travels app → kernel →
+  bridge correlated to the original invocation; the bridge holds durable task
+  state behind an `ITaskStore` seam (in-memory impl, explicit retention window).
+  SDK support is experimental and 2026-07-28 moves tasks to an extension — the
+  seam is mandatory here. Verify: approve path AND expiry path AND bridge-restart-
+  with-pending-task (document the loss semantics honestly). Docs: FLOWS.md
+  "deferred results" diagram (approve + expiry) + README walkthrough +
+  ARCHITECTURE section on why approval is task-shaped.
+- [ ] **Resource templates + completions** — `fx://orders/{orderId}` as a
+  resource template (`resources/templates/list`); `completion/complete` for
+  `orderId` answered **live from the app's blotter** through the standard
+  invocation path — autocompletion served by a running frontend app. Design
+  decision to record: completions ride the ingress like any invocation (they are
+  requests, not control traffic). Docs: diagram + README party-trick example.
+- [ ] **Sampling with tools (SEP-1577) — stretch** — the arrow inverts: a
+  "Summarise blotter ▸" button in fx-trader → platform API → bridge →
+  `sampling/createMessage` (optionally with tools) → the connected client's LLM →
+  answer rendered in the desk UI. New wire message class (app-initiated,
+  bridge-bound request). Gated on client support (Inspector/VS Code yes; Claude
+  clients historically no): capability-check with an honest in-UI error
+  otherwise; demo behind Inspector. Also reshaped by MRTR in 2026-07-28 — same
+  seam rule. Docs: FLOWS.md "reverse flow" diagram + README use case.
+- [ ] **2026-07-28 migration readiness (standing watch item)** — track
+  `csharp-sdk` v2 previews; when the revision finals: adopt the new protocol
+  version negotiation, migrate tasks to the official extension and
+  elicitation/sampling to MRTR, and evaluate **MCP Apps** (`ui://` server-rendered
+  UI — the order ticket embedded *inside* the MCP client) as a Stage 4 headline.
+  Docs: keep the "MCP spec status" callouts in README/ARCHITECTURE/this file in
+  lockstep — they are the first thing a reviewer should hit.
+
 ## Deliberate decisions (for reviewers)
 
 - Dev-mode WebSocket hub exists so the entire system is provable without an OpenFin

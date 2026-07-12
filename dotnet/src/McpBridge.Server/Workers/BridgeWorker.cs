@@ -10,9 +10,9 @@ namespace McpBridge.Server.Workers;
 /// control plane, announce bridge.hello periodically, and sweep stale registrations.
 /// </summary>
 public sealed class BridgeWorker(
-    BusConnection bus,
-    ControlPlane controlPlane,
-    CapabilityRegistry registry,
+    IBusConnection bus,
+    IControlPlane controlPlane,
+    ICapabilityRegistry registry,
     BridgeNotifier notifier,
     BridgeOptions options,
     ILogger<BridgeWorker> log) : BackgroundService
@@ -26,8 +26,11 @@ public sealed class BridgeWorker(
         log.LogInformation("bridge session {SessionId} on the bus; hello every {Hello}ms, ttl {Ttl}ms",
             controlPlane.SessionId, options.HelloIntervalMs, options.AppTtlMs);
 
-        var helloTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.HelloIntervalMs));
-        var sweepTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.SweepIntervalMs));
+        // `using`: PeriodicTimer holds real timer state; letting the GC find it after
+        // shutdown is the kind of "works until it doesn't" laxness this worker exists
+        // to model against.
+        using var helloTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.HelloIntervalMs));
+        using var sweepTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.SweepIntervalMs));
 
         var helloLoop = LoopAsync(helloTimer, () => controlPlane.PublishHello(), stoppingToken);
         var sweepLoop = LoopAsync(sweepTimer, () => registry.Sweep(TimeSpan.FromMilliseconds(options.AppTtlMs)), stoppingToken);

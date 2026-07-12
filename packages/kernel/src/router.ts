@@ -1,0 +1,253 @@
+import {
+  ErrorCodes,
+  KernelQueryHandlersResponseSchema,
+  KernelTopics,
+  PlatformError,
+  RouterRouteSchema,
+  Topics,
+  TypedEmitter,
+  createLogger,
+  sleep,
+  type AppRegistryEntry,
+  type Envelope,
+  type IntentRaise,
+  type Invocation,
+  type Logger,
+  type PlatformBus,
+  type Unsubscribe,
+} from '@platform/interop';
+import type { AppDirectory } from './appDirectory.js';
+import type { AppLauncher } from './launcher.js';
+
+export interface InteropRouterOptions {
+  /** Used when an invocation carries no timeoutMs. */
+  defaultTimeoutMs?: number;
+  /** Subtracted from the caller's budget so inner timeouts surface first. */
+  hopMarginMs?: number;
+  /** How often to re-ask the kernel for handlers while a launched app boots. */
+  launchPollIntervalMs?: number;
+  logger?: Logger;
+}
+
+export interface RouterActivity {
+  at: number;
+  kind: 'route' | 'raise' | 'launch' | 'launch-blocked' | 'error';
+  text: string;
+}
+
+export interface RouterEvents extends Record<string, unknown> {
+  activity: RouterActivity;
+  /** A launch attempt was blocked (dev-mode popup blocker); UI can offer a manual retry. */
+  launchBlocked: { entry: AppRegistryEntry; error: PlatformError };
+}
+
+/**
+ * The Interop Router: every validated invocation entering the container is
+ * delivered by this window — to a live view when one exists, or by LAUNCHING the
+ * declaring app first when the hosted app registry says it could handle the
+ * intent (launch-on-intent).
+ *
+ * Two deliberate dependencies shape the design:
+ *
+ * - Liveness comes from the KERNEL (`kernel.query.handlers`), not from a shadow
+ *   registry in the router. Two components each tracking "who is alive" is a
+ *   split-brain generator; the router stays stateless and asks the authority.
+ *   The cost — one extra bus round-trip per intent — is microseconds on a local
+ *   fabric. (A production kernel would likely also offer an "await app ready"
+ *   subscription; the poll loop below is the demo-simple version of that.)
+ *
+ * - Launching is behind AppLauncher because the mechanism is host-specific
+ *   (OpenFin window vs browser tab vs test fake) while this routing logic isn't.
+ *
+ * The registry's intent declarations are treated as routing HINTS, never as
+ * contracts: after a launch the router still waits for the app's own live
+ * registration to land at the kernel before raising — the app's registered
+ * schemas, not the registry document, are what the platform ultimately trusts.
+ */
+export class InteropRouterCore {
+  readonly events = new TypedEmitter<RouterEvents>();
+
+  private readonly bus: PlatformBus;
+  private readonly directory: AppDirectory | undefined;
+  private readonly launcher: AppLauncher;
+  private readonly log: Logger;
+  private readonly defaultTimeoutMs: number;
+  private readonly hopMarginMs: number;
+  private readonly launchPollIntervalMs: number;
+  private subscription: Unsubscribe | undefined;
+
+  constructor(
+    bus: PlatformBus,
+    launcher: AppLauncher,
+    directory?: AppDirectory,
+    options?: InteropRouterOptions,
+  ) {
+    this.bus = bus;
+    this.launcher = launcher;
+    this.directory = directory;
+    this.log = options?.logger ?? createLogger('interop-router');
+    this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 10_000;
+    this.hopMarginMs = options?.hopMarginMs ?? 250;
+    this.launchPollIntervalMs = options?.launchPollIntervalMs ?? 300;
+  }
+
+  start(): void {
+    if (this.subscription) throw new PlatformError(ErrorCodes.Internal, 'router already started');
+    this.subscription = this.bus.handleRequests(KernelTopics.routerRoute, (payload, env) =>
+      this.handleRoute(payload, env),
+    );
+  }
+
+  stop(): void {
+    this.subscription?.();
+    this.subscription = undefined;
+  }
+
+  private async handleRoute(payload: unknown, env: Envelope): Promise<unknown> {
+    const parsed = RouterRouteSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed router.route payload', {
+        details: { issues: parsed.error.issues.slice(0, 3).map((i) => i.message) },
+      });
+    }
+    const invocation = parsed.data.invocation;
+    const what = invocation.type === 'intent' ? invocation.intent : invocation.topic;
+    this.activity('route', `${invocation.type} ${what}${invocation.target ? ` → ${invocation.target.appId}` : ''} (from ${env.source.appId})`);
+    try {
+      return await this.route(invocation);
+    } catch (err) {
+      const perr = PlatformError.from(err);
+      this.activity('error', `${invocation.type} ${what} failed: ${perr.code} ${perr.message}`);
+      throw perr;
+    }
+  }
+
+  async route(invocation: Invocation): Promise<unknown> {
+    const deadline = Date.now() + (invocation.timeoutMs ?? this.defaultTimeoutMs) - this.hopMarginMs;
+
+    if (invocation.type === 'request') {
+      // Request bindings are point-to-point by construction (the registering app
+      // owns the topic) — nothing to resolve, just enforce the deadline.
+      return this.bus.request(invocation.topic, invocation.payload, {
+        timeoutMs: this.remaining(deadline),
+      });
+    }
+
+    const handlers = await this.queryHandlers(invocation.intent, deadline);
+
+    if (invocation.target) {
+      const { appId, instanceId } = invocation.target;
+      const live = handlers.find(
+        (h) => h.appId === appId && (instanceId === undefined || h.instanceId === instanceId),
+      );
+      if (live) return this.raise(invocation, live, deadline);
+      return this.launchAndRaise(appId, invocation, deadline);
+    }
+
+    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline);
+    if (handlers.length > 1) {
+      throw new PlatformError(
+        ErrorCodes.AmbiguousHandler,
+        `multiple live apps handle ${invocation.intent}: ${handlers.map((h) => h.appId).join(', ')} — address a target`,
+      );
+    }
+
+    const launchable = this.directory?.declaringIntent(invocation.intent) ?? [];
+    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline);
+    if (launchable.length > 1) {
+      throw new PlatformError(
+        ErrorCodes.AmbiguousHandler,
+        `no live handler for ${invocation.intent}, and several apps could be launched for it: ${launchable.map((e) => e.appId).join(', ')} — address a target`,
+      );
+    }
+    throw new PlatformError(
+      ErrorCodes.NoHandler,
+      `no live handler for ${invocation.intent} and the app registry declares no launchable one`,
+    );
+  }
+
+  private async launchAndRaise(
+    appId: string,
+    invocation: Extract<Invocation, { type: 'intent' }>,
+    deadline: number,
+  ): Promise<unknown> {
+    const entry = this.directory?.lookup(appId);
+    if (!entry || !entry.intents.includes(invocation.intent)) {
+      throw new PlatformError(
+        ErrorCodes.NoHandler,
+        `no live instance of '${appId}' handles ${invocation.intent}, and the app registry does not declare it launchable for that intent`,
+      );
+    }
+
+    this.activity('launch', `launching ${appId} (${this.launcher.name}) to handle ${invocation.intent}`);
+    try {
+      await this.launcher.launch(entry);
+    } catch (err) {
+      const perr = PlatformError.from(err);
+      if (perr.retryable) this.events.emit('launchBlocked', { entry, error: perr });
+      throw perr;
+    }
+
+    // The launched app must register with the kernel before the raise: only its
+    // live registration — not the registry document — proves it and its schemas
+    // are actually there. Poll the authority until it appears or the budget dies.
+    while (this.remaining(deadline) > this.hopMarginMs) {
+      const handlers = await this.queryHandlers(invocation.intent, deadline);
+      const live = handlers.find((h) => h.appId === appId);
+      if (live) {
+        this.activity('launch', `${appId} registered — delivering ${invocation.intent}`);
+        return this.raise(invocation, live, deadline);
+      }
+      await sleep(Math.min(this.launchPollIntervalMs, this.remaining(deadline)));
+    }
+    throw new PlatformError(
+      ErrorCodes.Timeout,
+      `launched '${appId}' but it did not register within the invocation deadline`,
+      { retryable: true },
+    );
+  }
+
+  private async raise(
+    invocation: Extract<Invocation, { type: 'intent' }>,
+    target: { appId: string; instanceId: string },
+    deadline: number,
+  ): Promise<unknown> {
+    // Tool arguments become the FDC3-style context, stamped with the registered
+    // context type (the router stamps because it is the last hop that knows the
+    // binding; apps receive exactly what they would in app-direct mode).
+    if (typeof invocation.payload !== 'object' || invocation.payload === null || Array.isArray(invocation.payload)) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'intent invocation payload must be a JSON object');
+    }
+    const raise: IntentRaise = {
+      type: 'intent.raise',
+      intent: invocation.intent,
+      context: { ...(invocation.payload as Record<string, unknown>), type: invocation.contextType },
+      target,
+    };
+    this.activity('raise', `${invocation.intent} → ${target.appId}/${target.instanceId.slice(0, 8)}`);
+    return this.bus.request(Topics.intent(invocation.intent), raise, {
+      timeoutMs: this.remaining(deadline),
+    });
+  }
+
+  private async queryHandlers(
+    intent: string,
+    deadline: number,
+  ): Promise<Array<{ appId: string; instanceId: string }>> {
+    const response = await this.bus.request(
+      KernelTopics.kernelQuery,
+      { type: 'kernel.query.handlers', intent },
+      { timeoutMs: Math.min(2_000, this.remaining(deadline)) },
+    );
+    return KernelQueryHandlersResponseSchema.parse(response).handlers;
+  }
+
+  private remaining(deadline: number): number {
+    return Math.max(deadline - Date.now(), 1);
+  }
+
+  private activity(kind: RouterActivity['kind'], text: string): void {
+    this.log.info(text);
+    this.events.emit('activity', { at: Date.now(), kind, text });
+  }
+}

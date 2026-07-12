@@ -1,0 +1,279 @@
+# Flows
+
+Sequence and flow diagrams for the moving parts. [ARCHITECTURE.md](../ARCHITECTURE.md)
+explains *why* things are shaped this way; this document shows *what actually moves*.
+Diagrams are Mermaid — GitHub and VS Code render them inline.
+
+Everything below rides one wire shape: every bus message is an **Envelope**
+(`v, id, kind, topic, correlationId?, source{appId,instanceId}, ts, payload`) where
+`kind` is `publish` (fire-and-forget), `request`, or the correlated `response`/`error`
+delivered to the *requester's private reply inbox* (`platform/replies/<instanceId>`),
+never to the shared topic.
+
+## The two topologies
+
+**app-direct** (tag `v0.1-app-direct`) — every app talks to the bridge itself:
+
+```mermaid
+flowchart LR
+    subgraph desktop [Desktop]
+        subgraph container [OpenFin container / dev browser]
+            T[fx-trader]
+            S[fx-sales]
+        end
+        B["MCP bridge (.NET)"]
+    end
+    A["MCP client (agent)"] -- "streamable HTTP /mcp" --> B
+    T <-- "platform/control + intents + channels" --> B
+    S <-- "platform/control + intents + channels" --> B
+```
+
+**kernel** (branch `kernel-topology`) — the kernel owns registration, the Interop
+Router owns delivery, the bridge becomes a satellite behind validated ingress:
+
+```mermaid
+flowchart LR
+    subgraph desktop [Desktop]
+        subgraph container [OpenFin container / dev browser]
+            T[fx-trader]
+            S[fx-sales]
+            K[Kernel window]
+            R[Interop Router window]
+        end
+        B["MCP bridge (.NET)"]
+        REG[("app-registry.json<br/>(hosted)")]
+    end
+    A["MCP client (agent)"] -- "streamable HTTP /mcp" --> B
+    T & S -- "register/heartbeat<br/>platform/control" --> K
+    K -- "forwarded registrations + kernel.registry<br/>platform/kernel/bridge" --> B
+    B -- "invocations<br/>platform/kernel/ingress" --> K
+    K -- "validated invocations<br/>platform/router/route" --> R
+    R -- "kernel.query.handlers<br/>platform/kernel/query" --> K
+    R -- "intent.raise<br/>platform/intents/*" --> T & S
+    R -. "launch when not running" .-> S
+    K & R -. fetch .-> REG
+    T & S <-- "channel data plane (direct, never via kernel)<br/>platform/channels/*" --> B
+```
+
+Key invariant in both: **apps only ever speak the platform API** — same topics, same
+messages. They cannot tell which topology they are in.
+
+## Capability registration (kernel topology)
+
+What to notice: the app's ack comes from the *kernel* (its registration authority);
+syncing the bridge is the kernel's own job, healed by replay. Sessions are layered —
+a kernel restart re-registers apps, a bridge restart replays forwards, and neither
+event disturbs the other layer.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as fx-trader
+    participant K as Kernel
+    participant B as Bridge (.NET)
+    participant MCP as MCP client
+
+    K-->>App: bridge.hello (kernel sessionId, heartbeat interval) [publish, platform/control]
+    App->>K: capabilities.register (tools + resources, JSON Schemas) [request]
+    Note over K: identity check: registration must match envelope source
+    K-->>App: RegistrationAck (per-item accept/reject)
+    K->>B: capabilities.register (same payload, delegated) [request, platform/kernel/bridge]
+    Note over B: trust check: envelope source must be the kernel<br/>then per-item schema sanitisation
+    B-->>K: RegistrationAck
+    B-->>MCP: notifications/tools/list_changed (only if the surface really changed)
+
+    loop every heartbeat interval
+        App-->>K: heartbeat [publish]
+        K-->>B: heartbeat (relayed, known instances only)
+    end
+
+    Note over K,B: bridge restarts (new process)
+    B-->>K: bridge.hello (new bridge sessionId) [publish, platform/kernel/bridge]
+    K->>B: capabilities.register × all live apps (idempotent replay)
+    K-->>B: kernel.registry (launchable apps from the hosted registry) [publish]
+    Note over App: apps never notice a bridge restart
+```
+
+In app-direct mode the same diagram applies with the kernel column deleted: the
+bridge answers `platform/control` itself and the identity check is the bridge's.
+
+## Tool call (kernel topology)
+
+What to notice: validation happens **before** anything moves (bridge, against the
+registered inputSchema) and **after** the answer returns (against the registered
+outputSchema); the ingress gate is one choke point for every invocation; and the
+result is one correlated request/response chain unwinding — the FDC3
+IntentResolution pattern, hop by hop.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant App as fx-trader
+
+    MCP->>B: tools/call create-fx-order {pair, side, notional, targetAppId?}
+    Note over B: resolve provider (multi-provider → targetAppId)<br/>validate args against registered inputSchema<br/>deadline = tool timeoutMs
+    B->>K: kernel.ingress {invocation} [request, platform/kernel/ingress]
+    Note over K: IngressGate.validate(envelope) — stubbed API-key check
+    K->>R: router.route {invocation} [request, timeout −250ms]
+    R->>K: kernel.query.handlers {intent} [request]
+    K-->>R: {handlers: live instances}
+    R->>App: intent.raise {context stamped with contextType, target} [request, timeout −500ms]
+    Note over App: zod re-validation, ticket populates,<br/>handler returns IntentResolution-style result
+    App-->>R: response {orderId, status: PENDING_APPROVAL} [reply inbox]
+    R-->>K: response (chain unwinds)
+    K-->>B: response
+    Note over B: validate result against registered outputSchema
+    B-->>MCP: CallToolResult {structuredContent}
+```
+
+In app-direct mode, steps 3–7 collapse to a single `intent.raise` from the bridge —
+that delta is the `IInvocationDispatcher` seam (`Direct` vs `KernelIngress`), and the
+inner deadlines nest (caller > kernel > router > app) so the most specific timeout
+error wins the race back.
+
+## Launch-on-intent (latent capability)
+
+What to notice: the app registry is a routing *hint*, never a contract — after
+launching, the router waits for the app's **live registration** (its authoritative
+schemas) before raising anything.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant S as fx-sales (not running)
+
+    Note over B: LaunchDirectory (from kernel.registry) put fx-sales in the<br/>targetAppId enum: "not running — will be launched on demand"
+    MCP->>B: tools/call create-fx-order {…, targetAppId: fx-sales}
+    Note over B: target not live but launchable →<br/>dispatch with null instanceId
+    B->>K: kernel.ingress {invocation, target: fx-sales}
+    K->>R: router.route {invocation}
+    R->>K: kernel.query.handlers → no live fx-sales
+    R->>S: launch (fin.Window.create / window.open)
+    activate S
+    S->>K: capabilities.register (live schemas) [request]
+    K-->>S: RegistrationAck
+    K->>B: capabilities.register (forwarded)
+    loop poll until live or deadline
+        R->>K: kernel.query.handlers {intent}
+    end
+    K-->>R: {handlers: [fx-sales/instance]}
+    R->>S: intent.raise {context, target: fx-sales}
+    S-->>R: response {status: QUOTED}
+    deactivate S
+    R-->>K: response
+    K-->>B: response
+    B-->>MCP: CallToolResult QUOTED — one call, app was launched mid-flight
+```
+
+Dev-browser caveat: `window.open` without a user gesture is popup-blocked, so step 6
+fails with an actionable error and the router window shows a click-to-launch card;
+the repeat call then follows the ordinary live-target flow. Under OpenFin the whole
+diagram runs in one call.
+
+## Resource lifecycle (demand-driven streaming)
+
+What to notice: the **data plane never touches the kernel** — listener counts,
+channel data and snapshot reads are point-to-point between bridge and app in both
+topologies. Producers do zero work while nobody is subscribed.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant App as fx-trader
+
+    MCP->>B: resources/subscribe fx://blotter
+    B-->>App: channel.listeners {count: 1} [publish, platform/channels/fx.blotter]
+    Note over App: 0→1 transition → producer starts
+    loop while subscribed
+        App-->>B: channel.data {rows} [publish]
+        B-->>MCP: notifications/resources/updated fx://blotter
+        MCP->>B: resources/read fx://blotter
+        B->>App: channel.snapshot [request]
+        App-->>B: snapshot {data, asOf}
+        B-->>MCP: contents (cache is the fallback if the app is slow)
+    end
+    MCP->>B: resources/unsubscribe fx://blotter
+    B-->>App: channel.listeners {count: 0}
+    Note over App: →0 transition → producer stops
+```
+
+### Subscription survival across provider loss
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant App as fx-trader
+
+    Note over App: app closes / crashes / deregisters
+    App--xB: (unregister or TTL eviction)
+    Note over B: subscription is bridge↔client state — kept ARMED
+    B-->>MCP: notifications/resources/updated (nudge)
+    MCP->>B: resources/read fx://blotter
+    B-->>MCP: error: "provider offline — subscriptions stay armed and will resume"
+    Note over App: app returns and re-registers
+    App->>B: capabilities.register (via kernel in kernel topology)
+    B-->>App: channel.listeners {count: 1} (replayed on re-registration)
+    Note over App: producer resumes
+    App-->>B: channel.data
+    B-->>MCP: notifications/resources/updated — stream resumed, no resubscribe
+```
+
+## Liveness and self-healing
+
+What to notice: `bridge.hello` heals "counterparty restarted" (session id changes);
+`bridge.resync` heals the one case hello cannot — evicted-while-actually-alive,
+where the session id never changed and the app still believes it is registered. In
+kernel topology the resync gets cheaper: the kernel answers from its own store.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as fx-trader (frozen tab)
+    participant K as Kernel
+    participant B as Bridge (.NET)
+
+    Note over App: browser freezes the background tab — heartbeats stop
+    Note over K: TTL sweep: no heartbeat in appTtlMs
+    K-->>B: capabilities.unregister (immediate, no bridge-TTL wait)
+    Note over App: tab thaws — app still believes it is registered
+    App-->>K: heartbeat [publish]
+    Note over K: unknown instance!
+    K-->>App: bridge.resync {instanceId} [publish, directed]
+    App->>K: capabilities.register (full set, idempotent)
+    K->>B: capabilities.register (forwarded)
+
+    Note over K,B: the same pattern one tier up:
+    B-->>K: bridge.resync {instanceId} [on unknown relayed heartbeat]
+    K->>B: capabilities.register — served from the kernel's store,<br/>the app is never woken
+```
+
+Related but distinct: `pagehide` sends a best-effort `capabilities.unregister`
+(~1s surface update, no TTL wait) and *suspends* the page's heartbeats/syncs so a
+back/forward-cached zombie can never re-register itself; `pageshow(persisted)`
+resumes deliberately.
+
+## Topic reference
+
+| Topic | Kind | Carries |
+|---|---|---|
+| `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister`, `bridge.resync` |
+| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages, bridge's `hello`/`resync`, `kernel.registry` |
+| `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
+| `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
+| `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |
+| `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response |
+| `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request) |
+| `platform/broadcast/<type>` | publish | FDC3-style context broadcast (e.g. `demo.fx.instrument`) |
+| `platform/replies/<instanceId>` | response/error | every correlated reply, addressed to the requester's private inbox |

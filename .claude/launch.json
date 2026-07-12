@@ -12,6 +12,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "-w", "fx-sales"],
       "port": 5174
+    },
+    {
+      "name": "platform-services",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "-w", "platform-services"],
+      "port": 5175
     }
   ]
 }

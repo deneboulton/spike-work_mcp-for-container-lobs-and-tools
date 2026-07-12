@@ -89,6 +89,10 @@ public sealed class WebSocketHubHandler(BusHub hub, ILogger<WebSocketHubHandler>
 
     private sealed class SocketMember(WebSocket socket) : IHubMember
     {
+        // Deliberately never disposed: no code touches AvailableWaitHandle, so this
+        // SemaphoreSlim owns no kernel handle and Dispose would reclaim nothing —
+        // while racing any DeliverAsync still in flight when the socket drops. The
+        // GC reclaims it with the member.
         private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         public Guid MemberId { get; } = Guid.NewGuid();
