@@ -16,15 +16,15 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > ([TASKS.md](TASKS.md) Stage 3) builds behind a seam so that migration is a leaf
 > change. Fuller statement in the README's "MCP spec status" section.
 >
-> **Single-revision policy (decision, 2026-07-12):** the repo implements exactly one
-> MCP revision at a time ([docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the
-> anchor). Wire-compat paths — bare results, token-less clients, old apps against a
-> new bridge — are *permanent features of the additive wire*, never "legacy". When
-> the 2026-07-28 migration happens: **tag the last complete 2025-11-25 state, migrate
-> behind the seams, and delete the old-revision shapes in the same commit** — the SDK
-> owns protocol-version negotiation; we do not carry parallel wire shapes. If a
-> transition ever does force temporary coexistence, both shapes get explicit
-> `[MCP <revision>]` labels in code and docs for its duration.
+> **Single-revision policy:** the repo implements exactly one MCP revision at a time
+> ([docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the anchor) and presents one
+> coherent current design — optional wire fields (annotations, icons, resource links,
+> the progress kind) are ordinary API design, absence meaning none, not versioning
+> affordances. When the 2026-07-28 migration happens: **tag the last complete
+> 2025-11-25 state, migrate behind the seams, and delete the old-revision shapes in the
+> same commit** — the SDK owns protocol-version negotiation; we do not carry parallel
+> wire shapes. If a transition ever does force temporary coexistence, both shapes get
+> explicit `[MCP <revision>]` labels in code and docs for its duration.
 
 The demo domain is FX trading — an order ticket populated via intents, and a trade
 blotter streamed as a subscribable MCP resource — but the point of the exercise is the
@@ -98,7 +98,7 @@ recorded with the why). Nothing here is a bug.
      not a window.
 
 2. **Inline SVG icon sanitization is the client's job — verify the production
-   client does it** (Batch 1 review, 2026-07-12). The bridge forwards registrant
+   client does it** (review note, 2026-07-12). The bridge forwards registrant
    icon `src` values (data-URI SVGs) verbatim per SEP-973; registrants are
    first-party today, but the production posture should confirm the consuming MCP
    client sanitizes or sandboxes SVG before inline render.
@@ -370,10 +370,10 @@ enforcement, resource lifecycle, MCP session handling) is indifferent to *who* a
 a bus request, so the adaptation is additive: new binding type + kernel forwarding,
 no re-architecture.
 
-### As built (v0.2, branch `kernel-topology`)
+### How the topology is wired
 
-The section above was the plan; this is what shipped. The bridge switches topology
-with `--Bridge:Topology=kernel` — same binary, same registry, same coordinator.
+The bridge switches topology with `--Bridge:Topology=kernel` — same binary, same
+registry, same coordinator.
 
 **Topic space additions** (`protocol/kernel.ts` ↔ `KernelMessages.cs`):
 
@@ -421,18 +421,18 @@ just works.
 **What didn't move**: the data plane. Channel data, snapshot reads and
 listener-count announcements stay point-to-point on the fabric — control plane
 through the orchestrator, data plane direct — so the kernel can never become a
-throughput bottleneck for streaming resources, and every round-2 behaviour
-(subscription survival, listener replay, demand-driven producers) works unchanged
-one tier up.
+throughput bottleneck for streaming resources, and every resource-resilience
+behaviour (subscription survival, listener replay, demand-driven producers) works
+unchanged one tier up.
 
-## Stage 3, Batch 1: annotations, icons, resource links
+## Tool annotations, icons, resource links
 
-Three additive MCP-surface features, each proven end to end (app → kernel → bridge →
-MCP client). All build on the C# SDK 1.4.1 surfaces directly — **no gaps found**:
-`Tool.Annotations`/`ToolAnnotations`, `Tool.Icons`/`Resource.Icons`/`Icon`, and the
-`ResourceLinkBlock` content block all exist with full 2025-11-25 support. Our wire
-records map onto them in exactly one place (`McpSurfaceMap` in the Server composition
-root), so `McpBridge.Core` keeps its zero dependency on the MCP SDK.
+Three features that enrich the MCP tool/resource surface. All build on the C# SDK
+1.4.1 surfaces directly: `Tool.Annotations`/`ToolAnnotations`,
+`Tool.Icons`/`Resource.Icons`/`Icon`, and the `ResourceLinkBlock` content block all
+have full 2025-11-25 support. Our wire records map onto them in exactly one place
+(`McpSurfaceMap` in the Server composition root), so `McpBridge.Core` keeps its zero
+dependency on the MCP SDK.
 
 - **Tool annotations** ride the *existing* registration wire as an optional field on
   `ToolDefinition` (TS zod + C# record). Because they are advisory metadata the bridge
@@ -453,7 +453,7 @@ root), so `McpBridge.Core` keeps its zero dependency on the MCP SDK.
   exists to protect: it still carries only *hints* (appId, intents, and now icons),
   never schemas — full-fidelity tools appear exclusively through live registration.
 
-- **Resource links in tool results (decision: a backward-compatible wrapper).** A
+- **Resource links in tool results (decision: an optional result wrapper).** A
   handler may return a `platform.toolResult` wrapper — `{ type, structured?,
   resourceLinks? }` — instead of a bare value, so a call can attach `resource_link`
   content blocks. The alternatives were rejected: putting links *inside* the structured
@@ -461,11 +461,13 @@ root), so `McpBridge.Core` keeps its zero dependency on the MCP SDK.
   `structuredContent`; a new envelope-level field would touch every transport. The
   namespaced `type` discriminator (matching the repo's discriminator convention) lets
   the bridge detect and unwrap the wrapper, validate the *structured* part against the
-  registered outputSchema, and map `resourceLinks` to SDK `ResourceLinkBlock`s — while
-  a bare result stays valid, so old apps and the request-tool path are untouched. The
-  wrapper is a pure wire convention interpreted only at the bridge; the kernel forwards
-  the correlated response verbatim, so no kernel-topology change was needed. One edge
-  is deliberate: a links-only wrapper (no `structured`) validates as `{}`, so it fails
+  registered outputSchema, and map `resourceLinks` to SDK `ResourceLinkBlock`s. A bare
+  result stays equally valid: the two shapes coexist because a handler with nothing to
+  link returns a plain value (ergonomics) and links simply cannot ride inside an
+  outputSchema-validated result — not for any versioning reason. The wrapper is a pure
+  wire convention interpreted only at the bridge; the kernel forwards the correlated
+  response verbatim, so no kernel-topology change is needed. One edge is deliberate: a
+  links-only wrapper (no `structured`) validates as `{}`, so it fails
   any non-trivial declared outputSchema — declaring an outputSchema is a promise to
   produce structured content, links or not. Demoed on
   `create-fx-order`: the trader desk links `fx://blotter`, the sales desk
@@ -476,10 +478,10 @@ icons are stable registration metadata, and resource links are ordinary content 
 They needed no `IInvocationDispatcher`-style seam beyond the single `McpSurfaceMap`
 mapping point.
 
-## Stage 3, Batch 2: progress narration + MCP logging channel
+## Progress narration and the MCP logging channel
 
-Two observability surfaces, both proven end to end in kernel topology. Both are
-*advisory*: they narrate, they never carry state, and their absence changes nothing.
+Two observability surfaces. Both are *advisory*: they narrate, they never carry state,
+and their absence changes nothing.
 
 - **Progress rides a new, non-terminal envelope kind (decision: `progress`, not a new
   topic).** A tool call over the kernel path is a chain of correlated requests
@@ -491,10 +493,9 @@ Two observability surfaces, both proven end to end in kernel topology. Both are
   its own correlation scheme, and would not unwind through the kernel's existing
   request-relay for free. The bus routes a `progress` frame to the pending request's
   optional `onProgress` sink and leaves the pending map untouched; a frame for an unknown
-  or already-settled request is dropped. This is the whole compatibility story — an old
-  counterparty never emits it, an old bus never recognises it (falls through to "no
-  handler for this reply-inbox topic" and drops it), and a caller that passed no sink
-  ignores it.
+  or already-settled request is dropped. Progress is advisory throughout: a call that
+  emits none simply has none relayed, and a caller that passed no sink ignores whatever
+  arrives — the frame is never load-bearing.
 
 - **Advisory means bounded, throttled, and dropped — never queued.** The router owns a
   `ProgressReporter` that makes the counter monotonic (MCP requires it), throttles
@@ -512,7 +513,7 @@ Two observability surfaces, both proven end to end in kernel topology. Both are
   about *hops*, and app-direct has none.
 
 - **Core-vs-Server split holds.** The neutral `InvocationProgress` shape lives in Core
-  and travels the seam (`IInvocationDispatcher`/`IToolCatalog` gained an optional
+  and travels the seam (`IInvocationDispatcher`/`IToolCatalog` carry an optional
   `IProgress<InvocationProgress>`); the mapping onto the SDK's `notifications/progress`
   lives only in the Server layer (`McpProgressRelay`), so `McpBridge.Core` keeps its zero
   MCP-SDK dependency — the same rule as `McpSurfaceMap`.
@@ -540,6 +541,24 @@ Two observability surfaces, both proven end to end in kernel topology. Both are
 
 Migration note (2026-07-28): progress and logging are stable spec features, not reshaped
 by the RC — no seam caveat beyond the normal Core-vs-Server discipline.
+
+## Lessons encoded in the wire design
+
+A few resilience rules live in the code because they are load-bearing invariants of the
+protocol, not optional polish. They are stated here as rules (the narratives that first
+surfaced them live in git history):
+
+- **Socket-scoped event guards** — a reconnecting transport scopes its close /
+  `Disconnected` handlers to the session that owns them, so a dying socket's late event
+  cannot tear down the fresh one.
+- **Structural `listChanged` comparison** — the registry emits `listChanged` only when
+  the tool/resource surface genuinely changed, so idempotent re-registration is silent.
+- **Serialized `type` discriminators** — every C#-originated control/channel record
+  serializes its discriminator (expression-bodied), or the peer silently drops the
+  message; the ControlPlane golden-JSON tests guard the whole class.
+- **`pagehide` suspension** — a page parked in the back/forward cache suspends its
+  heartbeats and syncs, so a bfcache zombie can never re-register a surface nobody can
+  see; `pageshow(persisted)` resumes deliberately.
 
 ## Dev & demo flow
 

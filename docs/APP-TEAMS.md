@@ -262,8 +262,9 @@ return toolResult(output, {                 // output is validated against outpu
 });
 ```
 
-Point the link at **your own** resource. It is purely additive and backward
-compatible: returning a bare value stays valid, and the bridge validates only the
+Point the link at **your own** resource. Returning a bare value is equally valid — the
+wrapper exists only because links cannot ride inside an `outputSchema`-validated result,
+so reach for it only when you have a link to attach. The bridge validates only the
 `structured` part against your `outputSchema`. One edge to know: a links-only wrapper
 (no `structured`) validates as `{}`, so it will fail any non-trivial declared
 `outputSchema` — declaring an `outputSchema` is a promise to produce structured
@@ -355,10 +356,10 @@ only backstop).
 
 ---
 
-## Coming soon (Stage 3 — planned, not yet shipped)
+## Planned capabilities
 
-The surface is growing. These are **planned** — do not code against them yet; this
-section (and the API above) updates in the same commit as each item lands:
+These are **planned** — do not code against them yet; this section (and the API above)
+updates in the same commit as each item lands:
 
 - **Elicitation** — the bridge asks the user to disambiguate handlers / consent to
   launch, capability-gated.

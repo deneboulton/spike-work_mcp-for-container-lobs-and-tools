@@ -129,11 +129,15 @@ public sealed record ResourceLink
 /// attach resource_link content blocks alongside its structured result. Mirrors the TS
 /// <c>ToolResultEnvelopeSchema</c>.
 ///
-/// Backward compatible: the bridge only unwraps a response payload whose "type" equals
-/// <see cref="TypeName"/> (see ToolCatalog); any other payload is treated as the bare
-/// structured result exactly as before. The discriminator is namespaced so it cannot
-/// collide with a domain result's own "type" field. <c>structured</c> — not the wrapper
-/// — is what gets validated against the tool's registered outputSchema.
+/// Two shapes exist for a real reason, not for versioning: a handler with no links
+/// returns a plain value (ergonomics), and links cannot ride inside an
+/// outputSchema-validated result — an <c>additionalProperties:false</c> outputSchema
+/// would reject them and they would pollute <c>structuredContent</c> — so the wrapper is
+/// the only place they can travel. The bridge unwraps a payload whose "type" equals
+/// <see cref="TypeName"/> (see ToolCatalog); any other payload IS the structured result.
+/// The discriminator is namespaced so it cannot collide with a domain result's own
+/// "type" field. <c>structured</c> — not the wrapper — is what gets validated against the
+/// tool's registered outputSchema.
 /// </summary>
 public sealed record ToolResultEnvelope
 {

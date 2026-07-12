@@ -81,11 +81,14 @@ export const TOOL_RESULT_TYPE = 'platform.toolResult';
  * Optional wrapper a tool handler may return INSTEAD of a bare result, so a tool call
  * can attach resource_link content blocks alongside its structured result.
  *
- * Backward compatible by construction: a handler that returns a bare value keeps
- * working — the bridge only unwraps a response payload carrying this exact `type`
- * discriminator, and validates `structured` (not the wrapper) against the tool's
- * registered outputSchema. The wrapper is a pure wire convention; the kernel forwards
- * the correlated response verbatim, so no kernel-topology change is needed to carry it.
+ * Two shapes exist for a real reason, not for versioning: a handler with no links
+ * returns a plain value (ergonomics), and links cannot ride inside an
+ * outputSchema-validated result (they would collide with `additionalProperties:false`
+ * and pollute `structuredContent`) — so the wrapper is the only place they can travel.
+ * The bridge unwraps a payload carrying this exact `type` discriminator and validates
+ * `structured` (not the wrapper) against the tool's registered outputSchema. The wrapper
+ * is a pure wire convention; the kernel forwards the correlated response verbatim, so no
+ * kernel-topology change is needed to carry it.
  */
 export const ToolResultEnvelopeSchema = z.object({
   type: z.literal(TOOL_RESULT_TYPE),

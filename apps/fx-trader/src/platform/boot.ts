@@ -120,8 +120,8 @@ function wireIntentHandlers(client: PlatformClient): void {
     // Hand the caller a resource_link to the blotter alongside the structured result:
     // the order is PENDING_APPROVAL, so an agent's natural next step is to subscribe to
     // fx://blotter and watch for the fill — this points it there without prior URI
-    // knowledge. Backward compatible: the bridge unwraps this, validates `output`
-    // against the registered outputSchema, and the structuredContent is unchanged.
+    // knowledge. The bridge unwraps this wrapper, validates `output` against the
+    // registered outputSchema, and surfaces the link as a resource_link content block.
     return toolResult(output, {
       resourceLinks: [
         {

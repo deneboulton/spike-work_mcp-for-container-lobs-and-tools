@@ -462,11 +462,11 @@ public sealed class BusConnection : IBusConnection
     /// Route an interim progress envelope to the still-pending request it correlates to,
     /// WITHOUT removing it from the pending map — progress is non-terminal, so the
     /// request keeps waiting for its real response/error. A frame whose request is
-    /// unknown (never tracked) or already settled (removed) is dropped harmlessly: this
-    /// is the compatibility guarantee that lets an old counterparty emit nothing and a
-    /// caller that passed no <c>onProgress</c> ignore whatever arrives. The sink runs on
-    /// the transport's receive path, so its own exceptions are swallowed rather than
-    /// tearing down delivery — advisory progress must never break the call it narrates.
+    /// unknown (never tracked) or already settled (removed) is dropped harmlessly, and a
+    /// caller that passed no <c>onProgress</c> ignores whatever arrives — progress is
+    /// advisory, never load-bearing. The sink runs on the transport's receive path, so
+    /// its own exceptions are swallowed rather than tearing down delivery — advisory
+    /// progress must never break the call it narrates.
     /// </summary>
     private void DeliverProgress(Envelope env)
     {

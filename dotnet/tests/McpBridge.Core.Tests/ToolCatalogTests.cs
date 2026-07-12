@@ -57,6 +57,7 @@ public class ToolCatalogTests
         var outcome = await catalogFor(bridgeBus).CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 1000000 }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.False(outcome.IsError);
@@ -81,6 +82,7 @@ public class ToolCatalogTests
         var outcome = await catalogFor(bridgeBus).CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "LONG", "notional": "big" }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);
@@ -98,6 +100,7 @@ public class ToolCatalogTests
         var outcome = await catalogFor(bridgeBus).CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);
@@ -111,7 +114,7 @@ public class ToolCatalogTests
         await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
         var (_, _, catalogFor) = Fixture();
 
-        var outcome = await catalogFor(bridgeBus).CallAsync("nope", null, CancellationToken.None);
+        var outcome = await catalogFor(bridgeBus).CallAsync("nope", null, progress: null, CancellationToken.None);
         Assert.True(outcome.IsError);
         Assert.Contains("unknown tool", outcome.Text);
     }
@@ -138,6 +141,7 @@ public class ToolCatalogTests
         var ambiguous = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null,
             CancellationToken.None);
         Assert.True(ambiguous.IsError);
         Assert.Contains("fx-sales", ambiguous.Text);
@@ -155,6 +159,7 @@ public class ToolCatalogTests
         var targeted = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5, "targetAppId": "fx-sales" }"""),
+            progress: null,
             CancellationToken.None);
         Assert.False(targeted.IsError);
         Assert.Equal("fx-sales", targeted.Structured!.Value.GetProperty("handledBy").GetString());
@@ -192,6 +197,7 @@ public class ToolCatalogTests
         var outcome = await catalogFor(bridgeBus).CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);
@@ -211,7 +217,7 @@ public class ToolCatalogTests
             ValueTask.FromResult<object?>(new { pair = "EURUSD", bid = 1.0841, ask = 1.0843 }));
 
         var outcome = await catalogFor(bridgeBus).CallAsync(
-            "get-fx-quote", Args("""{ "pair": "EURUSD" }"""), CancellationToken.None);
+            "get-fx-quote", Args("""{ "pair": "EURUSD" }"""), progress: null, CancellationToken.None);
 
         Assert.False(outcome.IsError);
         Assert.Equal(1.0841, outcome.Structured!.Value.GetProperty("bid").GetDouble());
@@ -265,6 +271,7 @@ public class ToolCatalogTests
         var outcome = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "GBPUSD", "side": "SELL", "notional": 5, "targetAppId": "fx-sales" }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.False(outcome.IsError);
@@ -287,6 +294,7 @@ public class ToolCatalogTests
         var outcome = await catalogFor(bridgeBus).CallAsync(
             "create-fx-order",
             Args("""{ "pair": "GBPUSD", "side": "SELL", "notional": 5, "targetAppId": "fx-sales" }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);
@@ -375,6 +383,7 @@ public class ToolCatalogTests
         var outcome = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.False(outcome.IsError);
@@ -416,6 +425,7 @@ public class ToolCatalogTests
         var outcome = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);
@@ -434,6 +444,7 @@ public class ToolCatalogTests
         var outcome = await catalog.CallAsync(
             "create-fx-order",
             Args("""{ "pair": "GBPUSD", "side": "SELL", "notional": 5, "targetAppId": "fx-mystery" }"""),
+            progress: null,
             CancellationToken.None);
 
         Assert.True(outcome.IsError);

@@ -10,9 +10,9 @@ import {
 } from '../src/index.js';
 
 /**
- * Wire-shape tests for the Stage 3 additive fields (tool annotations, icons, resource
- * links). These lock the TS contract that the C# golden-JSON tests mirror — if either
- * side drifts, one of the two suites fails.
+ * Wire-shape tests for the optional tool-metadata fields (tool annotations, icons,
+ * resource links). These lock the TS contract that the C# golden-JSON tests mirror — if
+ * either side drifts, one of the two suites fails.
  */
 describe('tool annotations + icons on the registration wire', () => {
   const baseTool = {
@@ -32,7 +32,7 @@ describe('tool annotations + icons on the registration wire', () => {
     expect(parsed.icons?.[0]?.src).toBe('data:image/svg+xml,<svg/>');
   });
 
-  it('keeps annotations/icons optional (old apps still validate)', () => {
+  it('keeps annotations/icons optional (omitting them still validates)', () => {
     const parsed = ToolDefinitionSchema.parse(baseTool);
     expect(parsed.annotations).toBeUndefined();
     expect(parsed.icons).toBeUndefined();

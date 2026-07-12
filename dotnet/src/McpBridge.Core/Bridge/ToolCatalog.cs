@@ -54,15 +54,12 @@ public interface IToolCatalog
 {
     IReadOnlyList<CatalogTool> List();
 
-    /// <summary>Execute a tool call (no progress narration — the pre-Stage-3 behaviour).</summary>
-    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct);
-
     /// <summary>
-    /// Execute a tool call, additionally surfacing interim hop narration through
+    /// Execute a tool call, surfacing interim hop narration through
     /// <paramref name="progress"/> (see <see cref="IInvocationDispatcher"/>): the Server
     /// layer supplies a sink so it can relay <c>notifications/progress</c> and MCP log
-    /// lines, and only the kernel topology ever reports through it. A null sink is exactly
-    /// the other overload.
+    /// lines, and only the kernel topology ever reports through it. Pass a null sink when
+    /// there is nothing to narrate to.
     /// </summary>
     Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct);
 }
@@ -124,9 +121,6 @@ public sealed class ToolCatalog(
             };
         }).ToList();
     }
-
-    public Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, CancellationToken ct) =>
-        CallAsync(name, arguments, progress: null, ct);
 
     public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
@@ -211,10 +205,10 @@ public sealed class ToolCatalog(
             // A handler may wrap its result to attach resource_link content blocks (e.g.
             // create-fx-order pointing the agent at the desk blotter). Unwrap first, so
             // outputSchema validation and structuredContent see the STRUCTURED result,
-            // not the envelope. A bare (unwrapped) result is NOT deprecated — it is the
-            // permanent wire-compat path for apps that attach no links (both shapes are
-            // current MCP 2025-11-25); everything below treats them identically once
-            // unwrapped.
+            // not the envelope. Both shapes are first-class: a handler with no links
+            // returns a plain value (ergonomics), and links cannot ride inside an
+            // outputSchema-validated result anyway — so the wrapper is the only place
+            // they can travel. Everything below treats the two identically once unwrapped.
             var (result, resourceLinks) = UnwrapResult(raw);
 
             // Outputs are a contract too: when the app registered an outputSchema, the
@@ -277,7 +271,7 @@ public sealed class ToolCatalog(
     /// carries the <see cref="ToolResultEnvelope.TypeName"/> discriminator it is a wrapper:
     /// return its <c>structured</c> (or an empty object if it only carried links) plus its
     /// links. Otherwise the payload IS the structured result and there are no links — the
-    /// backward-compatible path every pre-Stage-3 app takes.
+    /// plain-value path a handler with nothing to link takes.
     /// </summary>
     private static (JsonElement Result, IReadOnlyList<ResourceLink> Links) UnwrapResult(JsonElement raw)
     {

@@ -42,9 +42,9 @@ interface ToolSpecBase<In extends z.ZodType> {
   output?: z.ZodType;
   /** Bridge-enforced invocation deadline (ms). */
   timeoutMs?: number;
-  /** Optional MCP behaviour hints (readOnly/destructive/idempotent/openWorld). Additive; safe to omit. */
+  /** Optional MCP behaviour hints (readOnly/destructive/idempotent/openWorld); absence = no hint. */
   annotations?: ToolAnnotations;
-  /** Optional branding icons (SEP-973). Additive; safe to omit. */
+  /** Optional branding icons (SEP-973); absence = no icon. */
   icons?: Icon[];
 }
 
@@ -69,7 +69,7 @@ export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'lo
   name: string;
   description?: string;
   mimeType?: string;
-  /** Optional branding icons (SEP-973). Additive; safe to omit. */
+  /** Optional branding icons (SEP-973); absence = no icon. */
   icons?: Icon[];
 }
 
@@ -77,8 +77,9 @@ export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'lo
  * Build a tool result that carries MCP resource_link content blocks alongside the
  * structured result. Return this from an intent listener or request-tool handler when
  * the caller should be pointed at a resource to read/subscribe next (e.g. an order
- * handler returning the desk's blotter URI). Returning a bare value stays valid — this
- * is purely additive.
+ * handler returning the desk's blotter URI). A handler with nothing to link just returns
+ * a plain value — the wrapper exists only because links cannot ride inside an
+ * outputSchema-validated result.
  */
 export function toolResult(structured: unknown, options: { resourceLinks?: ResourceLink[] } = {}): ToolResultEnvelope {
   return {

@@ -43,8 +43,8 @@ export interface RequestOptions {
   /**
    * Interim, non-terminal progress for this request. Invoked once per
    * {@link MessageKind.Progress} envelope the responder emits (see reportProgress),
-   * and never after the request settles. Optional and additive: omit it and the
-   * request behaves exactly as before, progress frames arriving for it are dropped.
+   * and never after the request settles. Optional: omit it when you want no narration —
+   * progress is advisory, so frames arriving for a request with no sink are dropped.
    */
   onProgress?: (payload: unknown) => void;
 }
@@ -399,9 +399,9 @@ export class PlatformBus {
     if (!correlationId) return;
     const pending = this.pending.get(correlationId);
     // Unknown or late (arriving after the request already settled and was removed) —
-    // drop harmlessly. This is the compatibility guarantee: progress for a request we
-    // no longer track, or never tracked, is a no-op, not an error. Crucially we do NOT
-    // touch the pending map here — progress must never settle the request.
+    // drop harmlessly. Progress for a request we no longer track, or never tracked, is a
+    // no-op, not an error: it is advisory, never load-bearing. Crucially we do NOT touch
+    // the pending map here — progress must never settle the request.
     if (!pending?.onProgress) return;
     try {
       pending.onProgress(env.payload);
