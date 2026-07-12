@@ -33,9 +33,14 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 
 - **Wire discipline**: every message shape exists twice — TS zod
   (`packages/interop/src/protocol`) and C# records
-  (`dotnet/src/McpBridge.Core/Protocol`) — with golden-JSON compat tests both
-  ways. Everything new must be additive/optional: old apps ↔ new bridge in both
-  directions.
+  (`dotnet/src/McpBridge.Core/Protocol`) — with golden-JSON parity tests both
+  ways, so the two languages never drift.
+- **Target end state discipline**: the repo presents one coherent current design.
+  Breaking wire changes are fine — update every in-repo app/test in the same commit.
+  Optional fields are API design, not versioning. Milestone states are preserved by
+  tags, so never keep code or write docs to preserve/narrate history; docs describe
+  the end state, never the journey. Spec migrations: tag the last old-revision state,
+  migrate behind the seams, delete old shapes in the same commit.
 - C# payload records with discriminators need a **serialized `type` property**
   (expression-bodied) — a missing discriminator means silently dropped messages.
 - **Prod-like .NET**: dispose everything ownable; named delegates on events you
@@ -51,17 +56,13 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 - Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): stable =
   2025-11-25 on SDK 1.4.1; the 2026-07-28 RC reshapes tasks/elicitation/sampling —
   build those behind our own seams so migration is a leaf change.
-- **Spec-version labeling discipline**: everything in this repo implements exactly
-  ONE MCP revision (currently 2025-11-25 — docs/SPEC-COVERAGE.md is the anchor).
-  Never label wire-compat paths (bare results, token-less clients, old apps against
-  a new bridge) "legacy" — they are permanent product features of the additive wire,
-  not deprecated code. If a spec migration ever forces two shapes of the same
-  feature to coexist, label BOTH with their revision (e.g. `[MCP 2025-11-25]` /
-  `[MCP 2026-07-28]`) in code comments and docs — but prefer not to coexist at all:
-  **migration policy is tag-then-delete** — tag the last complete old-revision
-  state (e.g. `vX.Y-mcp-2025-11-25`), migrate behind the existing seams, and delete
-  the old-revision shapes in the same migration commit. Protocol-version
-  negotiation is the SDK's job; we do not maintain parallel wire shapes.
+- **One MCP revision at a time**: everything in this repo implements exactly ONE MCP
+  revision (currently 2025-11-25 — docs/SPEC-COVERAGE.md is the anchor). When a
+  migration forces two shapes of the same feature to coexist temporarily, label BOTH
+  with their revision (e.g. `[MCP 2025-11-25]` / `[MCP 2026-07-28]`) in code and docs
+  for that duration — but the Target end state rule above prefers not to coexist:
+  tag-then-delete. Protocol-version negotiation is the SDK's job; we do not maintain
+  parallel wire shapes.
 
 ## Build / test / run gotchas
 

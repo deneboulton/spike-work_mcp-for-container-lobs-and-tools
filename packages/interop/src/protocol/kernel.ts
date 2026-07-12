@@ -112,10 +112,9 @@ export const INVOCATION_PROGRESS_TYPE = 'invocation.progress';
  *
  * Progress is deliberately ADVISORY, never load-bearing: emitters bound and throttle
  * it (see ProgressReporter), the bus drops it rather than queueing under back-pressure,
- * and a client that sent no `progressToken` sees exactly today's behaviour because the
- * bridge simply never relays it. Because it is a distinct, additive envelope kind, an
- * old router/kernel that never emits it — or an old bridge that never consumes it —
- * stays fully compatible.
+ * and a client that sent no `progressToken` gets no narration because the bridge simply
+ * never relays it. It rides its own non-terminal envelope kind, emitted and relayed only
+ * by the router/kernel/bridge.
  */
 export const InvocationProgressSchema = z.object({
   type: z.literal(INVOCATION_PROGRESS_TYPE),

@@ -44,8 +44,10 @@ public static class MessageKind
     /// Interim, NON-terminal update for an in-flight request. Correlated exactly like a
     /// response (CorrelationId = the request Id) and delivered to the requester's reply
     /// inbox, but it does not settle the pending request. Progress narration rides this
-    /// kind (Stage 3). Additive: a peer that never emits it, or never recognises it,
-    /// behaves exactly as before — the bridge only ever RECEIVES it (see BusConnection).
+    /// kind. It is optional by design because it is advisory: zero or more frames may
+    /// precede the one terminal reply, and a call that wants no narration simply receives
+    /// none. Only the router/kernel/bridge emit and relay it; the bridge only ever
+    /// RECEIVES it (see BusConnection).
     /// </summary>
     public const string Progress = "progress";
 }

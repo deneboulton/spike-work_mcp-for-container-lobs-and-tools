@@ -340,9 +340,9 @@ export class KernelControlPlane {
     // frames on this request's correlation; we forward each one up the SAME ingress
     // correlation to the satellite (the bridge), correlated to ITS request id. The
     // kernel is a pure conduit here — it adds no frames of its own and re-uses the
-    // router's throttling/bounding. Old routers simply never emit these, so the
-    // relay is dormant with no compatibility cost, and the −250ms hop margin is
-    // unaffected (progress never extends a deadline).
+    // router's throttling/bounding. Progress is advisory: a call that emits none leaves
+    // the relay idle, and the −250ms hop margin is unaffected (progress never extends a
+    // deadline).
     const routeRequest: RouterRoute = { type: 'router.route', invocation };
     const budget = (invocation.timeoutMs ?? 10_000) - 250;
     return this.bus.request(KernelTopics.routerRoute, routeRequest, {

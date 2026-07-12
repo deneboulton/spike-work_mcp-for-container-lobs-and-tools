@@ -59,7 +59,7 @@ orchestration happen.
 | `apps/platform-services` | Kernel + Interop Router windows (one Vite server, two pages) + `public/app-registry.json` (the hosted app registry) |
 | `dotnet/src/McpBridge.Core` | Registry, invocation dispatchers, resource coordination, bus + protocol (mirrors the TS wire contracts) |
 | `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP streamable HTTP at `/mcp`, dev bus hub at `/bus`, health endpoints |
-| `dotnet/tests` | xUnit suite (wire compat, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
+| `dotnet/tests` | xUnit suite (TS↔C# wire parity, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
 | `manifests/` | OpenFin application manifests (fx-trader, platform-kernel, interop-router) |
 
 ## Prerequisites
@@ -104,7 +104,7 @@ Ties three MCP primitives together in one hop — a tool call hands back a resou
 subscribe to:
 
 1. `create-fx-order` `{ "pair": "EURUSD", "side": "BUY", "notional": 5000000 }`. The
-   result now carries **two** content blocks: the usual text/`structuredContent`
+   result carries **two** content blocks: the usual text/`structuredContent`
    (`{ "orderId": "ORD-…", "status": "PENDING_APPROVAL", … }`) **and** a
    `resource_link` pointing at `fx://blotter` (name *"FX trade blotter"*). The agent
    never had to know that URI a priori — the desk told it where the fill will land.
@@ -121,7 +121,7 @@ The sales desk does the same with its own resource: `create-fx-order`
 
 #### Reading tool annotations (permission hints)
 
-`tools/list` now carries MCP **annotations** the client uses to decide how much
+`tools/list` carries MCP **annotations** the client uses to decide how much
 friction a call deserves:
 
 - `get-fx-quote` → `readOnlyHint: true, idempotentHint: true` — a client may run it
@@ -200,7 +200,7 @@ progress 4 — raising CreateFxOrder → fx-sales
 ```
 
 then the ordinary `QUOTED` result. Progress is advisory — send no token and the call
-behaves exactly as before (no progress, same result). App-direct topology emits none
+runs identically (no progress, same result). App-direct topology emits none
 by design (no launch, no hops).
 
 #### Turning on the MCP logging channel

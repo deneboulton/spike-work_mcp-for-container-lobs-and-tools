@@ -34,15 +34,20 @@ public interface IBusConnection : IAsyncDisposable
     /// <summary>Fire-and-forget publish; buffered (bounded) while reconnecting.</summary>
     void Publish(string topic, object? payload);
 
-    /// <summary>Request/response with a hard deadline. Fails fast when disconnected.</summary>
+    /// <summary>
+    /// Convenience overload for the common case with no progress sink — most callers
+    /// (intent raises, request tools, snapshot reads) never narrate. Forwards to the
+    /// full overload with a null sink.
+    /// </summary>
     Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, CancellationToken ct);
 
     /// <summary>
-    /// Request/response as above, plus an optional sink for interim
-    /// <see cref="MessageKind.Progress"/> frames correlated to this request. The sink
-    /// fires zero or more times before the request settles and never after. Additive:
-    /// pass a null <paramref name="onProgress"/> for exactly the old behaviour, and
-    /// progress frames for a request no one is tracking are dropped harmlessly.
+    /// Request/response with a hard deadline (fails fast when disconnected), plus an
+    /// optional sink for interim <see cref="MessageKind.Progress"/> frames correlated to
+    /// this request. The sink fires zero or more times before the request settles and
+    /// never after; a null <paramref name="onProgress"/> means no narration, and progress
+    /// frames for a request no one is tracking are dropped harmlessly (progress is
+    /// advisory — see BusConnection).
     /// </summary>
     Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, Action<JsonElement>? onProgress, CancellationToken ct);
 }

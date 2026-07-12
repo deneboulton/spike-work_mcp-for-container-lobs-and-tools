@@ -36,7 +36,7 @@ public interface IInvocationDispatcher
     /// topology has hops to narrate, so only <see cref="KernelIngressDispatcher"/> ever
     /// reports; <see cref="DirectInvocationDispatcher"/> ignores it by design (app-direct
     /// raises the intent itself — there is no launch, no router, nothing to report). A
-    /// null sink, or a caller that never wired one, is the exact pre-progress behaviour.
+    /// null sink, or a caller that never wired one, simply gets no narration.
     /// </summary>
     Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct);
 }

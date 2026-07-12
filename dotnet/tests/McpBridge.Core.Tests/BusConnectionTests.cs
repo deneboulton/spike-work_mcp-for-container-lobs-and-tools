@@ -129,7 +129,7 @@ public class BusConnectionTests
             return ValueTask.FromResult<object?>("ok");
         });
 
-        // The compatibility guarantee: progress neither throws nor blocks the settle.
+        // Progress is advisory: a frame with no tracker neither throws nor blocks the settle.
         var reply = await a.RequestAsync("t/x", new { }, null, CancellationToken.None);
         Assert.Equal("ok", reply.GetString());
     }

@@ -233,8 +233,8 @@ describe('PlatformBus', () => {
       return 'ok';
     });
 
-    // The compatibility guarantee: progress is advisory, so it neither throws nor
-    // interferes with the request settling normally.
+    // Progress is advisory, so a frame with no tracker neither throws nor interferes
+    // with the request settling normally.
     await expect(a.request('t/x', {})).resolves.toBe('ok');
   });
 

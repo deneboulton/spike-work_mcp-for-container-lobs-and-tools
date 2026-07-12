@@ -4,8 +4,8 @@ using McpBridge.Core.Protocol;
 namespace McpBridge.Core.Tests;
 
 /// <summary>
-/// Wire-compatibility tests: the .NET side must produce and consume exactly the JSON
-/// the TypeScript side does (packages/interop/src/protocol). If these fail, the two
+/// Cross-language wire-parity tests: the .NET side must produce and consume exactly the
+/// JSON the TypeScript side does (packages/interop/src/protocol). If these fail, the two
 /// halves of the platform have drifted apart.
 /// </summary>
 public class ProtocolJsonTests
