@@ -14,6 +14,20 @@ validation at every boundary). [docs/FLOWS.md](docs/FLOWS.md) has the sequence a
 flow diagrams — registration, tool calls hop by hop, launch-on-intent, resource
 streaming, and the self-healing flows.
 
+## MCP spec status — read before extending
+
+Built against the current stable MCP revision **2025-11-25**
+(`ModelContextProtocol.AspNetCore` 1.4.1 supports it fully). The next revision,
+**2026-07-28**, is a **locked release candidate** (final 28 July 2026) that reshapes
+features on our roadmap: **tasks** move from experimental core to an official
+extension, and server-initiated flows (**elicitation**, **sampling**) become
+stateless *Multi Round-Trip Requests* (SEP-2322). The C# SDK already tracks it as
+`v2.0.0-preview.1`.
+
+House rule: build new MCP features on 1.4.1 now, but behind our own seams (the
+`IInvocationDispatcher` discipline) so the wire migration is a leaf change. The
+Stage 3 plan in [TASKS.md](TASKS.md) carries this warning per item.
+
 ## Two topologies, one protocol
 
 | | **app-direct** (v0.1) | **kernel** (v0.2) |

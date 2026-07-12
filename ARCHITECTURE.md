@@ -8,6 +8,14 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > [docs/FLOWS.md](docs/FLOWS.md) — this document is the *why*, that one is the
 > *what moves when*.
 
+> **⚠️ MCP spec status:** built against stable revision **2025-11-25** (C# SDK
+> 1.4.1, full support). The **2026-07-28 revision** — a locked release candidate,
+> final 28 July 2026 — reshapes tasks (→ official extension) and server-initiated
+> elicitation/sampling (→ stateless Multi Round-Trip Requests, SEP-2322); the C#
+> SDK tracks it as `v2.0.0-preview.1`. Every planned MCP-feature adoption
+> ([TASKS.md](TASKS.md) Stage 3) builds behind a seam so that migration is a leaf
+> change. Fuller statement in the README's "MCP spec status" section.
+
 The demo domain is FX trading — an order ticket populated via intents, and a trade
 blotter streamed as a subscribable MCP resource — but the point of the exercise is the
 **wiring**: registration workflows, interop abstractions, and production-grade
