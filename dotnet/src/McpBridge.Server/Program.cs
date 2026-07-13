@@ -196,9 +196,16 @@ builder.Services
             TimeSpan.FromMilliseconds(bridgeOptions.ProgressThrottleMs),
             relayLog);
 
+        // Human-in-the-loop seam for this call: multi-provider disambiguation and
+        // launch consent. The gate self-gates on the client's declared elicitation
+        // capability, so a headless client transparently falls back to fail-fast /
+        // auto-launch — the catalog never learns which happened. Bound to THIS call's
+        // McpServer so the elicitation round trip rides the same session (see McpElicitationGate).
+        var gate = new McpElicitationGate(ctx.Server);
+
         logForwarder.ToolDispatched(ctx.Params.Name);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, ct);
+        var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct);
         var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
         // Text block first, then any resource_link blocks the handler attached: an agent
