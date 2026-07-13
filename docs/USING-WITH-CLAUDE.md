@@ -134,11 +134,18 @@ off two extra tricks.
   `fx-sales`. The sales desk **auto-quotes**: instead of `PENDING_APPROVAL` you get
   `QUOTED` immediately (no approval loop — sales just prices it), plus a link to the
   sales desk's own RFQ log (`fx://sales/rfqs`).
+  If neither you nor Claude names a desk, what happens depends on the client: clients
+  that support MCP **elicitation** (MCP Inspector does) pop a small **pick dialog** —
+  "fx-trader (running)" / "fx-sales (not running — will be launched)" — and the call
+  proceeds with your choice; clients that don't get an error listing the candidate
+  desks, and Claude simply retries with `targetAppId` set.
 - **Launch-on-intent.** If the sales desk **isn't open**, the platform can *open it for
-  you* when Claude targets it. In the container this is fully automatic — the window
-  opens, registers, and the call completes in one go. (In a plain dev browser, popup
-  blockers can get in the way; the platform shows a one-click **Launch fx-sales** card
-  and tells Claude exactly what happened — click it and retry.)
+  you* when Claude targets it. On an elicitation-capable client you're **asked first**
+  ("fx-sales isn't running — launch it?"); decline and nothing opens. Elsewhere the
+  launch is automatic. In the container the launch itself is fully automatic — the
+  window opens, registers, and the call completes in one go. (In a plain dev browser,
+  popup blockers can get in the way; the platform shows a one-click **Launch fx-sales**
+  card and tells Claude exactly what happened — click it and retry.)
 
 So "the desk isn't running" isn't necessarily a dead end — the platform may just start
 it on demand.

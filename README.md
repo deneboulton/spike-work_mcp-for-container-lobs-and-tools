@@ -222,6 +222,32 @@ tool, subscribe a resource, run the launch call above. Each lifecycle event arri
 Default level is `warning` (quiet until you opt in). The per-envelope hot paths stay
 silent by design — this is lifecycle narration, not a packet trace.
 
+#### Being asked instead of erroring: elicitation (pick a desk, consent to a launch)
+
+When your MCP client supports **elicitation** (MCP Inspector does), two moments that
+used to be errors or silent actions become questions — *inside* the tool call:
+
+1. **Ambiguity → a pick dialog.** With both desks providing `create-fx-order`
+   (both running, or fx-sales merely launchable in kernel topology), call it with
+   **no `targetAppId`**. Instead of the fail-fast error, Inspector pops a
+   single-select — *"fx-trader (running)"* / *"fx-sales (not running — will be
+   launched)"* — and the call proceeds with your pick exactly as if you had passed
+   `targetAppId`. Decline the dialog and the call returns a clean error ("the user
+   declined to choose an app…") without dispatching anything.
+2. **Launch → a consent dialog.** In the kernel topology, target (or pick)
+   `fx-sales` while it has no window. Before launching, the bridge asks —
+   *"'fx-sales' isn't running. Launch it to handle 'create-fx-order'?"* Accept and
+   the launch-on-intent flow runs as usual (progress narration and all); decline
+   and you get "the user declined to launch 'fx-sales'…" and no window opens.
+
+The honest caveat: this is **capability-gated**, not required. A headless or
+minimal client that doesn't declare the `elicitation` capability keeps exactly the
+old behaviour — ambiguous calls fail fast with the candidate list (retry with
+`targetAppId`), and launches proceed automatically. Human think-time in a dialog is
+never charged against the app-invocation timeout — the deadline starts when the
+dialog resolves. Diagram: FLOWS.md "Elicitation inside a tool call"; design:
+ARCHITECTURE "Elicitation: ambiguity and launch consent".
+
 ### Script reference
 
 | Script | What it runs |
@@ -231,7 +257,7 @@ silent by design — this is lifecycle narration, not a packet trace.
 | `npm run bridge` / `npm run bridge:kernel` | just the bridge, app-direct / kernel |
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
-| `npm test` / `dotnet test dotnet` | 67 vitest / 75 xunit |
+| `npm test` / `dotnet test dotnet` | 67 vitest / 86 xunit |
 
 ## Run in the OpenFin container
 
@@ -272,8 +298,10 @@ apps, launchable apps, MCP sessions).
   transition and stop at 0; MCP subscriptions *survive provider loss* ("stay armed")
   and streams resume without resubscribing when the app returns.
 - **Multi-app intent resolution**: two live apps with the same tool → `targetAppId`
-  enum + fail-fast on ambiguity; the kernel topology extends the same enum with
-  *launchable* candidates from the hosted app registry.
+  enum; ambiguous calls get an elicitation **pick dialog** on clients that declare
+  the capability, and fail fast with candidates on clients that don't; the kernel
+  topology extends the same enum with *launchable* candidates from the hosted app
+  registry (launch behind a consent dialog under the same capability gate).
 - **Launch-on-intent**: registry-declared latent capability → router opens the view →
   waits for its LIVE registration (the registry is a routing hint, never a schema
   contract) → raises → the pending MCP call completes.

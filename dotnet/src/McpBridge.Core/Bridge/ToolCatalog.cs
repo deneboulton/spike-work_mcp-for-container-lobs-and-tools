@@ -60,8 +60,15 @@ public interface IToolCatalog
     /// layer supplies a sink so it can relay <c>notifications/progress</c> and MCP log
     /// lines, and only the kernel topology ever reports through it. Pass a null sink when
     /// there is nothing to narrate to.
+    ///
+    /// <paramref name="gate"/> is the human-in-the-loop seam (see
+    /// <see cref="IInteractionGate"/>): when several apps can handle a call and none was
+    /// targeted, or when a resolved target is a launchable-but-closed app, the catalog
+    /// asks the user through it. A gate that reports "unsupported" (a headless client, or
+    /// <see cref="NullInteractionGate"/>) makes both cases fall back to the historical
+    /// non-interactive behaviour — fail-fast with candidates, and automatic launch.
     /// </summary>
-    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct);
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct);
 }
 
 public sealed class ToolCatalog(
@@ -122,7 +129,7 @@ public sealed class ToolCatalog(
         }).ToList();
     }
 
-    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, CancellationToken ct)
+    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct)
     {
         var providers = GroupByName().FirstOrDefault(g => g.Name == name).Providers;
         if (providers is null || providers.Count == 0)
@@ -146,6 +153,36 @@ public sealed class ToolCatalog(
         }
 
         var latents = LatentsFor(providers);
+        var candidateCount = providers.Count + latents.Count;
+
+        // (a) Ambiguity resolution. Several apps can handle this call and none was named.
+        // If the client declared the elicitation capability the gate asks the user to pick
+        // — a titled single-select of live + launchable candidates — and we proceed as if
+        // that pick had been passed as targetAppId. If it cannot elicit (headless client,
+        // or NullInteractionGate) the gate reports Unsupported and we take the EXACT
+        // historical path: fail fast with the candidate list. That capability-gated
+        // degradation is the whole design — an agent that can't show a dialog still gets a
+        // deterministic, machine-readable error telling it to retry with a target.
+        if (targetAppId is null && candidateCount > 1)
+        {
+            var pick = await gate.PickCandidateAsync(
+                $"More than one app can handle '{name}'. Which should handle this call?",
+                BuildCandidates(providers, latents),
+                ct).ConfigureAwait(false);
+            switch (pick.Result)
+            {
+                case PickResult.Picked:
+                    targetAppId = pick.PickedId; // fall through to the ordinary targeted path
+                    break;
+                case PickResult.Declined:
+                    return Error($"the user declined to choose an app to handle '{name}', so the call was not made.");
+                default: // Unsupported → today's fail-fast with candidates
+                    return Error(
+                        $"multiple apps can handle '{name}': {DescribeCandidates(providers, latents)}. " +
+                        $"Call again with '{TargetAppIdArg}' set to one of them.");
+            }
+        }
+
         Provider provider;
         string? targetInstanceId;
         if (targetAppId is not null)
@@ -172,16 +209,12 @@ public sealed class ToolCatalog(
                     $"candidates: {DescribeCandidates(providers, latents)}");
             }
         }
-        else if (providers.Count == 1)
-        {
-            provider = providers[0];
-            targetInstanceId = provider.App.InstanceId;
-        }
         else
         {
-            return Error(
-                $"multiple apps can handle '{name}': {DescribeCandidates(providers, latents)}. " +
-                $"Call again with '{TargetAppIdArg}' set to one of them.");
+            // Unambiguous: exactly one candidate total (a single live provider, no
+            // launchable latents — anything more entered the elicitation branch above).
+            provider = providers[0];
+            targetInstanceId = provider.App.InstanceId;
         }
 
         var validationError = Validate(provider.Tool.InputSchema, args);
@@ -190,6 +223,33 @@ public sealed class ToolCatalog(
             return Error($"arguments failed the tool's registered schema: {validationError}");
         }
 
+        // (b) Launch consent. The resolved target is a launchable-but-closed app (a null
+        // instance only ever comes from a latent match). With elicitation we ask before
+        // opening a window; a decline is a clean structured error, not a launch. Without
+        // the capability the gate reports Unsupported and we proceed to dispatch exactly
+        // as before — the kernel's Interop Router launches on demand, today's behaviour.
+        // Deliberately AFTER argument validation: a call that would be rejected anyway
+        // must never cost the user a consent dialog (or an app launch).
+        if (targetInstanceId is null)
+        {
+            var launchAppId = targetAppId!; // guaranteed set: a null instance implies a latent match
+            var confirm = await gate.ConfirmAsync(
+                $"'{launchAppId}' isn't running. Launch it to handle '{name}'?", ct).ConfigureAwait(false);
+            if (confirm == ConfirmResult.Declined)
+            {
+                return Error($"the user declined to launch '{launchAppId}', so '{name}' was not run.")
+                    with { AnsweredBy = launchAppId };
+            }
+            // Confirmed or Unsupported → fall through and dispatch (launch proceeds).
+        }
+
+        // Timeout sequencing (the reason elicitation is awaited ABOVE this line, not
+        // below it): the invocation deadline is a budget for the APP to answer, and it
+        // only begins ticking when the dispatcher starts the bus request inside
+        // DispatchAsync. Because every gate call is awaited before we get here, arbitrary
+        // human think-time (picking a desk, confirming a launch) is spent entirely outside
+        // that budget — a person mulling a dialog can never cause the app-invocation to
+        // time out. The deadline clock effectively (re)starts here, post-elicitation.
         var timeout = TimeSpan.FromMilliseconds(provider.Tool.TimeoutMs ?? options.DefaultToolTimeoutMs);
         try
         {
@@ -305,6 +365,22 @@ public sealed class ToolCatalog(
         foreach (var l in latents)
             foreach (var icon in l.Icons ?? []) Add(icon);
         return merged;
+    }
+
+    /// <summary>
+    /// The candidate list for an ambiguity elicitation: every live provider (running)
+    /// then every launchable latent (not running — will be launched), in the same order
+    /// as the targetAppId enum. Id is the appId the catalog routes on; Label is the
+    /// human string the client renders in its picker.
+    /// </summary>
+    private static IReadOnlyList<InteractionCandidate> BuildCandidates(List<Provider> providers, List<LaunchableApp> latents)
+    {
+        var candidates = new List<InteractionCandidate>(providers.Count + latents.Count);
+        foreach (var p in providers)
+            candidates.Add(new InteractionCandidate(p.App.AppId, $"{p.App.AppId} (running)"));
+        foreach (var l in latents)
+            candidates.Add(new InteractionCandidate(l.AppId, $"{l.AppId} (not running — will be launched)"));
+        return candidates;
     }
 
     private static string DescribeCandidates(List<Provider> providers, List<LaunchableApp> latents) =>

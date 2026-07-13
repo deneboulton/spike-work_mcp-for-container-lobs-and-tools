@@ -34,13 +34,19 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
    fill. Instead, follow the `resource_link` the result hands back (`fx://blotter`),
    subscribe or read it, and learn the *real* outcome (`FILLED` or `REJECTED`) from
    there before telling the user anything settled.
-4. **On `AMBIGUOUS_HANDLER`, pass `targetAppId`.** If a call is ambiguous, the error
-   lists candidates (e.g. `fx-trader`, `fx-sales`). Ask the user which desk, or infer
-   from context, then retry with `targetAppId` set.
+4. **Ambiguity: expect a pick dialog, or pass `targetAppId`.** If several desks can
+   handle a call and no target is named, clients that support MCP elicitation show
+   the user a pick dialog and the call proceeds with their choice — nothing for you
+   to do. If the user declines the dialog, the call errors with "user declined";
+   respect that, don't retry unasked. On clients without elicitation the call fails
+   fast listing candidates (e.g. `fx-trader`, `fx-sales`) — ask the user which desk,
+   or infer from context, then retry with `targetAppId` set.
 5. **`fx-sales` may be launchable-but-closed.** Targeting `fx-sales` when it isn't
-   running may launch it on demand. In a dev browser this can surface an actionable
-   error asking for a one-click launch — relay that to the user and retry; don't treat
-   it as a hard failure.
+   running may launch it on demand. On elicitation-capable clients the user is asked
+   for consent first — a decline comes back as "user declined to launch"; treat it as
+   the user's answer, not a failure. In a dev browser a launch can also surface an
+   actionable error asking for a one-click launch — relay that to the user and retry;
+   don't treat it as a hard failure.
 6. **The sales desk behaves differently.** `create-fx-order` targeted at `fx-sales`
    auto-quotes and returns `QUOTED` (no approval loop), with a link to
    `fx://sales/rfqs`.

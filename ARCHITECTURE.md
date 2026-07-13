@@ -542,6 +542,58 @@ and their absence changes nothing.
 Migration note (2026-07-28): progress and logging are stable spec features, not reshaped
 by the RC — no seam caveat beyond the normal Core-vs-Server discipline.
 
+## Elicitation: ambiguity and launch consent
+
+Two moments in a tool call used to be resolved without the human: an ambiguous
+multi-provider call failed fast with the candidate list, and a call targeting a
+launchable-but-closed app just launched it. With MCP elicitation (2025-11-25,
+SEP-1330 shapes) both become a question to the user — *inside* the same
+`tools/call` round trip. Three decisions shape the implementation:
+
+- **A capability-gated degradation ladder, not a new requirement.** Whether the
+  bridge may ask is decided per session by the client's declared `elicitation`
+  capability. A client that declared it gets the interactive tier: a titled
+  single-select of candidates ("fx-trader (running)", "fx-sales (not running —
+  will be launched)") on ambiguity, and an accept/decline consent before any
+  launch. A client that didn't — headless scripts, minimal agents — gets **exactly
+  the historical behaviour**: fail-fast-with-candidates (retry with
+  `targetAppId`), and automatic launch. Nothing new is demanded of any client;
+  the surface degrades along capability, which is also why a resolver dialog can
+  never pop for a headless call (the standing rule from the Stage 4 design
+  feedback). A decline at either dialog is a clean structured error and nothing
+  dispatches.
+
+- **The `IInteractionGate` seam (Core) with the SDK mapping in Server.** ToolCatalog
+  expresses the need neutrally — `PickCandidateAsync(prompt, candidates)` /
+  `ConfirmAsync(prompt)` returning picked/declined/**unsupported** — and never sees
+  the MCP SDK; `McpElicitationGate` (Server, constructed per call around that
+  session's `McpServer`, the `McpProgressRelay` pattern) does the capability check
+  and maps onto `ElicitAsync` with a SEP-1330 titled single-select enum
+  (`oneOf: [{const, title}]`). "Unsupported" is a *result*, not an exception, so
+  the no-capability path costs one property check and no wire traffic
+  (`NullInteractionGate` is the standing no-op). The seam is mandatory, not
+  tidiness: the 2026-07-28 RC rebuilds server-initiated elicitation as stateless
+  Multi Round-Trip Requests (SEP-2322) — that migration replaces **only**
+  `McpElicitationGate`; the catalog's decision logic (when to ask, what the
+  candidates are, what decline means) is untouched.
+
+- **Human think-time never eats the app's deadline.** The invocation timeout is a
+  budget for the *app* to answer, enforced from the moment the dispatcher issues
+  the bus request. Every gate call is awaited before the catalog computes the
+  deadline and dispatches, so the clock starts only after the human has answered —
+  a user mulling the pick dialog for a minute cannot time out a 10-second tool.
+  The MCP client's own outer request deadline (if any) still bounds the whole
+  call; that is the client's policy to own, not the bridge's to guess.
+
+One deliberate edge: an elicitation fault from a *misbehaving* capability-declaring
+client (malformed response the SDK rejects, session death mid-dialog) propagates as a
+hard JSON-RPC call failure rather than a soft `isError` tool result — the client broke
+the elicitation contract it declared, and dressing that up as a tool outcome would
+misattribute the fault to the app.
+
+Migration note (2026-07-28): reshaped by the RC (SEP-2322 MRTR) — the seam above
+is the containment; see docs/SPEC-COVERAGE.md RC deltas.
+
 ## Lessons encoded in the wire design
 
 A few resilience rules live in the code because they are load-bearing invariants of the

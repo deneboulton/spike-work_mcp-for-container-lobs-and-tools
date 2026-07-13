@@ -227,6 +227,50 @@ by design — there is no launch, router, or extra hop to narrate. The same stag
 also feeds the MCP logging channel (below), so a client that turned logging up but sent
 no `progressToken` still sees the hop story as `notifications/message`.
 
+## Elicitation inside a tool call (ambiguity pick + launch consent)
+
+What to notice: the human decision happens **mid-call** — the elicitation is a
+bridge→client request riding the *same* MCP session, inside the one `tools/call`,
+and the call simply waits for the human. It is **capability-gated**: a client that
+did not declare `elicitation` at initialize never sees a dialog — the bridge takes
+the historical paths instead (fail-fast with candidates; automatic launch). And the
+app-invocation deadline only starts **after** the elicitation resolves, so human
+think-time can never time the app out.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Human (client UI)
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant S as fx-sales (not running)
+
+    MCP->>B: tools/call create-fx-order {pair, side, notional} — no targetAppId
+    Note over B: several candidates (fx-trader live, fx-sales launchable)<br/>client declared elicitation → ask, don't fail
+    B->>MCP: elicitation/create {message, requestedSchema:<br/>single-select "target" — titled enum of candidates}
+    MCP->>U: pick dialog: "fx-trader (running)" /<br/>"fx-sales (not running — will be launched)"
+    U-->>MCP: picks fx-sales
+    MCP-->>B: ElicitResult {action: accept, content: {target: fx-sales}}
+    Note over B: proceed as if targetAppId=fx-sales had been passed;<br/>resolved target is launchable-but-closed → second gate
+    B->>MCP: elicitation/create {"'fx-sales' isn't running. Launch it…?"}
+    MCP->>U: confirm dialog (accept / decline)
+    U-->>MCP: accept
+    MCP-->>B: ElicitResult {action: accept}
+    Note over B: NOW validate args + start the invocation deadline —<br/>think-time was spent before the clock, not against it
+    B->>S: dispatch (launch-on-intent, kernel topology)
+    S-->>B: response {status: QUOTED}
+    B-->>MCP: CallToolResult QUOTED — one call, two human decisions inside it
+```
+
+Decline at either dialog returns a clean structured error (`isError: true`, "the
+user declined …") and **nothing dispatches** — no intent raised, no window opened.
+A client with no elicitation capability skips both dialogs by construction: the
+ambiguous call fails fast listing candidates (retry with `targetAppId`), and a
+targeted launchable call launches automatically, exactly the pre-elicitation
+behaviour. The seam carrying this is `IInteractionGate` (Core) →
+`McpElicitationGate` (Server) — see ARCHITECTURE "Elicitation: ambiguity and
+launch consent".
+
 ## Resource lifecycle (demand-driven streaming)
 
 What to notice: the **data plane never touches the kernel** — listener counts,

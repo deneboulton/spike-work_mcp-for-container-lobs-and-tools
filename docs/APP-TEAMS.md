@@ -290,6 +290,17 @@ which both desks import and register. A published domain-vocabulary package is d
 from an app-local capability schema — reach for one exactly when a tool name, status
 set, or context type is a contract *between* apps rather than internal to one.
 
+### Disambiguation and launch UX is platform-provided — your app does nothing
+
+When several apps provide the same tool name and an MCP call doesn't name a target,
+or when a call resolves to your app while it isn't running, the *platform* handles
+the human interaction: clients that support MCP elicitation get a pick dialog
+("which desk?") or a launch-consent prompt ("fx-sales isn't running — launch it?"),
+and clients that don't get a structured error listing candidates (or an automatic
+launch). None of this touches your code — your handler only ever sees an ordinary
+targeted invocation once the platform has resolved who should answer. There is no
+API to call and nothing to register for it.
+
 ---
 
 ## Deregistration + lifecycle contract

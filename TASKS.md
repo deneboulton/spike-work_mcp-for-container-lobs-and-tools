@@ -115,18 +115,19 @@ Done and tagged:
   `notifications/message` per `logging/setLevel`, alongside Serilog. Verified live.
   Design notes: ARCHITECTURE "Progress narration and the MCP logging channel".
 
+- **Elicitation — ambiguity + launch consent** → `v0.4-stage3-elicitation`
+  (merged PR #5). Ambiguous multi-provider calls elicit a SEP-1330 titled
+  single-select of candidates (live + launchable) and proceed with the pick;
+  launch-on-intent asks consent first. Capability-gated per session: clients
+  without the elicitation capability keep fail-fast-with-candidates and
+  auto-launch, byte-identical. Core seam `IInteractionGate`; SDK mapping only in
+  `McpElicitationGate` (the MRTR migration point). Human think-time excluded from
+  the invocation deadline. Verified live: pick/decline/no-capability/consent
+  accept+decline. Design notes: ARCHITECTURE "Elicitation: ambiguity and launch
+  consent".
+
 Still open:
 
-- [ ] **Elicitation — ambiguity + launch consent** — (a) `AMBIGUOUS_HANDLER`
-  stops being fail-fast when the client declares the elicitation capability: the
-  bridge elicits a titled single-select enum of candidates ("fx-trader (running)",
-  "fx-sales (launchable)" — SEP-1330 shapes) and proceeds with the pick;
-  capability-gated so headless clients keep today's fail-fast with candidates.
-  (b) Consent before launch-on-intent ("fx-sales isn't running — launch it?").
-  Bridge↔client only — no app/kernel wire changes. Seam note: 2026-07-28 replaces
-  this wire shape with MRTR; the elicitation call sits behind one interface so the
-  swap is contained. Docs: FLOWS.md diagram of the round trip *inside* a
-  tools/call + README use case; ARCHITECTURE note on capability-gated degradation.
 - [ ] **Tasks — durable approval lifecycle** (headline) — `create-fx-order` on
   the trader desk currently returns `PENDING_APPROVAL` and the agent must watch
   the blotter for the outcome. As a task-augmented call, **Approve ▸ Fill**
