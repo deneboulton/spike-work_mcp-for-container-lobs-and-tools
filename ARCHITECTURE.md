@@ -666,6 +666,60 @@ retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
   `task.complete` frame would, in production, gain an ack/resend handshake (a frame lost on a
   flaky bus currently just lets the approval window expire) — noted, not built.
 
+## Resource templates and completions
+
+`fx://orders/{orderId}` is a resource **template** (MCP 2025-11-25): a parameterised URI
+whose concrete expansions are read live from the desk, with the `orderId` variable
+autocompleted from the blotter. Three decisions shape it, and all three build directly on
+SDK 1.4.1 surfaces (`WithListResourceTemplatesHandler`/`ResourceTemplate`,
+`WithCompleteHandler`/`CompleteResult`/`Completion`, `ResourceTemplateReference`) — no gap
+to work around; the mapping lives only in `Program.cs`, so Core keeps its zero MCP-SDK
+dependency.
+
+- **Templates are registration metadata; reads and completions are invocations (decision).**
+  A template is listed straight off the live registry — it advertises *what could be read*,
+  and costs no app round-trip, exactly like a tool's schema. But the moment something reaches
+  an app — reading an expansion, completing a variable — it is a **request the app answers**,
+  so it travels the ordinary `IInvocationDispatcher` seam (a `request` binding) rather than
+  any bespoke path. That is why completions "ride the ingress like any invocation": in kernel
+  topology a `completion/complete` goes bridge → kernel → router → app just like a tool call,
+  and in app-direct the dispatcher hits the app's request topic directly. One seam, both
+  topologies, and the recorded design decision from TASKS.md ("completions are requests, not
+  control traffic") falls out of it. The wire carries the request topics on the template
+  definition, the same way a request tool's binding carries its topic.
+
+- **The blotter is the source of truth (decision).** The bridge caches no order state and
+  mints no ids: a read returns what the desk's blotter (plus the pending ticket) holds, and a
+  completion returns the desk's *current* ids filtered by the client's prefix. Every id a
+  completion offers is therefore one a read can resolve — autocompletion never advertises an
+  unreadable order. This is the honest consequence of "served by a running frontend app": a
+  desk that isn't running provides no template (it isn't in the registry), so a read of its
+  expansion fails fast with a clean structured error and a completion simply returns no
+  suggestions — the same offline semantics as a channel resource read, by construction rather
+  than special-casing. The MCP 100-value cap (`Completion.Total`/`HasMore`) is applied at the
+  bridge (`ResourceTemplateCatalog`), so even a full 200-row blotter yields a spec-legal
+  completion.
+
+- **Templates ride the existing registration wire (decision).** `ResourceTemplateDefinition`
+  is a new optional array on `CapabilityRegistration` — ordinary API design on a bulk,
+  idempotent registration, not versioning (absence means none). Because the kernel forwards
+  the whole registration verbatim, templates reach the bridge in kernel topology with **no
+  kernel change** — the same property annotations and icons rely on. A template is deliberately
+  *not* modelled as a channel-bound `ResourceDefinition`: it has no subscribe/listener
+  lifecycle (there is nothing to stream), so conflating the two would force a demand-driven
+  producer onto a request/response read.
+
+One deliberate edge: the read handler checks template matches *before* exact channel
+resources. Safe today because a level-1 template (`([^/]+)` per segment) structurally
+cannot match any exact URI in the repo — but an app that ever registered an exact
+resource inside a template's namespace (say `fx://orders/summary` alongside
+`fx://orders/{orderId}`) would find the template shadowing it. If that day comes, the
+general-case rule is exact-match-first, template-as-fallback.
+
+Migration note (2026-07-28): resource templates and completions are stable spec features,
+not reshaped by the RC — the `IInvocationDispatcher` routing is the only seam they need, and
+that already exists.
+
 ## Lessons encoded in the wire design
 
 A few resilience rules live in the code because they are load-bearing invariants of the

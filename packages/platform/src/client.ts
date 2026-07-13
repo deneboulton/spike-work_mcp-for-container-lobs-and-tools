@@ -24,6 +24,7 @@ import {
   type RegistrationAck,
   type ResourceDefinition,
   type ResourceLink,
+  type ResourceTemplateDefinition,
   type TaskComplete,
   type ToolAnnotations,
   type ToolDefinition,
@@ -74,6 +75,39 @@ export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'lo
   mimeType?: string;
   /** Optional branding icons (SEP-973); absence = no icon. */
   icons?: Icon[];
+}
+
+/**
+ * A resource TEMPLATE (`fx://orders/{orderId}`): a parameterised URI whose expansions are
+ * read live from this app, with optional per-variable autocompletion. Unlike a channel
+ * resource there is no subscribe/stream lifecycle — a read is a request the app answers
+ * from its own state (the blotter is the demo's source of truth), and completions are
+ * likewise served by a running frontend. The `read`/`complete` callbacks are wired under
+ * the covers exactly like a request tool's handler, so both reads and completions travel
+ * the standard invocation path and work whether the bridge is app-direct or behind a kernel.
+ */
+export interface ResourceTemplateSpec {
+  /** RFC 6570 level-1 URI template, e.g. `fx://orders/{orderId}`. */
+  uriTemplate: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  icons?: Icon[];
+  /** Bridge-enforced deadline for a read/completion round-trip. */
+  timeoutMs?: number;
+  /**
+   * Answer a read of a concrete expansion. Receives the variables extracted from the URI
+   * (e.g. `{ orderId: 'ORD-1' }`). Throw for an unknown id — the caller gets a clean
+   * structured error, never a hang.
+   */
+  read: (variables: Record<string, string>) => Promise<unknown> | unknown;
+  /**
+   * Optional per-variable completion providers keyed by variable name. Each receives the
+   * client's partial input and returns the candidate values (the bridge caps at 100). A
+   * variable with no provider simply offers no autocompletion.
+   */
+  complete?: Record<string, (value: string) => Promise<string[]> | string[]>;
 }
 
 /**
@@ -146,6 +180,12 @@ export interface PlatformClient {
   registerRequestTool<In extends z.ZodType>(spec: RequestToolSpec<In>): void;
   /** Register + host a channel-backed resource. */
   registerResource<T>(spec: ResourceSpec<T>): ResourceHostHandle<T>;
+  /**
+   * Register a resource template (`fx://orders/{orderId}`): surfaces via
+   * `resources/templates/list`, with reads and per-variable completions served live by
+   * this app over the standard invocation path.
+   */
+  registerResourceTemplate(spec: ResourceTemplateSpec): void;
 
   /**
    * Ad-hoc deregistration: removes the tool from the capability set and re-syncs.
@@ -182,6 +222,16 @@ export function toolRequestTopic(appId: string, toolName: string): string {
   return `platform/tools/${appId}/${toolName}`;
 }
 
+/** Topic an app answers resource-template expansion reads on (request/response). */
+export function templateReadTopic(appId: string, templateName: string): string {
+  return `platform/templates/${appId}/${templateName}/read`;
+}
+
+/** Topic an app answers `completion/complete` for one template variable on. */
+export function templateCompletionTopic(appId: string, templateName: string, variable: string): string {
+  return `platform/templates/${appId}/${templateName}/complete/${variable}`;
+}
+
 /**
  * Connect to the platform and return the registration surface.
  *
@@ -205,6 +255,7 @@ class PlatformClientImpl implements PlatformClient {
 
   private readonly tools = new Map<string, ToolDefinition>();
   private readonly resources = new Map<string, ResourceDefinition>();
+  private readonly resourceTemplates = new Map<string, ResourceTemplateDefinition>();
   /** Keyed so ad-hoc deregistration can unwind exactly one capability's wiring. */
   private readonly toolDisposers = new Map<string, Unsubscribe>();
   private readonly resourceHandles = new Map<string, ResourceHostHandle<never>>();
@@ -415,6 +466,53 @@ class PlatformClientImpl implements PlatformClient {
     return handle;
   }
 
+  registerResourceTemplate(spec: ResourceTemplateSpec): void {
+    this.assertOpen();
+    if (this.resourceTemplates.has(spec.uriTemplate)) {
+      throw new PlatformError(ErrorCodes.ValidationFailed, `resource template already registered: ${spec.uriTemplate}`);
+    }
+
+    // Serve the read as a request handler — the bridge dispatches an expansion read here
+    // through the ordinary invocation path (a request binding). The app answers from its own
+    // state (the blotter), which is why a read of an offline app fails fast: it never registered.
+    const readTopic = templateReadTopic(this.appId, spec.name);
+    this.disposers.push(
+      this.interop.bus.handleRequests(readTopic, async (payload) => {
+        const variables = (payload as { variables?: Record<string, string> })?.variables ?? {};
+        return spec.read(variables);
+      }),
+    );
+
+    // Each completable variable gets its own request handler. Completions are INVOCATIONS,
+    // not control traffic — the bridge routes completion/complete through the same seam a
+    // read (or a request tool) uses, so autocompletion is served by a running frontend app.
+    const completions: ResourceTemplateDefinition['completions'] = [];
+    for (const [variable, provider] of Object.entries(spec.complete ?? {})) {
+      const topic = templateCompletionTopic(this.appId, spec.name, variable);
+      completions.push({ variable, topic });
+      this.disposers.push(
+        this.interop.bus.handleRequests(topic, async (payload) => {
+          const value = typeof (payload as { value?: unknown })?.value === 'string' ? (payload as { value: string }).value : '';
+          return { values: await provider(value) };
+        }),
+      );
+    }
+
+    const def: ResourceTemplateDefinition = {
+      uriTemplate: spec.uriTemplate,
+      name: spec.name,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      ...(spec.description !== undefined ? { description: spec.description } : {}),
+      mimeType: spec.mimeType ?? 'application/json',
+      ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      readTopic,
+      ...(completions.length > 0 ? { completions } : {}),
+    };
+    this.resourceTemplates.set(spec.uriTemplate, def);
+    this.markDirty();
+  }
+
   whenRegistered(): Promise<RegistrationAck> {
     if (this.closed) return Promise.reject(new PlatformError(ErrorCodes.Disconnected, 'platform client closed'));
     if (this.ackedVersion === this.version && this.lastAck) return Promise.resolve(this.lastAck);
@@ -548,6 +646,8 @@ class PlatformClientImpl implements PlatformClient {
       ...(this.options.appTitle !== undefined ? { appTitle: this.options.appTitle } : {}),
       tools: [...this.tools.values()],
       resources: [...this.resources.values()],
+      // Optional on the wire: omit when empty so today's registrations are byte-unchanged.
+      ...(this.resourceTemplates.size > 0 ? { resourceTemplates: [...this.resourceTemplates.values()] } : {}),
     };
     const message: RegisterCapabilities = { type: 'capabilities.register', registration };
     const raw = await this.interop.bus.request(Topics.control, message, {

@@ -109,6 +109,69 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Parses_a_ts_registration_carrying_resource_templates()
+    {
+        // Shape @platform/platform emits when an app registers a resource template.
+        const string wire = """
+        {
+          "type": "capabilities.register",
+          "registration": {
+            "appId": "fx-trader",
+            "instanceId": "abc-123",
+            "tools": [],
+            "resources": [],
+            "resourceTemplates": [{
+              "uriTemplate": "fx://orders/{orderId}",
+              "name": "FX order",
+              "title": "FX order detail",
+              "description": "One Desk 7 order by id.",
+              "mimeType": "application/json",
+              "icons": [{ "src": "data:image/svg+xml,<svg/>" }],
+              "timeoutMs": 5000,
+              "readTopic": "platform/templates/fx-trader/FX order/read",
+              "completions": [{ "variable": "orderId", "topic": "platform/templates/fx-trader/FX order/complete/orderId" }]
+            }]
+          }
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<RegisterCapabilitiesMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        var template = Assert.Single(msg.Registration.ResourceTemplates);
+        Assert.Equal("fx://orders/{orderId}", template.UriTemplate);
+        Assert.Equal("FX order", template.Name);
+        Assert.Equal("platform/templates/fx-trader/FX order/read", template.ReadTopic);
+        Assert.Equal(5_000, template.TimeoutMs);
+        var completion = Assert.Single(template.Completions!);
+        Assert.Equal("orderId", completion.Variable);
+        Assert.Equal("data:image/svg+xml,<svg/>", Assert.Single(template.Icons!).Src);
+    }
+
+    [Fact]
+    public void Resource_template_serializes_to_the_ts_wire_shape()
+    {
+        var template = new ResourceTemplateDefinition
+        {
+            UriTemplate = "fx://orders/{orderId}",
+            Name = "FX order",
+            MimeType = "application/json",
+            ReadTopic = "platform/templates/fx-trader/FX order/read",
+            Completions = [new ResourceTemplateCompletion { Variable = "orderId", Topic = "t/complete" }],
+        };
+
+        var json = JsonSerializer.SerializeToElement(template, PlatformJson.Options);
+
+        // Must satisfy ResourceTemplateDefinitionSchema in protocol/capabilities.ts: camelCase
+        // keys, a completions array, and null Title/TimeoutMs omitted (not written as null).
+        Assert.Equal("fx://orders/{orderId}", json.GetProperty("uriTemplate").GetString());
+        Assert.Equal("platform/templates/fx-trader/FX order/read", json.GetProperty("readTopic").GetString());
+        Assert.Equal("orderId", json.GetProperty("completions")[0].GetProperty("variable").GetString());
+        Assert.False(json.TryGetProperty("title", out _));
+        Assert.False(json.TryGetProperty("timeoutMs", out _));
+    }
+
+    [Fact]
     public void Kernel_ingress_serializes_to_the_ts_wire_shape()
     {
         var message = new KernelIngressMessage

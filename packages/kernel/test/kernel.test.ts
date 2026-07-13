@@ -249,6 +249,41 @@ describe('KernelControlPlane', () => {
     );
   });
 
+  it('forwards and replays resourceTemplates on a registration (schema must carry them)', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    // The kernel re-serializes the zod-PARSED registration on forward and replay, so a
+    // field the schema doesn't carry is a field the bridge never sees. This locks the
+    // resourceTemplates array against a future schema edit silently stripping it.
+    const registration = {
+      ...registrationOf('fx-trader', 'trader-1'),
+      resourceTemplates: [
+        {
+          uriTemplate: 'fx://orders/{orderId}',
+          name: 'FX order',
+          mimeType: 'application/json',
+          readTopic: 'platform/templates/fx-trader/orders/read',
+          completions: [{ variable: 'orderId', topic: 'platform/templates/fx-trader/orders/complete' }],
+        },
+      ],
+    };
+    await app.request(Topics.control, { type: 'capabilities.register', registration });
+    await wait(50);
+
+    expect(bridge.forwarded).toHaveLength(1);
+    expect(bridge.forwarded[0]!.registration.resourceTemplates).toEqual(registration.resourceTemplates);
+
+    // And the replay on a new bridge session carries them too.
+    bridge.forwarded.length = 0;
+    bridge.hello('bridge-session-2');
+    await wait(80);
+    expect(bridge.forwarded).toHaveLength(1);
+    expect(bridge.forwarded[0]!.registration.resourceTemplates).toEqual(registration.resourceTemplates);
+  });
+
   it('serves a bridge resync from its own store without involving the app', async () => {
     const { hub, bridge } = await harness();
     const app = bus(hub, 'fx-trader', 'trader-1');

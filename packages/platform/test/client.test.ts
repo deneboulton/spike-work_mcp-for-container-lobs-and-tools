@@ -10,7 +10,13 @@ import {
   type CapabilityRegistration,
   type RegistrationAck,
 } from '@platform/interop';
-import { connectPlatform, toolRequestTopic, type PlatformClient } from '../src/index.js';
+import {
+  connectPlatform,
+  templateCompletionTopic,
+  templateReadTopic,
+  toolRequestTopic,
+  type PlatformClient,
+} from '../src/index.js';
 
 setLogLevel('error');
 
@@ -290,6 +296,58 @@ describe('PlatformClient registration', () => {
       deferralId: 'ORD-9',
       result,
     });
+  });
+
+  it('registers a resource template and serves its read + completion over the invocation path', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const orders: Record<string, unknown> = {
+      'ORD-1': { orderId: 'ORD-1', status: 'FILLED', rate: 1.2345 },
+      'ORD-2': { orderId: 'ORD-2', status: 'REJECTED' },
+    };
+    client.registerResourceTemplate({
+      uriTemplate: 'fx://orders/{orderId}',
+      name: 'FX order',
+      description: 'One order by id',
+      read: ({ orderId }) => {
+        const order = orders[orderId];
+        if (!order) throw new Error(`no order ${orderId}`);
+        return order;
+      },
+      complete: {
+        orderId: (value) => Object.keys(orders).filter((id) => id.startsWith(value)),
+      },
+    });
+    await client.whenRegistered();
+
+    // The registration carried the template with a readTopic and the orderId completion.
+    const reg = bridge.registrations.at(-1)!;
+    const template = reg.resourceTemplates?.[0];
+    expect(template?.uriTemplate).toBe('fx://orders/{orderId}');
+    expect(template?.readTopic).toBe(templateReadTopic('fx-trader', 'FX order'));
+    expect(template?.completions?.[0]?.variable).toBe('orderId');
+
+    // The bridge dispatches an expansion read as a request carrying the concrete uri + vars.
+    const read = await bridge.bus.request(templateReadTopic('fx-trader', 'FX order'), {
+      uri: 'fx://orders/ORD-1',
+      variables: { orderId: 'ORD-1' },
+    });
+    expect(read).toMatchObject({ orderId: 'ORD-1', status: 'FILLED' });
+
+    // A completion is likewise a request; the app answers { values } filtered by the prefix.
+    const completion = await bridge.bus.request(templateCompletionTopic('fx-trader', 'FX order', 'orderId'), {
+      variable: 'orderId',
+      value: 'ORD-2',
+    });
+    expect(completion).toEqual({ values: ['ORD-2'] });
+
+    // An unknown id surfaces as a structured error, never a hang.
+    await expect(
+      bridge.bus.request(templateReadTopic('fx-trader', 'FX order'), { uri: 'fx://orders/ORD-9', variables: { orderId: 'ORD-9' } }),
+    ).rejects.toMatchObject({ code: 'HANDLER_ERROR' });
   });
 
   it('deregistering a resource disposes its host (producer stops)', async () => {

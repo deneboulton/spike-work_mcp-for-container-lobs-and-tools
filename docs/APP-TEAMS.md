@@ -241,6 +241,46 @@ The lifecycle contract:
 
 ---
 
+## Resource templates + completions (a parameterised resource)
+
+When callers should read *one* item by id rather than a whole stream, register a resource
+**template**: a parameterised URI like `fx://orders/{orderId}`. Unlike a channel resource
+there's no subscribe/stream — you give a `read` callback (answers a concrete expansion) and,
+optionally, per-variable `complete` callbacks for autocompletion. Both are served live by
+your running app over the standard invocation path, so answer them from your own state:
+
+```ts
+client.registerResourceTemplate({
+  uriTemplate: 'fx://orders/{orderId}',
+  name: 'FX order',
+  description: 'One order by id, e.g. fx://orders/ORD-123.',
+  mimeType: 'application/json',
+  // Read a concrete expansion. `variables` are extracted from the URI ({ orderId }).
+  read: ({ orderId }) => {
+    const order = getState().blotter.find((r) => r.id === orderId);
+    if (!order) throw new Error(`no order ${orderId}`);  // → clean structured error, not a hang
+    return order;
+  },
+  // Optional: autocomplete a variable from live state. Return the candidate strings;
+  // the bridge caps at 100 and reports total/hasMore.
+  complete: {
+    orderId: (value) =>
+      getState().blotter.map((r) => r.id).filter((id) => id.startsWith(value.toUpperCase())),
+  },
+});
+```
+
+- The template appears in `resources/templates/list`; the bridge answers
+  `completion/complete` for each variable you gave a `complete` callback (others offer no
+  suggestions). Only ids your `read` can resolve should be completed — don't advertise
+  unreadable ones.
+- Reads and completions are **invocations**, not control traffic: they fail fast if your app
+  is offline (your template simply isn't registered) and work identically under the kernel
+  topology. Throw from `read` for an unknown id; the caller gets a structured error.
+- `registerResourceTemplate` throws if you register the same `uriTemplate` twice.
+
+---
+
 ## Attaching resource links to results
 
 When a tool result should point the caller at a resource to read or subscribe to next,
@@ -407,12 +447,14 @@ only backstop).
 These are **planned** — do not code against them yet; this section (and the API above)
 updates in the same commit as each item lands:
 
-- **Resource templates + completions** — `fx://orders/{orderId}` with live
-  autocompletion served from the app.
+- **Sampling with tools (SEP-1577)** — an app-initiated `sampling/createMessage` (a
+  "Summarise blotter" button), gated on client support.
 
 Already shipped (see the sections above): **elicitation** (platform-provided
-disambiguation / launch consent — your app does nothing) and **task-shaped deferred
-results** (`deferredResult` / `resolveDeferred`).
+disambiguation / launch consent — your app does nothing), **task-shaped deferred
+results** (`deferredResult` / `resolveDeferred`), and **resource templates +
+completions** (`registerResourceTemplate` — `fx://orders/{orderId}` with live
+autocompletion served from the app).
 
 See [TASKS.md](../TASKS.md) Stage 3 and [docs/SPEC-COVERAGE.md](SPEC-COVERAGE.md) for
 status per feature.

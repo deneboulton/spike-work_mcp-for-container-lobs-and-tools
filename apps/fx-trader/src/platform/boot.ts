@@ -164,6 +164,26 @@ function registerCapabilities(client: PlatformClient): void {
   // Tool 2: request-bound. Served headlessly by the app, no UI involvement.
   registerQuoteTool(client);
 
+  // Resource template: fx://orders/{orderId}. A parameterised resource whose expansions are
+  // read live from THIS desk's blotter, with orderId autocompleted from the current order
+  // ids. Reads and completions ride the standard invocation path (they are requests, not
+  // control traffic) — so an agent can complete an id and read that one order without the
+  // desk publishing every order as its own resource.
+  client.registerResourceTemplate({
+    uriTemplate: 'fx://orders/{orderId}',
+    name: 'FX order',
+    title: 'FX order detail',
+    description:
+      'Detail for a single Desk 7 order by id, e.g. fx://orders/ORD-123. The orderId ' +
+      'variable autocompletes from the live blotter; reading returns that order from the desk.',
+    mimeType: 'application/json',
+    icons: [DESK_ICON],
+    read: (variables) => readOrder(variables['orderId'] ?? ''),
+    complete: {
+      orderId: (value) => completeOrderIds(value),
+    },
+  });
+
   // Resource: the blotter, streamed over a channel with subscriber-count lifecycle.
   client.registerResource<BlotterRow[]>({
     uri: BLOTTER_URI,
@@ -216,6 +236,65 @@ function registerCapabilities(client: PlatformClient): void {
       };
     },
   });
+}
+
+/**
+ * Read one order by id from the desk's own state — the blotter is the source of truth,
+ * plus the ticket currently awaiting approval (which isn't in the blotter yet). An unknown
+ * id throws, which the platform delivers to the caller as a clean structured error rather
+ * than a hang. This is the app answering a resource-template expansion read LIVE.
+ */
+function readOrder(orderId: string): Record<string, unknown> {
+  const { blotter, draft } = getState();
+  const row = blotter.find((r) => r.id === orderId);
+  if (row) {
+    pushActivity('resource', `order ${orderId} read (${row.status})`);
+    return {
+      orderId: row.id,
+      status: row.status,
+      pair: row.pair,
+      side: row.side,
+      notional: row.notional,
+      rate: row.rate,
+      time: row.time,
+      source: row.source,
+      account: row.account,
+    };
+  }
+  if (draft && draft.orderId === orderId) {
+    pushActivity('resource', `order ${orderId} read (PENDING_APPROVAL)`);
+    return {
+      orderId: draft.orderId,
+      status: 'PENDING_APPROVAL',
+      pair: draft.pair,
+      side: draft.side,
+      notional: draft.notional,
+      orderType: draft.orderType,
+      account: draft.account,
+      source: draft.source,
+      receivedAt: draft.receivedAt,
+    };
+  }
+  throw new Error(`no order '${orderId}' on Desk 7 — it may have settled off-screen or never existed`);
+}
+
+/**
+ * Autocomplete order ids from the live blotter (newest first), plus the pending ticket if
+ * any, filtered by the client's partial input. Every id offered is one `read` can resolve,
+ * so completions never advertise an unreadable order.
+ */
+function completeOrderIds(value: string): string[] {
+  const { blotter, draft } = getState();
+  const prefix = value.toUpperCase();
+  const ids = [...(draft ? [draft.orderId] : []), ...blotter.map((r) => r.id)];
+  const seen = new Set<string>();
+  const matches: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (id.toUpperCase().startsWith(prefix)) matches.push(id);
+  }
+  return matches;
 }
 
 function registerQuoteTool(client: PlatformClient): void {

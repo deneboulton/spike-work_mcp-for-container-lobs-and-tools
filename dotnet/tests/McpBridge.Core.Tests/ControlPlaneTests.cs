@@ -202,6 +202,31 @@ public class ControlPlaneTests
     }
 
     [Fact]
+    public async Task Kernel_mode_forwarding_carries_resource_templates_unchanged()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var kernelBus = await ConnectAsync(hub, "platform-kernel");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        using var plane = Attach(bridgeBus, registry, KernelOptions);
+
+        // The kernel forwards the whole registration verbatim; templates must survive the trip
+        // with no kernel-topology change (they ride the same delegated registration).
+        var reply = await kernelBus.RequestAsync(
+            Topics.KernelBridge,
+            new RegisterCapabilitiesMessage { Registration = FxTraderRegistrationWithTemplate("trader-inst-1") },
+            null,
+            CancellationToken.None);
+
+        var ack = PlatformJson.Deserialize<RegistrationAck>(reply)!;
+        Assert.True(ack.Accepted);
+        var app = Assert.Single(registry.LiveByApp());
+        var template = Assert.Single(app.ResourceTemplates);
+        Assert.Equal("fx://orders/{orderId}", template.UriTemplate);
+        Assert.Equal("orderId", Assert.Single(template.Completions!).Variable);
+    }
+
+    [Fact]
     public async Task Kernel_mode_rejects_registrations_from_anyone_but_the_kernel()
     {
         var hub = NewHub();
