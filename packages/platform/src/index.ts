@@ -1,5 +1,6 @@
 export {
   connectPlatform,
+  deferredResult,
   toolRequestTopic,
   toolResult,
   type PlatformClient,

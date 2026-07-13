@@ -451,4 +451,153 @@ public class ToolCatalogTests
         Assert.Contains("fx-trader (running)", outcome.Text);
         Assert.Contains("fx-sales (launchable)", outcome.Text);
     }
+
+    // ------------------------------------------------------ deferred (task) results
+
+    private static readonly JsonElement DeferredPendingApproval = JsonOf("""
+        {
+          "type": "platform.deferredResult",
+          "deferralId": "ORD-1",
+          "immediate": { "orderId": "ORD-1", "status": "PENDING_APPROVAL", "deskMessage": "populated" },
+          "resourceLinks": [{ "uri": "fx://blotter", "name": "FX trade blotter", "mimeType": "application/json" }]
+        }
+        """);
+
+    [Fact]
+    public async Task Non_task_augmented_deferred_call_returns_the_immediate_value_synchronously()
+    {
+        // THE compatibility invariant: a client that did not opt into tasks must see today's
+        // behaviour byte-for-byte — the immediate PENDING_APPROVAL plus the blotter link,
+        // returned synchronously. The deferral is never registered; nothing is awaited.
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var deferrals = new DeferredInvocationRegistry();
+        var catalog = new ToolCatalog(
+            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
+            NullLogger<ToolCatalog>.Instance, deferrals);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        var outcome = await catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null, NullInteractionGate.Instance, CancellationToken.None); // taskAugmented defaults false
+
+        Assert.False(outcome.IsError);
+        Assert.Equal("PENDING_APPROVAL", outcome.Structured!.Value.GetProperty("status").GetString());
+        Assert.Equal("fx://blotter", Assert.Single(outcome.ResourceLinks).Uri);
+    }
+
+    [Fact]
+    public async Task Task_augmented_deferred_call_awaits_and_returns_the_terminal_result()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var deferrals = new DeferredInvocationRegistry();
+        var catalog = new ToolCatalog(
+            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
+            NullLogger<ToolCatalog>.Instance, deferrals);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        var call = catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null, NullInteractionGate.Instance, CancellationToken.None, taskAugmented: true);
+
+        // The call is held open on the deferral (PENDING_APPROVAL is NOT the answer).
+        var key = IDeferredInvocationRegistry.Key("fx-trader", "ORD-1");
+        await Eventually(() => deferrals.TryResolve(key, JsonOf("""
+            { "orderId": "ORD-1", "status": "FILLED", "deskMessage": "filled", "rate": 1.2345 }
+            """)));
+
+        var outcome = await call.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(outcome.IsError);
+        Assert.Equal("FILLED", outcome.Structured!.Value.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Task_augmented_deferred_call_validates_the_terminal_against_the_outputSchema()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var deferrals = new DeferredInvocationRegistry();
+        var registration = FxTraderRegistration();
+        registration = registration with
+        {
+            Tools =
+            [
+                registration.Tools[0] with
+                {
+                    OutputSchema = JsonOf("""
+                        { "type": "object", "properties": { "status": { "enum": ["FILLED", "REJECTED"] } }, "required": ["status"] }
+                        """),
+                },
+                registration.Tools[1],
+            ],
+        };
+        var catalog = new ToolCatalog(
+            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
+            NullLogger<ToolCatalog>.Instance, deferrals);
+        registry.Register(registration, "s1");
+
+        var call = catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null, NullInteractionGate.Instance, CancellationToken.None, taskAugmented: true);
+
+        // The trader's desk sends back a terminal result that violates the registered
+        // outputSchema (a status the enum forbids) — the bridge must reject the TERMINAL,
+        // just as it does the immediate/plain reply.
+        var key = IDeferredInvocationRegistry.Key("fx-trader", "ORD-1");
+        await Eventually(() => deferrals.TryResolve(key, JsonOf("""{ "status": "EXPLODED" }""")));
+
+        var outcome = await call.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(outcome.IsError);
+        Assert.Contains("outputSchema", outcome.Text);
+    }
+
+    [Fact]
+    public async Task Task_augmented_deferred_call_fails_when_the_approval_window_lapses()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var deferrals = new DeferredInvocationRegistry();
+        // A deliberately tiny approval window: nobody approves, so the task must fail.
+        var options = Options with { TaskApprovalTimeoutMs = 1_000 };
+        var catalog = new ToolCatalog(
+            registry, launchables, new CannedDispatcher(DeferredPendingApproval), options,
+            NullLogger<ToolCatalog>.Instance, deferrals);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        var outcome = await catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null, NullInteractionGate.Instance, CancellationToken.None, taskAugmented: true);
+
+        Assert.True(outcome.IsError);
+        Assert.Contains("no decision arrived", outcome.Text);
+        Assert.Equal("fx-trader", outcome.AnsweredBy);
+    }
+
+    [Fact]
+    public async Task Task_augmented_deferred_call_propagates_cancellation_as_cancellation()
+    {
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var launchables = new LaunchDirectory();
+        var deferrals = new DeferredInvocationRegistry();
+        var catalog = new ToolCatalog(
+            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
+            NullLogger<ToolCatalog>.Instance, deferrals);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        using var cts = new CancellationTokenSource();
+        var call = catalog.CallAsync(
+            "create-fx-order",
+            Args("""{ "pair": "EURUSD", "side": "BUY", "notional": 5 }"""),
+            progress: null, NullInteractionGate.Instance, cts.Token, taskAugmented: true);
+
+        // A tasks/cancel trips the token: the wait must surface as an OperationCanceledException
+        // (so the executor records Cancelled), NOT as a soft error outcome.
+        cts.CancelAfter(50);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
 }

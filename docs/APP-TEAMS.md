@@ -270,6 +270,41 @@ so reach for it only when you have a link to attach. The bridge validates only t
 `outputSchema` — declaring an `outputSchema` is a promise to produce structured
 content.
 
+## Deferred results (an outcome a human decides later)
+
+Some tools can't answer synchronously: the real result depends on a person acting —
+approving an order, signing off a change — which may be minutes away. Return a
+`deferredResult` wrapper to say "here's the *pending* value now; the true result comes
+later", and settle it with `client.resolveDeferred` when the human decides.
+
+```ts
+// In the intent listener — the ticket is populated, awaiting the trader:
+return deferredResult(draft.orderId, pendingOutput, {   // pendingOutput = { status: 'PENDING_APPROVAL', … }
+  resourceLinks: [{ uri: 'fx://blotter', name: 'FX trade blotter' }],
+});
+
+// Later, from your Approve/Reject button handler (a DIFFERENT call stack):
+client.resolveDeferred(draft.orderId, { orderId: draft.orderId, status: 'FILLED', rate, deskMessage });
+```
+
+The `deferralId` (here the `orderId`) is the only link between the two calls — keyed by
+id, not a closure, because the handler that created the draft and the button that resolves
+it are separate call stacks. What the platform does with it depends entirely on the
+**caller**, and your app never sees the difference:
+
+- A **task-aware** MCP client (one that opted the call into MCP tasks) gets a task; your
+  `resolveDeferred` completes it with the terminal `FILLED`/`REJECTED`.
+- A **non-task** client gets the `immediate` value (`PENDING_APPROVAL`) and the resource
+  link **synchronously** — exactly as if you'd returned `toolResult(pendingOutput, …)` —
+  and watches the resource for the outcome.
+
+So call `resolveDeferred` **unconditionally** whenever the human decides: if nobody is
+awaiting that id (a manual, non-agent action; a client that didn't task-augment) the frame
+is harmlessly dropped at the bridge. Reuse your ordinary output vocabulary for both the
+immediate and terminal values — deferral adds no new shapes, and the terminal is validated
+against the same `outputSchema`. Use `deferredResult` only when a later human decision is
+the real answer; a tool that can answer now should just return its value (or `toolResult`).
+
 ### Shared tool names need shared output contracts
 
 Two apps can register the **same tool name** on purpose — `fx-trader` and `fx-sales`
@@ -372,12 +407,12 @@ only backstop).
 These are **planned** — do not code against them yet; this section (and the API above)
 updates in the same commit as each item lands:
 
-- **Elicitation** — the bridge asks the user to disambiguate handlers / consent to
-  launch, capability-gated.
-- **Task-shaped deferred results** — return "pending" now, resolve the true terminal
-  result (e.g. FILLED/REJECTED) later by correlation, retrieved via `tasks/get`.
 - **Resource templates + completions** — `fx://orders/{orderId}` with live
   autocompletion served from the app.
+
+Already shipped (see the sections above): **elicitation** (platform-provided
+disambiguation / launch consent — your app does nothing) and **task-shaped deferred
+results** (`deferredResult` / `resolveDeferred`).
 
 See [TASKS.md](../TASKS.md) Stage 3 and [docs/SPEC-COVERAGE.md](SPEC-COVERAGE.md) for
 status per feature.

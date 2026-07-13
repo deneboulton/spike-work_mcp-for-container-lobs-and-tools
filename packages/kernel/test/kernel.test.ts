@@ -176,6 +176,51 @@ describe('KernelControlPlane', () => {
     expect(resyncs).toContainEqual(expect.objectContaining({ instanceId: 'ghost-1' }));
   });
 
+  it('forwards a task.complete frame verbatim to the bridge link', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    // The desk publishes the late terminal result on the app-facing control topic; the
+    // kernel is a pure conduit and re-publishes it verbatim on the one bridge link (like
+    // capabilities.unregister). It does NOT correlate deferrals — that is the bridge's job.
+    const frame = {
+      type: 'task.complete',
+      appId: 'fx-trader',
+      deferralId: 'ORD-1',
+      result: { orderId: 'ORD-1', status: 'FILLED', deskMessage: 'filled', rate: 1.23 },
+    };
+    app.publish(Topics.control, frame);
+    await wait(50);
+
+    expect(bridge.published).toContainEqual(expect.objectContaining(frame));
+  });
+
+  it('rejects a task.complete claiming another app identity (anti-spoof)', async () => {
+    const { hub, bridge } = await harness();
+    const rogue = bus(hub, 'fx-sales', 'sales-1');
+    await rogue.start();
+    cleanups.push(() => rogue.close());
+
+    // The resolved payload becomes the authoritative task result an MCP client trusts,
+    // so the registration anti-spoof rule applies: an app may only complete its OWN
+    // deferrals. The kernel is the only tier that still sees the true envelope source
+    // in this topology, so the identity check lives here — the forged frame must not
+    // reach the bridge link.
+    rogue.publish(Topics.control, {
+      type: 'task.complete',
+      appId: 'fx-trader',
+      deferralId: 'ORD-1',
+      result: { orderId: 'ORD-1', status: 'FILLED', deskMessage: 'forged', rate: 0.0001 },
+    });
+    await wait(50);
+
+    expect(bridge.published).not.toContainEqual(
+      expect.objectContaining({ type: 'task.complete', appId: 'fx-trader' }),
+    );
+  });
+
   it('replays all registrations and pushes launch metadata on a bridge hello', async () => {
     const { hub, bridge } = await harness([
       { appId: 'fx-sales', title: 'FX Sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] },

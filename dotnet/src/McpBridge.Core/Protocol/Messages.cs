@@ -14,6 +14,28 @@ public static class ControlMessageTypes
     public const string RegisterCapabilities = "capabilities.register";
     public const string UnregisterCapabilities = "capabilities.unregister";
     public const string BridgeResync = "bridge.resync";
+    public const string TaskComplete = "task.complete";
+}
+
+/// <summary>
+/// Late completion of a deferred (task-augmented) invocation. The original bus
+/// correlation settled immediately with the "pending" result (PENDING_APPROVAL), so the
+/// terminal result CANNOT reuse it — a response-after-response is not a shape the
+/// correlated model allows. The app publishes this best-effort control frame when the
+/// human decides; the bridge correlates it to the still-awaiting task by
+/// <see cref="DeferralId"/>. Mirrors the TS <c>TaskCompleteSchema</c>.
+///
+/// <see cref="AppId"/> is explicit (not read from the envelope source) because in kernel
+/// topology the kernel forwards the frame, so the source is the kernel. The bridge keys
+/// deferrals on <c>appId:deferralId</c>.
+/// </summary>
+public sealed record TaskCompleteMessage
+{
+    [JsonPropertyName("type")] public string Type => ControlMessageTypes.TaskComplete;
+    public required string AppId { get; init; }
+    public required string DeferralId { get; init; }
+    /// <summary>The terminal result; may itself be a <c>platform.toolResult</c> wrapper carrying links.</summary>
+    public JsonElement Result { get; init; }
 }
 
 /// <summary>
@@ -144,6 +166,31 @@ public sealed record ToolResultEnvelope
     public const string TypeName = "platform.toolResult";
     [JsonPropertyName("type")] public string Type => TypeName;
     public JsonElement? Structured { get; init; }
+    public List<ResourceLink> ResourceLinks { get; init; } = [];
+}
+
+/// <summary>
+/// Optional wrapper an intent listener / request handler returns to say "this call
+/// resolves in two stages": an <see cref="Immediate"/> value the caller sees now (e.g.
+/// PENDING_APPROVAL) and a promise that the TRUE terminal result arrives later via a
+/// <see cref="TaskCompleteMessage"/> keyed by <see cref="DeferralId"/>. Mirrors the TS
+/// <c>DeferredResultEnvelopeSchema</c>.
+///
+/// The bridge interprets it by whether the call was task-augmented (see ToolCatalog):
+/// a non-augmented call returns <see cref="Immediate"/> (+ links) synchronously —
+/// byte-for-byte today's behaviour; a task-augmented call holds the task open, registers
+/// the deferral, and settles it when the completion frame arrives. The discriminator is
+/// namespaced so it cannot collide with a domain result's own <c>type</c>.
+/// </summary>
+public sealed record DeferredResultEnvelope
+{
+    public const string TypeName = "platform.deferredResult";
+    [JsonPropertyName("type")] public string Type => TypeName;
+    /// <summary>App-minted correlation id for the eventual completion (the demo uses the orderId).</summary>
+    public required string DeferralId { get; init; }
+    /// <summary>The value non-task-augmented callers see immediately.</summary>
+    public JsonElement? Immediate { get; init; }
+    /// <summary>Resource links surfaced on the immediate result (e.g. the blotter to watch for the fill).</summary>
     public List<ResourceLink> ResourceLinks { get; init; } = [];
 }
 

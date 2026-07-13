@@ -4,6 +4,7 @@ import {
   BridgeResyncSchema,
   connectInterop,
   createLogger,
+  DEFERRED_RESULT_TYPE,
   ErrorCodes,
   PlatformError,
   RegistrationAckSchema,
@@ -13,6 +14,7 @@ import {
   sleep,
   type CapabilityRegistration,
   type Context,
+  type DeferredResultEnvelope,
   type Heartbeat,
   type Icon,
   type Interop,
@@ -22,6 +24,7 @@ import {
   type RegistrationAck,
   type ResourceDefinition,
   type ResourceLink,
+  type TaskComplete,
   type ToolAnnotations,
   type ToolDefinition,
   type ToolResultEnvelope,
@@ -89,6 +92,32 @@ export function toolResult(structured: unknown, options: { resourceLinks?: Resou
   };
 }
 
+/**
+ * Build a DEFERRED tool result: an `immediate` value the caller sees now, plus a
+ * promise that the real terminal result arrives later via {@link PlatformClient.resolveDeferred},
+ * correlated by `deferralId`. Return this from an intent listener whose outcome depends
+ * on a later human decision — the trader-desk order that is `PENDING_APPROVAL` now and
+ * `FILLED`/`REJECTED` once a person acts.
+ *
+ * A non-task-augmented caller (today's clients) transparently receives only `immediate`
+ * (and any `resourceLinks`) — identical to returning {@link toolResult}. A task-augmented
+ * caller gets an MCP task whose result is settled by the matching `resolveDeferred`.
+ * Apps may return this unconditionally: if nobody is awaiting the deferral (a manual,
+ * non-agent draft) the later `resolveDeferred` is simply dropped at the bridge.
+ */
+export function deferredResult(
+  deferralId: string,
+  immediate: unknown,
+  options: { resourceLinks?: ResourceLink[] } = {},
+): DeferredResultEnvelope {
+  return {
+    type: DEFERRED_RESULT_TYPE,
+    deferralId,
+    immediate,
+    ...(options.resourceLinks !== undefined ? { resourceLinks: options.resourceLinks } : {}),
+  };
+}
+
 export interface PlatformClientOptions extends Omit<InteropOptions, 'logger'> {
   appTitle?: string;
   logger?: Logger;
@@ -130,6 +159,16 @@ export interface PlatformClient {
 
   /** Await the current capability set being acknowledged by the bridge. */
   whenRegistered(): Promise<RegistrationAck>;
+
+  /**
+   * Settle a deferred invocation (see {@link deferredResult}) with its terminal result,
+   * keyed by the same `deferralId`. Publishes a best-effort `task.complete` control frame;
+   * the bridge routes it to the still-awaiting task, or drops it if none is waiting (an
+   * unregistered deferralId — e.g. a manual draft — is harmless). Keyed by id rather than a
+   * closure on purpose: the intent listener that created the draft and the UI button that
+   * approves it are different call stacks.
+   */
+  resolveDeferred(deferralId: string, result: unknown): void;
 
   /** Convenience passthroughs for the common interop verbs. */
   addIntentListener: Interop['intents']['addIntentListener'];
@@ -382,6 +421,22 @@ class PlatformClientImpl implements PlatformClient {
     return new Promise((resolve, reject) => {
       this.ackWaiters.push({ resolve, reject });
     });
+  }
+
+  resolveDeferred(deferralId: string, result: unknown): void {
+    this.assertOpen();
+    // Best-effort publish on the control topic (the same plane bridge.hello /
+    // capabilities.* ride). In kernel topology the kernel forwards it verbatim to the
+    // bridge link; app-direct reaches the bridge directly. appId is explicit so the
+    // bridge keys the deferral independently of the (possibly kernel) envelope source.
+    const message: TaskComplete = {
+      type: 'task.complete',
+      appId: this.appId,
+      deferralId,
+      result,
+    };
+    this.interop.bus.publish(Topics.control, message);
+    this.log.info('deferred invocation resolved', { deferralId });
   }
 
   addIntentListener: Interop['intents']['addIntentListener'] = (intent, handler) =>

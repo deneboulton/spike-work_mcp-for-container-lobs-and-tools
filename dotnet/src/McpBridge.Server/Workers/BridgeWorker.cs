@@ -13,6 +13,7 @@ public sealed class BridgeWorker(
     IBusConnection bus,
     IControlPlane controlPlane,
     ICapabilityRegistry registry,
+    ITaskStore tasks,
     BridgeNotifier notifier,
     McpLogForwarder logForwarder,
     BridgeOptions options,
@@ -38,7 +39,14 @@ public sealed class BridgeWorker(
         using var sweepTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.SweepIntervalMs));
 
         var helloLoop = LoopAsync(helloTimer, () => controlPlane.PublishHello(), stoppingToken);
-        var sweepLoop = LoopAsync(sweepTimer, () => registry.Sweep(TimeSpan.FromMilliseconds(options.AppTtlMs)), stoppingToken);
+        // The same sweep tick that evicts stale registrations also drops task records past
+        // their retention window — one owned timer, both housekeeping jobs (the store's
+        // sweep is a pure function of the clock, so it needs no timer of its own to dispose).
+        var sweepLoop = LoopAsync(sweepTimer, () =>
+        {
+            registry.Sweep(TimeSpan.FromMilliseconds(options.AppTtlMs));
+            tasks.SweepExpired();
+        }, stoppingToken);
 
         await Task.WhenAll(helloLoop, sweepLoop).ConfigureAwait(false);
     }

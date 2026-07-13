@@ -122,6 +122,18 @@ subscription lights up:
 The whole loop: **quote → confirm → ticket → your approval → fill**. Claude never
 crossed the approval line; it just did the legwork on either side of it.
 
+### If your client speaks MCP tasks, it gets the outcome directly
+
+The walkthrough above works with any client: the ticket returns `PENDING_APPROVAL` and
+Claude watches the blotter for the fill. But a client that supports **MCP tasks** (MCP
+Inspector, for one) can do better — it can turn the order into a *task* whose result is the
+real outcome. Then the order call comes back immediately as a task, and after you click
+**Approve ▸ Fill** the client retrieves the true `FILLED` (or `REJECTED`) result from the
+task — no blotter-watching guesswork, the desk hands back the exact terminal result. Either
+way the human gate is unchanged: **you** still approve on the desk, and nothing fills until
+you do. A client that doesn't speak tasks simply keeps watching the blotter, exactly as
+above.
+
 ---
 
 ## The sales desk variant

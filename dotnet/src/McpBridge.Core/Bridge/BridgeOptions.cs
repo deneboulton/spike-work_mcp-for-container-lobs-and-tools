@@ -65,6 +65,23 @@ public sealed record BridgeOptions
     public int SnapshotTimeoutMs { get; init; } = 3_000;
 
     /// <summary>
+    /// How long a task-augmented invocation waits for its deferred terminal result — the
+    /// human approval window. Deliberately a DIFFERENT clock from
+    /// <see cref="DefaultToolTimeoutMs"/>: that budget bounds the app answering the intent
+    /// raise (populating the ticket → PENDING_APPROVAL, fast); this one bounds a person
+    /// deciding (Approve/Reject), which is minutes, not seconds. Exceeding it fails the task.
+    /// </summary>
+    [Range(1_000, 3_600_000)]
+    public int TaskApprovalTimeoutMs { get; init; } = 300_000;
+
+    /// <summary>
+    /// How long a settled task stays retrievable (tasks/get, tasks/result) after it reaches
+    /// a terminal state, before the retention sweep drops it. Caps the client-requested Ttl.
+    /// </summary>
+    [Range(1_000, 3_600_000)]
+    public int TaskRetentionMs { get; init; } = 300_000;
+
+    /// <summary>
     /// Minimum gap between two <c>notifications/progress</c> the bridge relays to one MCP
     /// session (latest-wins throttle). A second line of defence on top of the router's own
     /// throttling, so a chatty upstream can never flood a session. Progress is advisory, so

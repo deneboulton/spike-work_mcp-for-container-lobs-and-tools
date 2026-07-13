@@ -46,6 +46,7 @@ public sealed class ControlPlane : IControlPlane
     private readonly ICapabilityRegistry _registry;
     private readonly IResourceCoordinator _resources;
     private readonly ILaunchDirectory _launchables;
+    private readonly IDeferredInvocationRegistry _deferrals;
     private readonly BridgeOptions _options;
     private readonly ILogger _log;
     private readonly List<IDisposable> _subscriptions = [];
@@ -69,12 +70,17 @@ public sealed class ControlPlane : IControlPlane
         IResourceCoordinator resources,
         ILaunchDirectory launchables,
         BridgeOptions options,
-        ILogger<ControlPlane> log)
+        ILogger<ControlPlane> log,
+        IDeferredInvocationRegistry? deferrals = null)
     {
         _bus = bus;
         _registry = registry;
         _resources = resources;
         _launchables = launchables;
+        // Shared with the ToolCatalog: the catalog registers a deferral when it awaits a
+        // terminal result, the control plane resolves it here. The default keeps existing
+        // ControlPlane tests constructing with the original argument list.
+        _deferrals = deferrals ?? new DeferredInvocationRegistry();
         _options = options;
         _log = log;
         _kernelMode = options.Topology == "kernel";
@@ -171,6 +177,40 @@ public sealed class ControlPlane : IControlPlane
                 if (msg is not null)
                 {
                     _registry.Unregister(msg.AppId, msg.InstanceId);
+                }
+                break;
+            }
+            case ControlMessageTypes.TaskComplete:
+            {
+                // The out-of-band terminal result of a deferred (task-augmented) invocation.
+                // Route it to whoever is awaiting the matching deferral; an unknown key
+                // (a manual, non-agent draft, or a completion that raced past its window)
+                // is a silent no-op — best-effort by design. This handler runs in both
+                // topologies: app-direct the app publishes here directly, kernel the kernel
+                // forwards the frame verbatim onto this same (kernel-bridge) topic.
+                var msg = PlatformJson.Deserialize<TaskCompleteMessage>(env.Payload);
+                if (msg is not null)
+                {
+                    // Anti-spoof: the resolved payload becomes the AUTHORITATIVE task
+                    // result an MCP client trusts, so the same identity rule as
+                    // registration applies — an app may only complete its own deferrals.
+                    // App-direct the envelope source IS the app; kernel mode the source
+                    // is the kernel, which enforces the identical check before
+                    // forwarding (controlPlane.ts), preserving one rule across both
+                    // topologies. The body carries AppId because the kernel-forwarded
+                    // envelope can't.
+                    if (!_kernelMode && env.Source.AppId != msg.AppId)
+                    {
+                        _log.LogWarning(
+                            "task.complete for {AppId}/{DeferralId} rejected: sender '{Sender}' may only complete its own deferrals",
+                            msg.AppId, msg.DeferralId, env.Source.AppId);
+                        break;
+                    }
+                    var key = IDeferredInvocationRegistry.Key(msg.AppId, msg.DeferralId);
+                    var resolved = _deferrals.TryResolve(key, msg.Result);
+                    _log.Log(resolved ? LogLevel.Information : LogLevel.Debug,
+                        "task.complete for {AppId}/{DeferralId}: {Outcome}",
+                        msg.AppId, msg.DeferralId, resolved ? "delivered to awaiting task" : "no awaiting task (dropped)");
                 }
                 break;
             }

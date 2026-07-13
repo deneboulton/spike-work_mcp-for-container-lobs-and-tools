@@ -271,6 +271,61 @@ behaviour. The seam carrying this is `IInteractionGate` (Core) →
 `McpElicitationGate` (Server) — see ARCHITECTURE "Elicitation: ambiguity and
 launch consent".
 
+## Deferred results (durable approval as an MCP task)
+
+What to notice: `create-fx-order` answers `PENDING_APPROVAL` on the ordinary correlated
+response *immediately* — but the TRUE outcome depends on a human decision minutes later,
+which cannot ride that already-settled correlation (a response-after-response is not a
+shape the model allows). So the terminal result travels a **separate** best-effort
+`task.complete` control frame, correlated by an app-minted `deferralId` (the orderId).
+The two clocks are independent: the raise deadline (seconds) bounds the ticket populating;
+the **approval window** (minutes, `TaskApprovalTimeoutMs`) bounds the human deciding, and
+starts only after `PENDING_APPROVAL` comes back. Whether any of this is visible turns
+entirely on one flag — did the client task-augment the call?
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client (task-aware)
+    participant B as Bridge (.NET)
+    participant App as fx-trader
+    participant U as Human (trader)
+
+    MCP->>B: tools/call create-fx-order {…, task:{ttl}}
+    Note over B: task-augmented → create task, run the call in the background
+    B-->>MCP: CreateTaskResult {taskId, status: working}
+    B->>App: raise CreateFxOrder [request, raise deadline]
+    Note over App: ticket populates; handler returns a deferredResult<br/>{deferralId: orderId, immediate: PENDING_APPROVAL, links:[fx://blotter]}
+    App-->>B: response {platform.deferredResult} (raise correlation settles)
+    Note over B: task-augmented → register deferral appId:orderId,<br/>await it under the APPROVAL WINDOW (not the raise deadline)
+    MCP->>B: tasks/get {taskId} → working  (poll, optional)
+    U-->>App: clicks Approve ▸ Fill (minutes later)
+    App-->>B: task.complete {appId, deferralId: orderId, result: FILLED} [publish, control]
+    Note over B: resolve the waiting deferral → validate terminal vs outputSchema<br/>→ store task Completed
+    MCP->>B: tasks/result {taskId}
+    B-->>MCP: CallToolResult {status: FILLED, rate, …} — the TRUE outcome
+```
+
+Two off-nominal paths the diagram implies:
+
+- **Expiry.** If no `task.complete` arrives within the approval window, the awaiting call
+  fails; the task settles **failed** ("no decision arrived…"). Same for **Reject** — the
+  desk sends `task.complete` with `status: REJECTED`, a perfectly good terminal result.
+- **Bridge restart loses pending tasks (documented bound).** Task state and the awaiting
+  delegates are in-memory. A bridge restart drops them: `tasks/get` for a lost task returns
+  "task not found", and a `task.complete` that arrives while the bridge is down (or after
+  restart) finds no waiting deferral and is dropped. This is the deliberate limit the
+  `ITaskStore` seam exists to let a durable implementation remove; the best-effort
+  `task.complete` frame would gain ack/resend in production (see ARCHITECTURE).
+
+**Non-task-augmented callers take none of this path.** Without the `task` field the bridge
+returns the deferredResult's `immediate` value (`PENDING_APPROVAL`) and its `fx://blotter`
+link synchronously — byte-for-byte the pre-tasks behaviour — and the human's decision
+surfaces only in the blotter. The deferral is never registered. In kernel topology the
+kernel forwards the `task.complete` frame onto the bridge link after the same
+anti-spoof identity check as registration (an app may only complete its own
+deferrals); the bridge correlates it, the kernel never does.
+
 ## Resource lifecycle (demand-driven streaming)
 
 What to notice: the **data plane never touches the kernel** — listener counts,
@@ -361,8 +416,8 @@ resumes deliberately.
 
 | Topic | Kind | Carries |
 |---|---|---|
-| `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister`, `bridge.resync` |
-| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages, bridge's `hello`/`resync`, `kernel.registry` |
+| `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister`, `bridge.resync`, `task.complete` (deferred terminal result) |
+| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), bridge's `hello`/`resync`, `kernel.registry` |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
 | `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |
