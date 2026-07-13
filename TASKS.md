@@ -152,14 +152,16 @@ Still open:
   list, completion degrades empty, read fails fast NO_HANDLER. Verified live
   both topologies (incl. bogus-id clean error). Design notes: ARCHITECTURE
   "Resource templates and completions".
-- [ ] **Sampling with tools (SEP-1577) — stretch** — the arrow inverts: a
-  "Summarise blotter ▸" button in fx-trader → platform API → bridge →
-  `sampling/createMessage` (optionally with tools) → the connected client's LLM →
-  answer rendered in the desk UI. New wire message class (app-initiated,
-  bridge-bound request). Gated on client support (Inspector/VS Code yes; Claude
-  clients historically no): capability-check with an honest in-UI error
-  otherwise; demo behind Inspector. Also reshaped by MRTR in 2026-07-28 — same
-  seam rule. Docs: FLOWS.md "reverse flow" diagram + README use case.
+- **Sampling (SEP-1577, stretch) — the arrow inverts** → `v0.7-stage3-sampling`
+  (merged PR #8). fx-trader's "Summarise blotter ▸" → new app-initiated,
+  bridge-bound `sampling.createMessage` request (kernel forwards along both
+  correlations) → bridge picks the most-recently-connected sampling-capable
+  session → `McpServer.SampleAsync` → answer renders on the desk. No capable
+  client → honest in-UI error. Own `SamplingTimeoutMs` clock; Core
+  `ISamplingBroker` seam (MRTR containment = `McpSamplingBroker` only).
+  Tools-in-sampling exists in 1.4.1 but deliberately not carried (recorded
+  choice). Verified live both topologies with a scripted sampling client as
+  the LLM. Design notes: ARCHITECTURE "Sampling: the inverted arrow".
 - [ ] **2026-07-28 migration readiness (standing watch item)** — track
   `csharp-sdk` v2 previews; when the revision finals: adopt the new protocol
   version negotiation, migrate tasks to the official extension and

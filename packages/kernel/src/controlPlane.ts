@@ -5,6 +5,7 @@ import {
   KernelTopics,
   PlatformError,
   RegisterCapabilitiesSchema,
+  SamplingCreateMessageSchema,
   Topics,
   TypedEmitter,
   createLogger,
@@ -36,6 +37,12 @@ export interface KernelControlPlaneOptions {
   sweepIntervalMs?: number;
   /** Deadline for a single forwarded registration to be acked by the bridge. */
   forwardTimeoutMs?: number;
+  /**
+   * Deadline for a forwarded sampling request to be answered by the bridge. Generous by
+   * design — an LLM completion can take many seconds — and an OUTER bound only: the bridge's
+   * own SamplingTimeoutMs is the authoritative deadline, so it should surface first.
+   */
+  samplingForwardTimeoutMs?: number;
   ingressGate?: IngressGate;
   /** Hosted app registry (launch metadata pushed to the bridge). Optional: the kernel works without one. */
   directory?: AppDirectory;
@@ -103,6 +110,7 @@ export class KernelControlPlane {
   private readonly appTtlMs: number;
   private readonly sweepIntervalMs: number;
   private readonly forwardTimeoutMs: number;
+  private readonly samplingForwardTimeoutMs: number;
 
   private bridgeSessionId: string | undefined;
   private readonly subscriptions: Unsubscribe[] = [];
@@ -120,6 +128,7 @@ export class KernelControlPlane {
     this.appTtlMs = options?.appTtlMs ?? 15_000;
     this.sweepIntervalMs = options?.sweepIntervalMs ?? 5_000;
     this.forwardTimeoutMs = options?.forwardTimeoutMs ?? 3_000;
+    this.samplingForwardTimeoutMs = options?.samplingForwardTimeoutMs ?? 65_000;
     this.registry.events.on('changed', () => this.events.emit('changed', undefined));
   }
 
@@ -140,6 +149,10 @@ export class KernelControlPlane {
       // Satellite ingress and liveness queries.
       this.bus.handleRequests(KernelTopics.kernelIngress, (payload, env) => this.handleIngress(payload, env)),
       this.bus.handleRequests(KernelTopics.kernelQuery, (payload) => this.handleQuery(payload)),
+      // The inverted arrow: an app asks the connected MCP client's LLM to complete some
+      // messages. The bridge owns the LLM, so the kernel forwards the request to the bridge
+      // link and relays the answer back along this same correlation (see handleSampling).
+      this.bus.handleRequests(Topics.sampling, (payload) => this.handleSampling(payload)),
     );
 
     this.publishHello();
@@ -366,6 +379,34 @@ export class KernelControlPlane {
     return this.bus.request(KernelTopics.routerRoute, routeRequest, {
       timeoutMs: Math.max(budget, 500),
       onProgress: (frame) => this.bus.reportProgress(env, frame),
+    });
+  }
+
+  /**
+   * Forward an app-initiated sampling request to the bridge and return its answer.
+   *
+   * This is the reverse of {@link handleIngress}: there the bridge (a satellite) submits an
+   * invocation and the kernel routes it INTO the container; here a container app submits a
+   * sampling request and the kernel routes it OUT to the bridge, because only the bridge holds
+   * the MCP client whose LLM answers. The correlation is honest and composes for free: the
+   * app→kernel leg is an ordinary correlated request (this handler), and awaiting
+   * `bus.request(kernelBridge, …)` makes the kernel→bridge leg another; returning the bridge's
+   * result lets the outer handler reply on the app's private inbox, so the answer unwinds back
+   * along both correlations with no new machinery. The kernel is a pure conduit — it forwards
+   * the payload verbatim (it already carries the originating appId) and adds nothing.
+   */
+  private async handleSampling(payload: unknown): Promise<unknown> {
+    const parsed = SamplingCreateMessageSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed sampling.createMessage payload', {
+        details: { issues: parsed.error.issues.slice(0, 3).map((i) => i.message) },
+      });
+    }
+    this.activity('forward', `sampling request from ${parsed.data.appId} → bridge`);
+    // The bridge's own SamplingTimeoutMs is the authoritative deadline; this forward timeout
+    // is only the outer bound, so the bridge's more specific error surfaces first.
+    return this.bus.request(KernelTopics.kernelBridge, parsed.data, {
+      timeoutMs: this.samplingForwardTimeoutMs,
     });
   }
 

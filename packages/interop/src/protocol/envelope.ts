@@ -76,6 +76,13 @@ export function createEnvelope<T>(fields: {
 /** Well-known topic space. Keep in sync with McpBridge.Core/Protocol/Topics.cs. */
 export const Topics = {
   control: 'platform/control',
+  /**
+   * App→bridge sampling requests (`sampling/createMessage`, the inverted arrow). A desk
+   * asks the connected MCP client's LLM to complete some messages; the bridge answers on
+   * the requester's reply inbox. The bridge owns this topic in app-direct; in kernel
+   * topology the kernel owns it and forwards each request to the bridge link.
+   */
+  sampling: 'platform/sampling',
   intent: (intentName: string): string => `platform/intents/${intentName}`,
   channel: (channelId: string): string => `platform/channels/${channelId}`,
   broadcast: (contextType: string): string => `platform/broadcast/${contextType}`,

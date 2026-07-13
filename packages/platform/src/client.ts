@@ -8,6 +8,8 @@ import {
   ErrorCodes,
   PlatformError,
   RegistrationAckSchema,
+  SAMPLING_CREATE_MESSAGE_TYPE,
+  SamplingResultSchema,
   TOOL_RESULT_TYPE,
   Topics,
   backoffDelay,
@@ -25,6 +27,9 @@ import {
   type ResourceDefinition,
   type ResourceLink,
   type ResourceTemplateDefinition,
+  type SamplingCreateMessage,
+  type SamplingMessage,
+  type SamplingResult,
   type TaskComplete,
   type ToolAnnotations,
   type ToolDefinition,
@@ -152,6 +157,22 @@ export function deferredResult(
   };
 }
 
+/**
+ * Input to {@link PlatformClient.requestSampling}: the messages to complete plus optional
+ * knobs. Deliberately text-only (the summary use case needs no tool-calling); see
+ * ARCHITECTURE "Sampling: the inverted arrow" for the SEP-1577 tools gap.
+ */
+export interface SamplingRequestInput {
+  messages: SamplingMessage[];
+  systemPrompt?: string;
+  maxTokens?: number;
+  /**
+   * The app-side request deadline (ms). Only an OUTER bound — the bridge's own
+   * SamplingTimeoutMs is the authoritative one — so keep it comfortably above that. Default 65s.
+   */
+  timeoutMs?: number;
+}
+
 export interface PlatformClientOptions extends Omit<InteropOptions, 'logger'> {
   appTitle?: string;
   logger?: Logger;
@@ -209,6 +230,19 @@ export interface PlatformClient {
    * approves it are different call stacks.
    */
   resolveDeferred(deferralId: string, result: unknown): void;
+
+  /**
+   * Ask the connected MCP client's LLM to complete a set of messages — MCP sampling, the
+   * arrow INVERTED: this app is the one consuming the agent, not the other way round. The
+   * request travels to the bridge (directly in app-direct, via the kernel in kernel topology),
+   * which picks a connected client that declared the `sampling` capability, calls its LLM, and
+   * returns the completion.
+   *
+   * Rejects with a {@link PlatformError} of code `NO_HANDLER` when NO connected client supports
+   * sampling — the honest, expected case for headless/minimal clients — which the caller should
+   * render in-UI rather than treat as a crash. Also rejects `TIMEOUT` if the model is too slow.
+   */
+  requestSampling(request: SamplingRequestInput): Promise<SamplingResult>;
 
   /** Convenience passthroughs for the common interop verbs. */
   addIntentListener: Interop['intents']['addIntentListener'];
@@ -535,6 +569,30 @@ class PlatformClientImpl implements PlatformClient {
     };
     this.interop.bus.publish(Topics.control, message);
     this.log.info('deferred invocation resolved', { deferralId });
+  }
+
+  async requestSampling(request: SamplingRequestInput): Promise<SamplingResult> {
+    this.assertOpen();
+    // The request rides platform/sampling. In app-direct the bridge answers it; in kernel
+    // topology the kernel owns that topic and forwards to the bridge link, relaying the answer
+    // back along the same correlation. appId is explicit so the bridge can attribute the call
+    // even when the kernel (not this app) is the envelope source it sees.
+    const message: SamplingCreateMessage = {
+      type: SAMPLING_CREATE_MESSAGE_TYPE,
+      appId: this.appId,
+      messages: request.messages,
+      ...(request.systemPrompt !== undefined ? { systemPrompt: request.systemPrompt } : {}),
+      ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+    };
+    const raw = await this.interop.bus.request(Topics.sampling, message, {
+      timeoutMs: request.timeoutMs ?? 65_000,
+    });
+    const parsed = SamplingResultSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new PlatformError(ErrorCodes.ProtocolError, 'malformed sampling result from bridge');
+    }
+    this.log.info('sampling completed', { model: parsed.data.model });
+    return parsed.data;
   }
 
   addIntentListener: Interop['intents']['addIntentListener'] = (intent, handler) =>

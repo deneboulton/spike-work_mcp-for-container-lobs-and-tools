@@ -65,6 +65,17 @@ public sealed record BridgeOptions
     public int SnapshotTimeoutMs { get; init; } = 3_000;
 
     /// <summary>
+    /// How long the bridge waits for a connected client's LLM to answer a sampling
+    /// (<c>sampling/createMessage</c>) request. Deliberately its OWN clock — a completion can
+    /// take many seconds, far longer than a tool raise, so conflating it with
+    /// <see cref="DefaultToolTimeoutMs"/> would either time out summaries or give hung intents
+    /// a model-length grace. The app's request deadline (and, in kernel topology, the kernel's
+    /// forward deadline) are the outer bounds; this is the authoritative one.
+    /// </summary>
+    [Range(1_000, 300_000)]
+    public int SamplingTimeoutMs { get; init; } = 60_000;
+
+    /// <summary>
     /// How long a task-augmented invocation waits for its deferred terminal result — the
     /// human approval window. Deliberately a DIFFERENT clock from
     /// <see cref="DefaultToolTimeoutMs"/>: that budget bounds the app answering the intent

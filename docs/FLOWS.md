@@ -380,6 +380,50 @@ which is the whole point of routing them through `IInvocationDispatcher`. The co
 (100 values, with `total`/`hasMore`) is applied at the bridge in `ResourceTemplateCatalog`,
 so a desk that returns its whole 200-row blotter still yields a spec-legal completion.
 
+## Sampling: the reverse flow (app → client LLM)
+
+What to notice: **the arrow inverts — the app consumes the agent.** Every other request
+in this document flows toward an app; here the DESK initiates a request the BRIDGE
+answers, by asking a connected MCP client's LLM to complete some messages
+(`sampling/createMessage`). It is capability-gated with an honest error: the bridge picks
+the **most recently connected** session that declared the `sampling` capability, and if
+none did, the desk gets a clean structured `NO_HANDLER` error it renders in-UI ("no
+connected agent client supports sampling") — never a hang, never a crash. In kernel
+topology the request reaches the bridge as two ordinary correlated requests chained
+(app→kernel, kernel→bridge) — the same correlation machinery a tool call uses, run in the
+opposite direction — and the answer unwinds back through both. Sampling has its **own
+deadline** (`SamplingTimeoutMs`, default 60s): a model completion can take many seconds,
+so it never shares the tool raise budget.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Human (desk UI)
+    participant App as fx-trader
+    participant K as Kernel
+    participant B as Bridge (.NET)
+    participant MCP as MCP client (sampling-capable)
+
+    U->>App: clicks "Summarise blotter ▸"
+    App->>K: sampling.createMessage {appId, messages: [blotter rows], systemPrompt, maxTokens}<br/>[request, platform/sampling]
+    Note over K: forwards verbatim — the kernel is a pure conduit;<br/>the payload already carries the originating appId
+    K->>B: sampling.createMessage [request, platform/kernel/bridge]
+    Note over B: pick the most recently connected session<br/>whose client declared the sampling capability
+    B->>MCP: sampling/createMessage {messages, systemPrompt, maxTokens}
+    Note over MCP: the client's LLM generates the completion<br/>(the client may show a human approval first — its policy)
+    MCP-->>B: CreateMessageResult {role: assistant, content: text, model, stopReason}
+    B-->>K: response {text, model, stopReason} [reply inbox, correlated]
+    K-->>App: response (unwinds the app→kernel correlation)
+    App->>U: summary renders in the desk panel
+```
+
+In **app-direct** topology steps 3–4 collapse: the bridge itself owns
+`platform/sampling` and answers the app directly — the app-side code is identical. The
+honest-error path replaces steps 5–8 with a structured `NO_HANDLER` error that unwinds
+the same correlations; the desk shows the message instead of a summary. Deliberately
+**text-only**: SEP-1577's optional tools-in-sampling is a documented gap (see
+ARCHITECTURE "Sampling: the inverted arrow").
+
 ## Resource lifecycle (demand-driven streaming)
 
 What to notice: the **data plane never touches the kernel** — listener counts,
@@ -471,7 +515,8 @@ resumes deliberately.
 | Topic | Kind | Carries |
 |---|---|---|
 | `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister`, `bridge.resync`, `task.complete` (deferred terminal result) |
-| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), bridge's `hello`/`resync`, `kernel.registry` |
+| `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct; owned by the kernel and forwarded to the bridge link in kernel topology |
+| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
 | `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |

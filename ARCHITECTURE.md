@@ -720,6 +720,69 @@ Migration note (2026-07-28): resource templates and completions are stable spec 
 not reshaped by the RC — the `IInvocationDispatcher` routing is the only seam they need, and
 that already exists.
 
+## Sampling: the inverted arrow
+
+Everything else in this design points the same way: an agent drives the desk. MCP
+**sampling** (2025-11-25, `sampling/createMessage`) points the other way — the desk's
+"Summarise blotter ▸" button asks the *connected client's LLM* to complete a prompt built
+from the live blotter, and renders the answer in the desk UI. The app consumes the agent.
+Four decisions shape it:
+
+- **A new wire message class: the app-initiated, bridge-answered request.** Until now
+  apps only ever *answered* requests (intent raises, snapshot reads) or fired one-way
+  publishes (`task.complete`); every request originated bridge- or kernel-side. Sampling
+  adds `sampling.createMessage` on a new `platform/sampling` topic (TS zod
+  `protocol/sampling.ts` ↔ C# `SamplingMessages.cs`, golden-JSON both ways), answered on
+  the requester's reply inbox like any correlated request. In **kernel topology** the
+  kernel owns the topic and forwards the payload verbatim onto the existing
+  kernel↔bridge link as a second correlated request — `handleSampling` awaits the
+  bridge's answer and returns it, so the reply unwinds app ← kernel ← bridge through the
+  two ordinary correlations with **no new correlation machinery**. It is the mirror image
+  of `kernel.ingress` (there the satellite requests into the container; here the
+  container requests out to the satellite), and the same anti-shape rules hold: the
+  payload carries an explicit `appId` (like `task.complete`) because the kernel-forwarded
+  envelope's source is the kernel, not the desk.
+
+- **Capability-gated with an honest error; the most recent capable session wins.**
+  Sampling only works when a connected MCP client declared the `sampling` capability at
+  initialize (MCP Inspector does; Claude clients historically don't). The bridge checks
+  `ClientCapabilities.Sampling` across live sessions and picks the **most recently
+  connected** capable one — a deterministic rule (the session a human most likely just
+  opened) kept as the pure, unit-tested `SamplingSessionSelector` in Core. No capable
+  session → a structured `NO_HANDLER` error ("no connected agent client supports
+  sampling — connect an MCP client that declares the sampling capability…") that the
+  desk renders in its panel — an expected outcome, not a fault.
+
+- **The `ISamplingBroker` seam (Core) with the SDK mapping in Server.** The Core
+  `SamplingCoordinator` owns the bus wiring (topic choice by topology, wire validation,
+  outcome→error mapping) and expresses "ask the connected client's LLM" through
+  `ISamplingBroker`; `McpSamplingBroker` (Server) is the only place SDK sampling types
+  appear — session selection over `McpSessionRegistry`, then
+  `McpServer.SampleAsync(CreateMessageRequestParams)`. The seam is mandatory for the
+  same reason as `McpElicitationGate`: the 2026-07-28 RC rebuilds server-initiated
+  sampling as stateless Multi Round-Trip Requests (SEP-2322), and that migration must
+  replace **only** the Server broker.
+
+- **Text-only, and its own clock.** SEP-1577 optionally allows tools in a sampling
+  request, and the 1.4.1 surface even models `CreateMessageRequestParams.Tools`/
+  `ToolChoice` (plus `SamplingCapability.Tools` for clients to advertise support) — but
+  the blotter summary is a pure text→text completion, client support for
+  sampling-with-tools is nascent, and carrying an unused tools wire would be speculative
+  surface. So the wire is deliberately plain messages + `systemPrompt` + `maxTokens`;
+  the gap is stated here honestly, and a tools-carrying request would grow behind the
+  same broker seam. Timing: a completion can take many seconds, so sampling gets its own
+  `SamplingTimeoutMs` (default 60s) enforced at the bridge — never the tool raise
+  deadline — with the app's request timeout and the kernel's forward timeout as
+  deliberately looser outer bounds so the bridge's more specific error wins the race.
+
+One deliberate posture note: sampling message content is not size-bounded at the bridge,
+matching every other app→bridge payload (registration strings, tool arguments) — apps are
+first-party trusted inside the container. A multi-tenant deployment would add payload
+bounds at the ingress gate, the seam that already exists for exactly that class of policy.
+
+Migration note (2026-07-28): reshaped by the RC (SEP-2322 MRTR) — `McpSamplingBroker`
+is the containment; see docs/SPEC-COVERAGE.md RC deltas.
+
 ## Lessons encoded in the wire design
 
 A few resilience rules live in the code because they are load-bearing invariants of the

@@ -27,6 +27,11 @@ The desk exposes a few capabilities to Claude:
 - **Look up one order** — Claude can autocomplete an order id (from the live blotter) and
   read that single order's detail via the `fx://orders/{orderId}` template — handy for "what
   happened to ORD-…?" without scanning the whole blotter.
+- **A desk-side assistant button** — the desk's **Summarise blotter ▸** button works the
+  other way round: the *desk* asks the connected agent's AI to summarise the blotter for
+  you. It needs a client that supports MCP *sampling* (MCP Inspector does; Claude
+  clients historically don't) — otherwise the desk shows a plain "not supported by the
+  connected client" note.
 
 The desk is a real window you are looking at. Claude drives it; you supervise it.
 

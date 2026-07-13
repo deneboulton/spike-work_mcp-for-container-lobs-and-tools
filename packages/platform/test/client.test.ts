@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  ErrorCodes,
   MemoryHub,
   MemoryTransport,
   PlatformBus,
+  PlatformError,
   Topics,
   RegisterCapabilitiesSchema,
   setLogLevel,
@@ -274,6 +276,55 @@ describe('PlatformClient registration', () => {
     await expect(bridge.bus.request(topic, { symbol: 'EURUSD' })).resolves.toEqual({ symbol: 'EURUSD', v: 2 });
   });
 
+  it('requestSampling sends the app-initiated request and resolves the bridge answer', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    // Stand-in for the bridge's SamplingCoordinator: answer on platform/sampling like the
+    // .NET side does after the client's LLM completes.
+    const received: unknown[] = [];
+    bridge.bus.handleRequests(Topics.sampling, (payload) => {
+      received.push(payload);
+      return { text: 'Mostly EURUSD buying.', model: 'fake-model', stopReason: 'endTurn' };
+    });
+    await wait(20);
+
+    const result = await client.requestSampling({
+      messages: [{ role: 'user', text: 'Summarise this blotter' }],
+      systemPrompt: 'Be concise.',
+      maxTokens: 400,
+    });
+
+    expect(result).toEqual({ text: 'Mostly EURUSD buying.', model: 'fake-model', stopReason: 'endTurn' });
+    // The wire request carried the discriminator, the explicit appId and the knobs.
+    expect(received[0]).toEqual({
+      type: 'sampling.createMessage',
+      appId: 'fx-trader',
+      messages: [{ role: 'user', text: 'Summarise this blotter' }],
+      systemPrompt: 'Be concise.',
+      maxTokens: 400,
+    });
+  });
+
+  it('requestSampling surfaces the honest no-capability error as a NO_HANDLER rejection', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    // The bridge's honest path: no connected MCP session declared the sampling capability.
+    bridge.bus.handleRequests(Topics.sampling, () => {
+      throw new PlatformError(ErrorCodes.NoHandler, 'no connected agent client supports sampling');
+    });
+    await wait(20);
+
+    await expect(
+      client.requestSampling({ messages: [{ role: 'user', text: 'Summarise' }], timeoutMs: 500 }),
+    ).rejects.toMatchObject({ code: 'NO_HANDLER', message: expect.stringContaining('supports sampling') });
+  });
+
   it('resolveDeferred publishes a task.complete frame on the control topic', async () => {
     const hub = new MemoryHub();
     const bridge = new FakeBridge(hub);
@@ -312,7 +363,7 @@ describe('PlatformClient registration', () => {
       uriTemplate: 'fx://orders/{orderId}',
       name: 'FX order',
       description: 'One order by id',
-      read: ({ orderId }) => {
+      read: ({ orderId = '' }) => {
         const order = orders[orderId];
         if (!order) throw new Error(`no order ${orderId}`);
         return order;

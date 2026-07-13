@@ -13,6 +13,9 @@ import {
   ResourceDefinitionSchema,
   ResourceTemplateDefinitionSchema,
   RegisterCapabilitiesSchema,
+  SAMPLING_CREATE_MESSAGE_TYPE,
+  SamplingCreateMessageSchema,
+  SamplingResultSchema,
 } from '../src/index.js';
 
 /**
@@ -215,5 +218,64 @@ describe('launchable-app icons on the kernel.registry push', () => {
       apps: [{ appId: 'fx-trader', url: 'http://localhost:5173', intents: ['CreateFxOrder'], icons: [{ src: 'x' }] }],
     });
     expect(parsed.apps[0]?.icons?.[0]?.src).toBe('x');
+  });
+});
+
+describe('sampling wire (the inverted arrow)', () => {
+  it('parses a full sampling.createMessage request', () => {
+    const parsed = SamplingCreateMessageSchema.parse({
+      type: SAMPLING_CREATE_MESSAGE_TYPE,
+      appId: 'fx-trader',
+      messages: [
+        { role: 'user', text: 'Summarise this blotter: BUY 5,000,000 EURUSD @ 1.0847 [FILLED]' },
+      ],
+      systemPrompt: 'You are a concise desk assistant.',
+      maxTokens: 400,
+    });
+    expect(parsed.appId).toBe('fx-trader');
+    expect(parsed.messages[0]?.role).toBe('user');
+    expect(parsed.maxTokens).toBe(400);
+  });
+
+  it('keeps systemPrompt and maxTokens optional', () => {
+    const parsed = SamplingCreateMessageSchema.parse({
+      type: SAMPLING_CREATE_MESSAGE_TYPE,
+      appId: 'fx-trader',
+      messages: [{ role: 'user', text: 'hi' }],
+    });
+    expect(parsed.systemPrompt).toBeUndefined();
+    expect(parsed.maxTokens).toBeUndefined();
+  });
+
+  it('requires at least one message and a known role', () => {
+    expect(() =>
+      SamplingCreateMessageSchema.parse({ type: SAMPLING_CREATE_MESSAGE_TYPE, appId: 'a', messages: [] }),
+    ).toThrow();
+    expect(() =>
+      SamplingCreateMessageSchema.parse({
+        type: SAMPLING_CREATE_MESSAGE_TYPE,
+        appId: 'a',
+        messages: [{ role: 'system', text: 'nope' }],
+      }),
+    ).toThrow();
+  });
+
+  it('rejects the wrong discriminator', () => {
+    expect(() =>
+      SamplingCreateMessageSchema.parse({ type: 'nope', appId: 'a', messages: [{ role: 'user', text: 'x' }] }),
+    ).toThrow();
+  });
+
+  it('parses a sampling result as the C# bridge produces it (nulls omitted)', () => {
+    // Golden sample: SamplingResultMessage serialized by PlatformJson (camelCase, no nulls).
+    const full = SamplingResultSchema.parse({
+      text: 'Mostly EURUSD buying; one large GBPUSD reject.',
+      model: 'claude-sonnet-4-5',
+      stopReason: 'endTurn',
+    });
+    expect(full.model).toBe('claude-sonnet-4-5');
+    // model/stopReason are optional — a minimal client reply still validates.
+    const minimal = SamplingResultSchema.parse({ text: 'summary' });
+    expect(minimal.model).toBeUndefined();
   });
 });

@@ -12,6 +12,7 @@ namespace McpBridge.Server.Workers;
 public sealed class BridgeWorker(
     IBusConnection bus,
     IControlPlane controlPlane,
+    ISamplingCoordinator samplingCoordinator,
     ICapabilityRegistry registry,
     ITaskStore tasks,
     BridgeNotifier notifier,
@@ -27,6 +28,8 @@ public sealed class BridgeWorker(
         // forwarder is a singleton; the container disposes it (detaching) on shutdown.
         logForwarder.Attach();
         controlPlane.Attach();
+        // Listen for app-initiated sampling requests (topology picks the topic).
+        samplingCoordinator.Attach();
         await bus.StartAsync(stoppingToken).ConfigureAwait(false);
         controlPlane.PublishHello();
         log.LogInformation("bridge session {SessionId} on the bus; hello every {Hello}ms, ttl {Ttl}ms",

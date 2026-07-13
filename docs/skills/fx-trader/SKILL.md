@@ -72,6 +72,10 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
   `QUOTED` is the **sales** desk's immediate result (auto-quoted, no approval loop). Treat
   these four as the complete set — any `create-fx-order` result uses one of them.
 - **Sources / badges:** `AGENT` (you placed it), `SIM` (simulated desk flow).
+- **Sampling (desk-initiated):** the desk's **Summarise blotter ▸** button may send YOUR
+  client a `sampling/createMessage` request (summarise the blotter rows). If your client
+  supports sampling, answering it is normal operation — the summary renders on the desk;
+  if not, the desk shows an honest "not supported" note and nothing is required of you.
 - **Order fields:** `pair` (e.g. `EURUSD`), `side` (`BUY`/`SELL`), `notional` (base
   currency amount), optional `targetAppId`.
 

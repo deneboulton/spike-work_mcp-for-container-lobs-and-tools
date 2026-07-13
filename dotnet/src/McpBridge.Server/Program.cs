@@ -113,6 +113,12 @@ builder.Services.AddSingleton<IDeferredInvocationRegistry, DeferredInvocationReg
 builder.Services.AddSingleton<McpTaskStoreAdapter>();
 builder.Services.AddSingleton<McpTaskExecutor>();
 builder.Services.AddSingleton<IControlPlane, ControlPlane>();
+// Sampling (the inverted arrow): a desk asks the connected client's LLM to complete some
+// messages. The broker (SDK-facing, session selection + SampleAsync) lives here; the
+// coordinator (Core, SDK-free bus wiring) receives the app→bridge request and answers.
+// The 2026-07-28 RC (SEP-2322 MRTR) reshapes only McpSamplingBroker.
+builder.Services.AddSingleton<ISamplingBroker, McpSamplingBroker>();
+builder.Services.AddSingleton<ISamplingCoordinator, SamplingCoordinator>();
 builder.Services.AddSingleton<McpSessionRegistry>();
 builder.Services.AddSingleton<BridgeNotifier>();
 builder.Services.AddSingleton<McpLogForwarder>();

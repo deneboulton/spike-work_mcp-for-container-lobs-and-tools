@@ -57,6 +57,14 @@ public static class Topics
 {
     public const string Control = "platform/control";
 
+    /// <summary>
+    /// App→bridge sampling requests (<c>sampling/createMessage</c>, the inverted arrow). A
+    /// desk asks the connected MCP client's LLM to complete some messages; the bridge answers
+    /// on the requester's reply inbox. Bridge-owned in app-direct; kernel-owned (and forwarded
+    /// to <see cref="KernelBridge"/>) in kernel topology.
+    /// </summary>
+    public const string Sampling = "platform/sampling";
+
     // Kernel topology (see KernelMessages.cs): the bridge's control link to the
     // kernel, and the validated satellite ingress it submits invocations through.
     public const string KernelBridge = "platform/kernel/bridge";
