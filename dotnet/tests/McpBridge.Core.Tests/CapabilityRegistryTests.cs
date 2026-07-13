@@ -25,6 +25,30 @@ public class CapabilityRegistryTests
     }
 
     [Fact]
+    public void Stores_resource_templates_and_strips_an_invalid_one()
+    {
+        var registry = NewRegistry();
+        var registration = FxTraderRegistrationWithTemplate() with
+        {
+            ResourceTemplates =
+            [
+                TraderOrderTemplate(),
+                // A template with no {variable} placeholder is not a template — it must be rejected.
+                TraderOrderTemplate() with { UriTemplate = "fx://orders", Name = "bad" },
+            ],
+        };
+
+        var ack = registry.Register(registration, "s1");
+
+        // A stripped template drags Accepted down like any other rejected item…
+        Assert.False(ack.Accepted);
+        // …but the valid one is stored on the live registration for the catalog to surface.
+        var stored = Assert.Single(registry.LiveByApp());
+        var template = Assert.Single(stored.ResourceTemplates);
+        Assert.Equal("fx://orders/{orderId}", template.UriTemplate);
+    }
+
+    [Fact]
     public void Raises_granular_lifecycle_events_for_register_unregister_and_evict()
     {
         var time = new FakeTimeProvider();

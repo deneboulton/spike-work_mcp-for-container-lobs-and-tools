@@ -326,6 +326,60 @@ kernel forwards the `task.complete` frame onto the bridge link after the same
 anti-spoof identity check as registration (an app may only complete its own
 deferrals); the bridge correlates it, the kernel never does.
 
+## Resource templates + completions (kernel topology)
+
+What to notice: **completions are invocations, not control traffic.** A `completion/complete`
+and a read of a template expansion both leave the bridge on the *same validated ingress* a
+tool call takes — through the kernel, out via the Interop Router, to the running frontend
+app — because both are requests the app answers, not registry bookkeeping. The template
+itself is registration *metadata* (it rides the ordinary bulk registration and is listed
+straight off the live registry); only the read and the completion touch an app. Autocomplete
+is therefore served by a **running** desk from its live blotter — the bridge caches no order
+state and invents no ids. An offline provider isn't in the registry, so a read/completion for
+it fails fast (read → clean error; completion → simply no suggestions), never a hang.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant App as fx-trader
+
+    Note over MCP,B: templates are metadata — listed off the registry, no app hop
+    MCP->>B: resources/templates/list
+    B-->>MCP: [ fx://orders/{orderId} ]
+
+    Note over MCP,App: completion — an INVOCATION, riding the ingress like any request
+    MCP->>B: completion/complete {ref: fx://orders/{orderId}, arg: orderId="ORD-1"}
+    B->>K: kernel.ingress {request → templates/…/complete/orderId, {value:"ORD-1"}}
+    K->>R: router.route (validated)
+    R->>App: request complete/orderId
+    Note over App: filters live blotter ids by "ORD-1"
+    App-->>R: { values: ["ORD-1","ORD-17", …] }
+    R-->>K: values
+    K-->>B: values
+    Note over B: cap at 100 → Completion{values, total, hasMore}
+    B-->>MCP: CompleteResult
+
+    Note over MCP,App: read of a concrete expansion — same invocation path
+    MCP->>B: resources/read fx://orders/ORD-1
+    Note over B: matches the template pattern → extract {orderId: ORD-1}
+    B->>K: kernel.ingress {request → templates/…/read, {uri, variables}}
+    K->>R: router.route
+    R->>App: request read
+    App-->>R: { orderId:"ORD-1", status:"FILLED", rate, … } (from the blotter)
+    R-->>K-->>B: order detail
+    B-->>MCP: ReadResourceResult {text: order JSON}
+```
+
+In **app-direct** topology the kernel/router hops collapse: `DirectInvocationDispatcher`
+hits the app's request topic directly, but the read/complete path is otherwise identical —
+which is the whole point of routing them through `IInvocationDispatcher`. The completion cap
+(100 values, with `total`/`hasMore`) is applied at the bridge in `ResourceTemplateCatalog`,
+so a desk that returns its whole 200-row blotter still yields a spec-legal completion.
+
 ## Resource lifecycle (demand-driven streaming)
 
 What to notice: the **data plane never touches the kernel** — listener counts,

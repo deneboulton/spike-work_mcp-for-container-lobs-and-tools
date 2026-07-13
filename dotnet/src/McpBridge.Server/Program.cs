@@ -97,6 +97,10 @@ builder.Services.AddSingleton<IInvocationDispatcher>(sp => sp.GetRequiredService
 });
 builder.Services.AddSingleton<IToolCatalog, ToolCatalog>();
 builder.Services.AddSingleton<IResourceCoordinator, ResourceCoordinator>();
+// Resource templates + completions. Reads of an expansion and completion/complete are
+// INVOCATIONS, so the catalog routes both through the same IInvocationDispatcher the tool
+// catalog uses — one seam, both topologies.
+builder.Services.AddSingleton<IResourceTemplateCatalog, ResourceTemplateCatalog>();
 // Durable task state (SDK-free) + the deferral correlation table. Both are shared: the
 // deferral registry is injected into ToolCatalog (awaits) AND ControlPlane (resolves) via
 // their optional ctor params, and the task store is fronted to the MCP SDK by the adapter
@@ -128,6 +132,10 @@ builder.Services
         {
             Tools = new ToolsCapability { ListChanged = true },
             Resources = new ResourcesCapability { Subscribe = true, ListChanged = true },
+            // Declaring completions lets clients call completion/complete against a resource
+            // template's variables (the demo autocompletes fx://orders/{orderId} order ids
+            // live from the desk's blotter). Templates themselves ride the resources capability.
+            Completions = new CompletionsCapability(),
             // Declaring logging lets clients call logging/setLevel; the bridge then
             // narrates its registration/invocation lifecycle as notifications/message,
             // filtered per session by the level each client asked for (McpLogForwarder).
@@ -285,12 +293,35 @@ builder.Services
             }).ToList(),
         });
     })
+    .WithListResourceTemplatesHandler((ctx, ct) =>
+    {
+        var templates = ctx.Services!.GetRequiredService<IResourceTemplateCatalog>();
+        return ValueTask.FromResult(new ListResourceTemplatesResult
+        {
+            ResourceTemplates = templates.List().Select(t => new ResourceTemplate
+            {
+                UriTemplate = t.UriTemplate,
+                Name = t.Name,
+                Title = t.Title,
+                Description = t.Description,
+                MimeType = t.MimeType,
+                Icons = McpSurfaceMap.ToIcons(t.Icons),
+            }).ToList(),
+        });
+    })
     .WithReadResourceHandler(async (ctx, ct) =>
     {
         var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
+        var templates = ctx.Services!.GetRequiredService<IResourceTemplateCatalog>();
+        var uri = ctx.Params!.Uri!;
         try
         {
-            var read = await coordinator.ReadAsync(ctx.Params!.Uri!, ct);
+            // A concrete template expansion (fx://orders/ORD-1) routes to the providing app;
+            // an exact channel resource (fx://blotter) goes through the coordinator. The two
+            // URI spaces don't overlap, so a template match is the specific case, checked first.
+            var read = templates.Handles(uri)
+                ? await templates.ReadAsync(uri, ct)
+                : await coordinator.ReadAsync(uri, ct);
             return new ReadResourceResult
             {
                 Contents = [new TextResourceContents { Uri = read.Uri, MimeType = read.MimeType, Text = read.Text }],
@@ -300,6 +331,29 @@ builder.Services
         {
             throw new McpException($"{ex.Code}: {ex.Message}");
         }
+    })
+    .WithCompleteHandler(async (ctx, ct) =>
+    {
+        // completion/complete for a resource template's variable. Only resource-template refs
+        // are handled (the demo has no promptable completions); anything else yields an empty
+        // completion. The values are answered live by the app and capped at 100 by the catalog.
+        var templates = ctx.Services!.GetRequiredService<IResourceTemplateCatalog>();
+        var reference = ctx.Params!.Ref;
+        var argument = ctx.Params.Argument;
+        if (reference is ResourceTemplateReference templateRef && templateRef.Uri is { } uriTemplate && argument is not null)
+        {
+            var outcome = await templates.CompleteAsync(uriTemplate, argument.Name, argument.Value ?? string.Empty, ct);
+            return new CompleteResult
+            {
+                Completion = new Completion
+                {
+                    Values = [.. outcome.Values],
+                    Total = outcome.Total,
+                    HasMore = outcome.HasMore,
+                },
+            };
+        }
+        return new CompleteResult { Completion = new Completion() };
     })
     .WithSubscribeToResourcesHandler((ctx, ct) =>
     {

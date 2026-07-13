@@ -62,6 +62,10 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
   user intent; optional `targetAppId`).
 - **Resources:** `fx://blotter` (trader trade blotter), `fx://sales/rfqs` (sales desk
   RFQ log).
+- **Resource template:** `fx://orders/{orderId}` — read one order by id. Autocomplete the
+  `orderId` (via `completion/complete`) from the live blotter, then read
+  `fx://orders/ORD-…` for that order's detail. Use it for "what happened to ORD-…?" instead
+  of scanning the whole blotter; an unknown id returns a clean error.
 - **Statuses:** one published order lifecycle (`OrderStatus` in `@demo/fx-contracts`),
   shared by both desks: `PENDING_APPROVAL` → `FILLED` | `REJECTED` is the **trader** path
   (a human approves or declines the parked ticket, and the outcome lands in the blotter);

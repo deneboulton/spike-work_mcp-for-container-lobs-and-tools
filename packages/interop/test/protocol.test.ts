@@ -11,6 +11,8 @@ import {
   ToolDefinitionSchema,
   ToolResultEnvelopeSchema,
   ResourceDefinitionSchema,
+  ResourceTemplateDefinitionSchema,
+  RegisterCapabilitiesSchema,
 } from '../src/index.js';
 
 /**
@@ -139,6 +141,63 @@ describe('deferred-result envelope + task.complete (tasks wire)', () => {
       result: { status: 'REJECTED' },
     });
     expect(parsed.type).toBe('task.complete');
+  });
+});
+
+describe('resource templates on the registration wire', () => {
+  const baseTemplate = {
+    uriTemplate: 'fx://orders/{orderId}',
+    name: 'FX order',
+    readTopic: 'platform/templates/fx-trader/FX order/read',
+  };
+
+  it('accepts a full template with completions and icons', () => {
+    const parsed = ResourceTemplateDefinitionSchema.parse({
+      ...baseTemplate,
+      title: 'FX order detail',
+      description: 'One order by id',
+      mimeType: 'application/json',
+      icons: [{ src: 'data:image/svg+xml,<svg/>' }],
+      timeoutMs: 5000,
+      completions: [{ variable: 'orderId', topic: 'platform/templates/fx-trader/FX order/complete/orderId' }],
+    });
+    expect(parsed.uriTemplate).toBe('fx://orders/{orderId}');
+    expect(parsed.completions?.[0]?.variable).toBe('orderId');
+  });
+
+  it('keeps completions optional (a read-only template still validates)', () => {
+    const parsed = ResourceTemplateDefinitionSchema.parse(baseTemplate);
+    expect(parsed.completions).toBeUndefined();
+  });
+
+  it('requires uriTemplate, name and readTopic', () => {
+    expect(() => ResourceTemplateDefinitionSchema.parse({ name: 'x', readTopic: 't' })).toThrow();
+    expect(() => ResourceTemplateDefinitionSchema.parse({ uriTemplate: 'u', readTopic: 't' })).toThrow();
+    expect(() => ResourceTemplateDefinitionSchema.parse({ uriTemplate: 'u', name: 'x' })).toThrow();
+  });
+
+  it('carries resourceTemplates through the full registration (kernel forwards it verbatim)', () => {
+    const parsed = RegisterCapabilitiesSchema.parse({
+      type: 'capabilities.register',
+      registration: {
+        appId: 'fx-trader',
+        instanceId: 'inst-1',
+        tools: [],
+        resources: [],
+        resourceTemplates: [{ ...baseTemplate, completions: [{ variable: 'orderId', topic: 't' }] }],
+      },
+    });
+    // The kernel re-serializes the parsed registration, so a field zod strips is a field the
+    // bridge never sees — this asserts resourceTemplates survives the parse.
+    expect(parsed.registration.resourceTemplates?.[0]?.uriTemplate).toBe('fx://orders/{orderId}');
+  });
+
+  it('keeps resourceTemplates optional on the registration', () => {
+    const parsed = RegisterCapabilitiesSchema.parse({
+      type: 'capabilities.register',
+      registration: { appId: 'a', instanceId: 'i', tools: [], resources: [] },
+    });
+    expect(parsed.registration.resourceTemplates).toBeUndefined();
   });
 });
 

@@ -78,4 +78,19 @@ public static class TestHelpers
             },
         ],
     };
+
+    /// <summary>The demo order template: fx://orders/{orderId} with an orderId completion.</summary>
+    public static ResourceTemplateDefinition TraderOrderTemplate(string appId = "fx-trader") => new()
+    {
+        UriTemplate = "fx://orders/{orderId}",
+        Name = "FX order",
+        Title = "FX order detail",
+        Description = "One Desk 7 order by id.",
+        MimeType = "application/json",
+        ReadTopic = $"platform/templates/{appId}/FX order/read",
+        Completions = [new ResourceTemplateCompletion { Variable = "orderId", Topic = $"platform/templates/{appId}/FX order/complete/orderId" }],
+    };
+
+    public static CapabilityRegistration FxTraderRegistrationWithTemplate(string instanceId = "inst-1", string appId = "fx-trader") =>
+        FxTraderRegistration(instanceId, appId) with { ResourceTemplates = [TraderOrderTemplate(appId)] };
 }

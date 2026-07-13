@@ -119,6 +119,32 @@ The sales desk does the same with its own resource: `create-fx-order`
 `{ …, "targetAppId": "fx-sales" }` returns `QUOTED` plus a `resource_link` to
 `fx://sales/rfqs`.
 
+#### Autocomplete an order id and read one order (resource template)
+
+The desk registers a resource **template**, `fx://orders/{orderId}`, so an agent can look
+up a *single* order by id — with the id autocompleted from the live blotter. The party
+trick is that both the completion and the read are answered by the running frontend, not by
+cached bridge state:
+
+1. `resources/templates/list` → one template, `fx://orders/{orderId}` (name *"FX order"*),
+   alongside the concrete `fx://blotter` resource.
+2. Place and approve a couple of orders first (see the worked example above) so the blotter
+   has some `ORD-…` rows. Then `completion/complete` with
+   `{ "ref": { "type": "ref/resource", "uri": "fx://orders/{orderId}" },
+   "argument": { "name": "orderId", "value": "ORD" } }`. The bridge dispatches this to the
+   desk like any invocation; the desk filters its **live blotter** ids by the prefix and
+   returns them (capped at 100, with `total`/`hasMore`). Every id it offers is one you can
+   read.
+3. `resources/read` `fx://orders/ORD-…` (pick one from the completion). The bridge matches
+   the concrete URI to the template, routes the read to the desk, and returns *that* order's
+   detail from the blotter (`{ orderId, status, pair, side, notional, rate, … }`). Read an
+   id that never existed → a clean `NO_HANDLER`/`HANDLER_ERROR` error, never a hang.
+
+In MCP Inspector, watch the fx-trader *Platform Activity* feed: each completion and read
+logs an `order … read` line — the frontend app is doing the work. In the kernel topology the
+completion and read ride the validated ingress through the Interop Router exactly like a tool
+call (FLOWS "Resource templates + completions").
+
 #### Reading tool annotations (permission hints)
 
 `tools/list` carries MCP **annotations** the client uses to decide how much

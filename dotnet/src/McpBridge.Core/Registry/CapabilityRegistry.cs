@@ -104,7 +104,24 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
             else log.LogWarning("rejected resource {Uri} from {AppId}: {Error}", resource.Uri, registration.AppId, error);
         }
 
-        var sanitized = registration with { Tools = acceptedTools, Resources = acceptedResources };
+        // Resource templates ride the same bulk registration. They validate but are not
+        // acked per-item (the RegistrationAck shape stays tools+resources): a bad template
+        // is stripped and logged, and drags the overall Accepted flag down like any other
+        // rejected item, so a client still learns its registration wasn't wholly clean.
+        var acceptedTemplates = new List<ResourceTemplateDefinition>();
+        var allTemplatesAccepted = true;
+        foreach (var template in registration.ResourceTemplates)
+        {
+            var error = ValidateResourceTemplate(template);
+            if (error is null) acceptedTemplates.Add(template);
+            else
+            {
+                allTemplatesAccepted = false;
+                log.LogWarning("rejected resource template {Uri} from {AppId}: {Error}", template.UriTemplate, registration.AppId, error);
+            }
+        }
+
+        var sanitized = registration with { Tools = acceptedTools, Resources = acceptedResources, ResourceTemplates = acceptedTemplates };
 
         // Registration is idempotent and apps re-send their full set on every
         // reconnect and bridge hello — which under churn can be often. Only raise
@@ -138,7 +155,7 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
 
         return new RegistrationAck
         {
-            Accepted = toolResults.All(r => r.Accepted) && resourceResults.All(r => r.Accepted),
+            Accepted = toolResults.All(r => r.Accepted) && resourceResults.All(r => r.Accepted) && allTemplatesAccepted,
             BridgeSessionId = bridgeSessionId,
             Tools = toolResults,
             Resources = resourceResults,
@@ -232,6 +249,18 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         if (string.IsNullOrWhiteSpace(resource.Name)) return "name is required";
         if (resource.Binding.Type != "channel") return $"unknown binding type '{resource.Binding.Type}'";
         if (string.IsNullOrWhiteSpace(resource.Binding.ChannelId)) return "channel binding requires a channelId";
+        return null;
+    }
+
+    private static string? ValidateResourceTemplate(ResourceTemplateDefinition template)
+    {
+        if (string.IsNullOrWhiteSpace(template.UriTemplate)) return "uriTemplate is required";
+        // A template must declare at least one `{variable}` — a template with none is just a
+        // resource, and would match nothing through the level-1 expansion matcher.
+        if (!template.UriTemplate.Contains('{') || !template.UriTemplate.Contains('}'))
+            return "uriTemplate must contain at least one {variable} placeholder";
+        if (string.IsNullOrWhiteSpace(template.Name)) return "name is required";
+        if (string.IsNullOrWhiteSpace(template.ReadTopic)) return "readTopic is required";
         return null;
     }
 

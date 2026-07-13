@@ -97,6 +97,49 @@ export const ResourceDefinitionSchema = z.object({
 });
 export type ResourceDefinition = z.infer<typeof ResourceDefinitionSchema>;
 
+/**
+ * One completable variable of a resource template. The bridge answers
+ * `completion/complete` for this variable by dispatching a request to `topic` (an app
+ * request handler, wired exactly like a request tool) — completions are INVOCATIONS, not
+ * control traffic, so they ride the standard invocation path (`IInvocationDispatcher`) and
+ * work in both topologies. A variable with no entry here simply offers no completions.
+ */
+export const ResourceTemplateCompletionSchema = z.object({
+  /** Template variable name, e.g. `orderId` in `fx://orders/{orderId}`. */
+  variable: z.string().min(1),
+  /** Request/response topic the app serves completions for this variable on. */
+  topic: z.string().min(1),
+});
+export type ResourceTemplateCompletion = z.infer<typeof ResourceTemplateCompletionSchema>;
+
+/**
+ * A resource TEMPLATE (MCP 2025-11-25 `resources/templates/list`): a parameterised URI
+ * like `fx://orders/{orderId}` whose concrete expansions are read live from the providing
+ * app. Unlike a channel-backed {@link ResourceDefinitionSchema} (subscribe/stream), a
+ * template has no listener lifecycle — reading an expansion is a REQUEST answered by the
+ * app, so it carries a `readTopic` (a request handler) rather than a channel binding, and
+ * an optional set of per-variable completion topics. Both reads and completions travel the
+ * ordinary invocation path, which is why the wire carries request topics here just like a
+ * request tool's binding does.
+ */
+export const ResourceTemplateDefinitionSchema = z.object({
+  /** RFC 6570 level-1 URI template (single `{var}` path segments), e.g. `fx://orders/{orderId}`. */
+  uriTemplate: z.string().min(1),
+  name: z.string().min(1),
+  title: z.string().min(1).optional(),
+  description: z.string().optional(),
+  mimeType: z.string().optional(),
+  /** Optional branding icons, surfaced on the built ResourceTemplate (SEP-973). */
+  icons: z.array(IconSchema).optional(),
+  /** Bridge-enforced deadline for a read/completion round-trip to the app. */
+  timeoutMs: z.number().int().positive().max(120_000).optional(),
+  /** Request/response topic an expansion read (`resources/read fx://orders/ORD-1`) dispatches to. */
+  readTopic: z.string().min(1),
+  /** Per-variable completion handlers; absence means the template offers no completions. */
+  completions: z.array(ResourceTemplateCompletionSchema).optional(),
+});
+export type ResourceTemplateDefinition = z.infer<typeof ResourceTemplateDefinitionSchema>;
+
 export const CapabilityRegistrationSchema = z.object({
   appId: z.string().min(1),
   instanceId: z.string().min(1),
@@ -104,6 +147,13 @@ export const CapabilityRegistrationSchema = z.object({
   appTitle: z.string().optional(),
   tools: z.array(ToolDefinitionSchema),
   resources: z.array(ResourceDefinitionSchema),
+  /**
+   * Resource templates (optional — absence means none). Extending the bulk+idempotent
+   * registration with an optional field is ordinary API design, not versioning; the
+   * kernel forwards the whole registration verbatim, so templates reach the bridge in
+   * kernel topology with no kernel change.
+   */
+  resourceTemplates: z.array(ResourceTemplateDefinitionSchema).optional(),
 });
 export type CapabilityRegistration = z.infer<typeof CapabilityRegistrationSchema>;
 

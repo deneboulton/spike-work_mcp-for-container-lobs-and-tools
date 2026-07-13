@@ -78,6 +78,40 @@ public sealed record ResourceDefinition
     public required ResourceBinding Binding { get; init; }
 }
 
+/// <summary>
+/// One completable variable of a resource template. Mirrors the TS
+/// <c>ResourceTemplateCompletionSchema</c>. The bridge answers <c>completion/complete</c>
+/// for <see cref="Variable"/> by dispatching a request to <see cref="Topic"/> through the
+/// ordinary <c>IInvocationDispatcher</c> — completions are invocations, not control
+/// traffic, so this is a request topic exactly like a request tool's binding.
+/// </summary>
+public sealed record ResourceTemplateCompletion
+{
+    public required string Variable { get; init; }
+    public required string Topic { get; init; }
+}
+
+/// <summary>
+/// A resource template (MCP 2025-11-25 <c>resources/templates/list</c>): a parameterised
+/// URI whose concrete expansions are read live from the providing app. Mirrors the TS
+/// <c>ResourceTemplateDefinitionSchema</c>. Unlike a channel-backed
+/// <see cref="ResourceDefinition"/> it has no subscribe/listener lifecycle — a read of an
+/// expansion is a REQUEST answered by the app (hence <see cref="ReadTopic"/>, not a channel
+/// binding), and completions ride the same invocation path.
+/// </summary>
+public sealed record ResourceTemplateDefinition
+{
+    public required string UriTemplate { get; init; }
+    public required string Name { get; init; }
+    public string? Title { get; init; }
+    public string? Description { get; init; }
+    public string? MimeType { get; init; }
+    public List<IconDefinition>? Icons { get; init; }
+    public int? TimeoutMs { get; init; }
+    public required string ReadTopic { get; init; }
+    public List<ResourceTemplateCompletion>? Completions { get; init; }
+}
+
 public sealed record CapabilityRegistration
 {
     public required string AppId { get; init; }
@@ -85,6 +119,11 @@ public sealed record CapabilityRegistration
     public string? AppTitle { get; init; }
     public List<ToolDefinition> Tools { get; init; } = [];
     public List<ResourceDefinition> Resources { get; init; } = [];
+    /// <summary>
+    /// Resource templates (optional — an empty list means none). Serializes as an empty
+    /// array from C#; a TS registration that omits it deserializes to an empty list.
+    /// </summary>
+    public List<ResourceTemplateDefinition> ResourceTemplates { get; init; } = [];
 }
 
 public sealed record RegistrationItemResult

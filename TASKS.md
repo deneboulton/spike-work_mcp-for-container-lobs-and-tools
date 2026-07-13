@@ -143,12 +143,15 @@ Still open:
   reject→REJECTED (kernel), expiry→failed, cancel, restart→"task not found"
   (documented in-memory loss), handler-error→failed, plain-call compat. Design
   notes: ARCHITECTURE "Why approval is task-shaped".
-- [ ] **Resource templates + completions** — `fx://orders/{orderId}` as a
-  resource template (`resources/templates/list`); `completion/complete` for
-  `orderId` answered **live from the app's blotter** through the standard
-  invocation path — autocompletion served by a running frontend app. Design
-  decision to record: completions ride the ingress like any invocation (they are
-  requests, not control traffic). Docs: diagram + README party-trick example.
+- **Resource templates + completions** → `v0.6-stage3-templates` (merged PR #7).
+  `fx://orders/{orderId}` registered as a template (new optional
+  `resourceTemplates` on the registration wire), listed via
+  `resources/templates/list`; expansion reads and `completion/complete` ride the
+  ordinary `IInvocationDispatcher` seam — completions answered live from the
+  desk blotter, capped at 100 bridge-side. Offline = template drops from the
+  list, completion degrades empty, read fails fast NO_HANDLER. Verified live
+  both topologies (incl. bogus-id clean error). Design notes: ARCHITECTURE
+  "Resource templates and completions".
 - [ ] **Sampling with tools (SEP-1577) — stretch** — the arrow inverts: a
   "Summarise blotter ▸" button in fx-trader → platform API → bridge →
   `sampling/createMessage` (optionally with tools) → the connected client's LLM →

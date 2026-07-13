@@ -24,6 +24,9 @@ The desk exposes a few capabilities to Claude:
   `PENDING_APPROVAL` until *you* click **Approve ▸ Fill**.
 - **Watch the blotter** — a live trade blotter Claude can subscribe to and read, so it
   can tell you the moment your order fills.
+- **Look up one order** — Claude can autocomplete an order id (from the live blotter) and
+  read that single order's detail via the `fx://orders/{orderId}` template — handy for "what
+  happened to ORD-…?" without scanning the whole blotter.
 
 The desk is a real window you are looking at. Claude drives it; you supervise it.
 
