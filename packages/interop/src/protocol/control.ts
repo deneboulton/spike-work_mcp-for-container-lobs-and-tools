@@ -52,11 +52,38 @@ export const BridgeResyncSchema = z.object({
 });
 export type BridgeResync = z.infer<typeof BridgeResyncSchema>;
 
+/**
+ * Late completion of a deferred (task-augmented) invocation. The original bus
+ * correlation for a deferred call settles immediately with the "pending" result
+ * (e.g. `PENDING_APPROVAL`), so the TRUE terminal result cannot reuse it — a
+ * response-after-response is not a shape the correlated request/response model
+ * allows. Instead the app publishes this best-effort control frame when the human
+ * finally decides; the bridge correlates it to the still-awaiting invocation by
+ * `deferralId` (an app-minted id, in the demo the orderId) and completes the task.
+ *
+ * `appId` is explicit rather than read from the envelope source because in kernel
+ * topology the frame is forwarded by the kernel, so the envelope source is the
+ * kernel, not the originating app. The bridge keys deferrals on `appId:deferralId`.
+ *
+ * Best-effort by design: a frame lost while the bus is down simply means the
+ * approval window expires and the task fails — the production hardening (ack +
+ * resend) is noted in ARCHITECTURE but deliberately not built.
+ */
+export const TaskCompleteSchema = z.object({
+  type: z.literal('task.complete'),
+  appId: z.string().min(1),
+  deferralId: z.string().min(1),
+  /** The terminal result; may itself be a `platform.toolResult` wrapper carrying links. */
+  result: z.unknown(),
+});
+export type TaskComplete = z.infer<typeof TaskCompleteSchema>;
+
 export const ControlMessageSchema = z.discriminatedUnion('type', [
   BridgeHelloSchema,
   HeartbeatSchema,
   RegisterCapabilitiesSchema,
   UnregisterCapabilitiesSchema,
   BridgeResyncSchema,
+  TaskCompleteSchema,
 ]);
 export type ControlMessage = z.infer<typeof ControlMessageSchema>;

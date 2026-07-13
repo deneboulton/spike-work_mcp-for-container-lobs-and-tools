@@ -31,9 +31,14 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
    not — respect the annotations.
 3. **Never assume an order filled.** `create-fx-order` on the trader desk returns
    `PENDING_APPROVAL` — that means a **human must approve on the desk**. Do not report a
-   fill. Instead, follow the `resource_link` the result hands back (`fx://blotter`),
-   subscribe or read it, and learn the *real* outcome (`FILLED` or `REJECTED`) from
-   there before telling the user anything settled.
+   fill. Learn the *real* outcome (`FILLED` or `REJECTED`) before telling the user anything
+   settled, one of two ways:
+   - If your client supports **MCP tasks**, task-augment the call: it returns a task, and
+     after the human approves you read the true terminal result from the task
+     (`tasks/get` → `tasks/result`) — the desk hands back the exact `FILLED`/`REJECTED`.
+   - Otherwise, follow the `resource_link` the result hands back (`fx://blotter`),
+     subscribe or read it, and watch for the `ORD-…` row to settle.
+   Either way, the human approval on the desk is the gate — you cannot approve for them.
 4. **Ambiguity: expect a pick dialog, or pass `targetAppId`.** If several desks can
    handle a call and no target is named, clients that support MCP elicitation show
    the user a pick dialog and the call proceeds with their choice — nothing for you

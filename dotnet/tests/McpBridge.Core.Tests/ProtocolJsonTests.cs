@@ -253,6 +253,72 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Task_complete_message_serializes_to_the_ts_wire_shape()
+    {
+        var msg = new TaskCompleteMessage
+        {
+            AppId = "fx-trader",
+            DeferralId = "ORD-1",
+            Result = JsonDocument.Parse("""{ "orderId": "ORD-1", "status": "FILLED", "rate": 1.2345 }""").RootElement,
+        };
+
+        var json = JsonSerializer.SerializeToElement(msg, PlatformJson.Options);
+
+        // Must satisfy TaskCompleteSchema in protocol/control.ts: serialized discriminator
+        // (house rule), explicit appId (kernel forwards the frame), and the raw result.
+        Assert.Equal("task.complete", json.GetProperty("type").GetString());
+        Assert.Equal("fx-trader", json.GetProperty("appId").GetString());
+        Assert.Equal("ORD-1", json.GetProperty("deferralId").GetString());
+        Assert.Equal("FILLED", json.GetProperty("result").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void Parses_a_ts_task_complete_frame()
+    {
+        // Shape @platform/platform's resolveDeferred() publishes on the control topic.
+        const string wire = """
+        {
+          "type": "task.complete",
+          "appId": "fx-trader",
+          "deferralId": "ORD-7",
+          "result": { "orderId": "ORD-7", "status": "REJECTED", "deskMessage": "no" }
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<TaskCompleteMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        Assert.Equal(ControlMessageTypes.TaskComplete, PayloadType.Of(JsonSerializer.SerializeToElement(msg, PlatformJson.Options)));
+        Assert.Equal("fx-trader", msg.AppId);
+        Assert.Equal("ORD-7", msg.DeferralId);
+        Assert.Equal("REJECTED", msg.Result.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void Parses_a_ts_deferred_result_envelope()
+    {
+        // Shape @platform/platform's deferredResult() helper produces on the response leg.
+        const string wire = """
+        {
+          "type": "platform.deferredResult",
+          "deferralId": "ORD-1",
+          "immediate": { "orderId": "ORD-1", "status": "PENDING_APPROVAL" },
+          "resourceLinks": [
+            { "uri": "fx://blotter", "name": "FX trade blotter" }
+          ]
+        }
+        """;
+
+        var env = JsonSerializer.Deserialize<DeferredResultEnvelope>(wire, PlatformJson.Options);
+
+        Assert.NotNull(env);
+        Assert.Equal(DeferredResultEnvelope.TypeName, PayloadType.Of(JsonSerializer.SerializeToElement(env, PlatformJson.Options)));
+        Assert.Equal("ORD-1", env.DeferralId);
+        Assert.Equal("PENDING_APPROVAL", env.Immediate!.Value.GetProperty("status").GetString());
+        Assert.Equal("fx://blotter", Assert.Single(env.ResourceLinks).Uri);
+    }
+
+    [Fact]
     public void Parses_a_ts_kernel_registry_push_with_launchable_icons()
     {
         const string wire = """

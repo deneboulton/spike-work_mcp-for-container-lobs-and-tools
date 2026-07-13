@@ -99,6 +99,42 @@ export const ToolResultEnvelopeSchema = z.object({
 });
 export type ToolResultEnvelope = z.infer<typeof ToolResultEnvelopeSchema>;
 
+// ---------------------------------------------------------------------------
+// Deferred (task-augmented) tool results
+// ---------------------------------------------------------------------------
+
+/** Discriminator for the deferred-result wrapper — namespaced like the tool-result wrapper. */
+export const DEFERRED_RESULT_TYPE = 'platform.deferredResult';
+
+/**
+ * Optional wrapper an intent listener / request handler returns to say "this call
+ * resolves in two stages": an `immediate` value the caller sees NOW (e.g. the
+ * `PENDING_APPROVAL` ticket), and a promise that the TRUE terminal result will
+ * arrive later out-of-band via a `task.complete` control frame keyed by `deferralId`.
+ *
+ * The bridge interprets it by whether the call was task-augmented:
+ *  - NOT task-augmented (today's clients): the bridge returns `immediate` (plus any
+ *    `resourceLinks`) synchronously — byte-for-byte the pre-tasks behaviour, which is
+ *    the single most important compatibility invariant. The deferral is dropped.
+ *  - task-augmented (the client opted into MCP tasks on this call): the bridge holds
+ *    the invocation open, registers the deferral under `appId:deferralId`, and settles
+ *    the task with the terminal result when `task.complete` arrives (or fails it when
+ *    the approval window lapses).
+ *
+ * `immediate` and the terminal result both use the app's ordinary output vocabulary
+ * (the demo reuses `CreateFxOrderResult`) — deferral adds no new domain shapes.
+ */
+export const DeferredResultEnvelopeSchema = z.object({
+  type: z.literal(DEFERRED_RESULT_TYPE),
+  /** App-minted correlation id for the eventual `task.complete` (the demo uses the orderId). */
+  deferralId: z.string().min(1),
+  /** The value non-task-augmented callers see immediately (e.g. PENDING_APPROVAL). */
+  immediate: z.unknown().optional(),
+  /** Resource links surfaced on the immediate result (e.g. the blotter to watch for the fill). */
+  resourceLinks: z.array(ResourceLinkSchema).optional(),
+});
+export type DeferredResultEnvelope = z.infer<typeof DeferredResultEnvelopeSchema>;
+
 /** Payloads carried on `platform/broadcast/<contextType>`. */
 export const BroadcastSchema = z.object({
   type: z.literal('broadcast'),

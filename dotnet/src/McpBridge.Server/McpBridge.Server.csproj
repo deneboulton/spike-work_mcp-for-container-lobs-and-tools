@@ -6,8 +6,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- MCPEXP002: HttpServerTransportOptions.RunSessionHandler is experimental; it is
          the supported hook for per-session tracking (resource subscriptions must be
-         cleaned up when a session dies), so we opt in knowingly. -->
-    <NoWarn>$(NoWarn);MCPEXP002</NoWarn>
+         cleaned up when a session dies), so we opt in knowingly.
+         MCPEXP001: the experimental MCP tasks surface (McpServerOptions.TaskStore,
+         IMcpTaskStore, McpTask*, CallToolRequestParams.Task, CallToolResult.Task). Tasks
+         are experimental in 2025-11-25 and move to an official extension in 2026-07-28;
+         we contain the churn behind ITaskStore + McpTaskStoreAdapter and opt in knowingly. -->
+    <NoWarn>$(NoWarn);MCPEXP002;MCPEXP001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

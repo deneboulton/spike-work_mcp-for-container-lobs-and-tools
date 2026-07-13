@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   AppRegistrySchema,
   CapabilityRegistrationSchema,
+  ControlMessageSchema,
+  DEFERRED_RESULT_TYPE,
+  DeferredResultEnvelopeSchema,
   KernelRegistrySchema,
   TOOL_RESULT_TYPE,
+  TaskCompleteSchema,
   ToolDefinitionSchema,
   ToolResultEnvelopeSchema,
   ResourceDefinitionSchema,
@@ -93,6 +97,48 @@ describe('tool-result envelope with resource links', () => {
 
   it('rejects a wrapper with the wrong discriminator', () => {
     expect(() => ToolResultEnvelopeSchema.parse({ type: 'nope', structured: {} })).toThrow();
+  });
+});
+
+describe('deferred-result envelope + task.complete (tasks wire)', () => {
+  it('parses a deferred-result wrapper with immediate value and links', () => {
+    const parsed = DeferredResultEnvelopeSchema.parse({
+      type: DEFERRED_RESULT_TYPE,
+      deferralId: 'ORD-1',
+      immediate: { orderId: 'ORD-1', status: 'PENDING_APPROVAL' },
+      resourceLinks: [{ uri: 'fx://blotter', name: 'FX trade blotter' }],
+    });
+    expect(parsed.deferralId).toBe('ORD-1');
+    expect(parsed.resourceLinks?.[0]?.uri).toBe('fx://blotter');
+  });
+
+  it('requires a deferralId', () => {
+    expect(() => DeferredResultEnvelopeSchema.parse({ type: DEFERRED_RESULT_TYPE, immediate: {} })).toThrow();
+  });
+
+  it('rejects a deferred wrapper with the wrong discriminator', () => {
+    expect(() => DeferredResultEnvelopeSchema.parse({ type: 'nope', deferralId: 'x' })).toThrow();
+  });
+
+  it('parses a task.complete control frame carrying the terminal result', () => {
+    const parsed = TaskCompleteSchema.parse({
+      type: 'task.complete',
+      appId: 'fx-trader',
+      deferralId: 'ORD-1',
+      result: { orderId: 'ORD-1', status: 'FILLED', deskMessage: 'filled', rate: 1.2345 },
+    });
+    expect(parsed.appId).toBe('fx-trader');
+    expect((parsed.result as { status: string }).status).toBe('FILLED');
+  });
+
+  it('discriminates task.complete inside the control-message union', () => {
+    const parsed = ControlMessageSchema.parse({
+      type: 'task.complete',
+      appId: 'fx-trader',
+      deferralId: 'ORD-1',
+      result: { status: 'REJECTED' },
+    });
+    expect(parsed.type).toBe('task.complete');
   });
 });
 

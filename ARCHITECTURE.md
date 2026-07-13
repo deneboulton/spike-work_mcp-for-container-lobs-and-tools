@@ -594,6 +594,78 @@ misattribute the fault to the app.
 Migration note (2026-07-28): reshaped by the RC (SEP-2322 MRTR) — the seam above
 is the containment; see docs/SPEC-COVERAGE.md RC deltas.
 
+## Why approval is task-shaped
+
+`create-fx-order` on the trader desk was always a lie of omission: it returned
+`PENDING_APPROVAL` and the agent had to *watch the blotter* to learn whether the trade
+filled. MCP **tasks** (2025-11-25, experimental) let the bridge tell the truth — the
+call becomes a durable task whose terminal result is the real `FILLED`/`REJECTED`,
+retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
+
+- **The terminal result cannot reuse the invocation correlation (response-after-response
+  is impossible).** The intent raise settles the instant the ticket populates —
+  `PENDING_APPROVAL` is a genuine, immediate answer — so its correlated response is spent.
+  The human's decision arrives minutes later with nothing to reply *to*. So the terminal
+  result travels a **separate** best-effort control frame, `task.complete`, correlated by
+  an app-minted `deferralId` (the orderId) on the app-scoped key `appId:deferralId`. Two
+  new wire shapes carry this: a `platform.deferredResult` wrapper an intent handler returns
+  (`{deferralId, immediate?, resourceLinks?}`) and the `task.complete` control message.
+  Both are mirrored TS+C# with golden-JSON parity, discriminators serialized (the house
+  rule). In kernel topology the kernel forwards `task.complete` onto the bridge link
+  exactly like `capabilities.unregister`; correlation stays the bridge's job, never
+  the kernel's. Because the resolved payload becomes the *authoritative* task result an
+  MCP client trusts, `task.complete` is **source-verified with the same anti-spoof rule
+  as registration** — an app may only complete its own deferrals. The check lives at the
+  tier that still sees the true envelope source: the bridge in app-direct, the kernel in
+  kernel topology (the body carries `appId` precisely because the kernel-forwarded
+  envelope's source cannot).
+
+- **Whether it's a task turns on one per-call flag — and non-augmented is byte-identical
+  to today.** A `deferredResult` reply is interpreted by whether the client task-augmented
+  *this* call (`CallToolRequestParams.Task`). Not augmented → the bridge returns the wrapper's
+  `immediate` value (`PENDING_APPROVAL`) and its links **synchronously**, drops the deferral,
+  and the human's decision surfaces only in the blotter — the single most important
+  compatibility invariant, regression-locked by a test that calls the deferred path with
+  `taskAugmented: false` and asserts the immediate value comes straight back. Augmented →
+  the call is held open on the deferral until `task.complete` (or the window lapses). This
+  keeps deferral a **leaf** decision in `ToolCatalog`: one branch, no new vocabulary (the
+  demo reuses `CreateFxOrderResult`), and `IInvocationDispatcher`/kernel forwarding
+  untouched.
+
+- **Two clocks, deliberately separate.** The raise deadline (`timeoutMs`, seconds) bounds
+  the *app* populating the ticket and returning `PENDING_APPROVAL`. The **approval window**
+  (`TaskApprovalTimeoutMs`, minutes) bounds a *human* deciding, and starts only after the
+  deferredResult comes back. Conflating them would either time out the raise while a person
+  thinks, or give a hung app a human-length grace. The approval wait is linked to the task's
+  cancellation token, so `tasks/cancel` interrupts it and settles the task `cancelled`
+  (distinct from the `failed` a lapsed window produces).
+
+- **The dynamic-surface spike: we drive the task lifecycle manually.** The SDK's automatic
+  task augmentation only fires for a call whose tool is a registered `McpServerTool` in the
+  server's tool collection (it keys on `RequestContext.MatchedPrimitive`). Our surface is
+  **fully dynamic** — tools are provided at runtime by frontend apps and served through one
+  `WithCallToolHandler`, so no `McpServerTool` exists to match and the SDK would ignore the
+  task metadata entirely. But `CallToolRequestParams.Task` still deserializes and reaches
+  our handler, so `McpTaskExecutor` replicates the SDK's own `ExecuteToolAsTaskAsync`
+  lifecycle against the same store: create the task, return `CreateTaskResult` now, run the
+  work in the background, store the terminal `CallToolResult`. Setting
+  `McpServerOptions.TaskStore` still buys the rest for free — the SDK advertises the tasks
+  capability and serves `tasks/get|result|list|cancel` against our store via the adapter.
+  (This beat the documented fallback — registering a static McpServerTool per tool — which
+  would have fought the dynamic registry.)
+
+- **The seam is mandatory, and the restart bound is deliberate.** Durable state lives behind
+  `ITaskStore` (Core, SDK-free); `McpTaskStoreAdapter` (Server composition root) is the only
+  place SDK task types appear — the `McpSurfaceMap`/`McpElicitationGate` discipline. This is
+  not tidiness: the 2026-07-28 RC moves tasks from experimental core to an official extension
+  (SEP-2663), so that migration reshapes the adapter and the Program.cs wiring and nothing
+  else. The in-memory implementation loses everything on a bridge restart — pending tasks and
+  awaiting delegates are gone, `tasks/get` for a lost task returns "task not found", and a
+  `task.complete` arriving while the bridge is down finds no waiter and is dropped. That loss
+  is the explicit bound the seam exists to let a durable store remove. The best-effort
+  `task.complete` frame would, in production, gain an ack/resend handshake (a frame lost on a
+  flaky bus currently just lets the approval window expire) — noted, not built.
+
 ## Lessons encoded in the wire design
 
 A few resilience rules live in the code because they are load-bearing invariants of the

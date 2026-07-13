@@ -97,6 +97,17 @@ builder.Services.AddSingleton<IInvocationDispatcher>(sp => sp.GetRequiredService
 });
 builder.Services.AddSingleton<IToolCatalog, ToolCatalog>();
 builder.Services.AddSingleton<IResourceCoordinator, ResourceCoordinator>();
+// Durable task state (SDK-free) + the deferral correlation table. Both are shared: the
+// deferral registry is injected into ToolCatalog (awaits) AND ControlPlane (resolves) via
+// their optional ctor params, and the task store is fronted to the MCP SDK by the adapter
+// while the executor drives it directly. In-memory by design — a restart loses pending
+// tasks; the ITaskStore seam is where a durable implementation would slot in.
+builder.Services.AddSingleton<ITaskStore>(sp => new InMemoryTaskStore(
+    sp.GetRequiredService<TimeProvider>(),
+    TimeSpan.FromMilliseconds(sp.GetRequiredService<BridgeOptions>().TaskRetentionMs)));
+builder.Services.AddSingleton<IDeferredInvocationRegistry, DeferredInvocationRegistry>();
+builder.Services.AddSingleton<McpTaskStoreAdapter>();
+builder.Services.AddSingleton<McpTaskExecutor>();
 builder.Services.AddSingleton<IControlPlane, ControlPlane>();
 builder.Services.AddSingleton<McpSessionRegistry>();
 builder.Services.AddSingleton<BridgeNotifier>();
@@ -203,32 +214,61 @@ builder.Services
         // McpServer so the elicitation round trip rides the same session (see McpElicitationGate).
         var gate = new McpElicitationGate(ctx.Server);
 
-        logForwarder.ToolDispatched(ctx.Params.Name);
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct);
-        var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
-        // Text block first, then any resource_link blocks the handler attached: an agent
-        // that placed an order can follow the link straight to the desk's blotter/RFQ
-        // resource and subscribe for the fill, without knowing the URI a priori.
-        var content = new List<ContentBlock> { new TextContentBlock { Text = outcome.Text } };
-        foreach (var link in outcome.ResourceLinks)
+        // Map a catalog outcome onto the MCP CallToolResult: text block first, then any
+        // resource_link blocks the handler attached (so an agent can subscribe for the fill
+        // without knowing the URI a priori).
+        static CallToolResult ToCallToolResult(McpBridge.Core.Bridge.ToolCallOutcome outcome)
         {
-            content.Add(new ResourceLinkBlock
+            var content = new List<ContentBlock> { new TextContentBlock { Text = outcome.Text } };
+            foreach (var link in outcome.ResourceLinks)
             {
-                Uri = link.Uri,
-                Name = link.Name,
-                Title = link.Title,
-                Description = link.Description,
-                MimeType = link.MimeType,
+                content.Add(new ResourceLinkBlock
+                {
+                    Uri = link.Uri,
+                    Name = link.Name,
+                    Title = link.Title,
+                    Description = link.Description,
+                    MimeType = link.MimeType,
+                });
+            }
+            return new CallToolResult
+            {
+                Content = content,
+                StructuredContent = outcome.Structured,
+                IsError = outcome.IsError,
+            };
+        }
+
+        logForwarder.ToolDispatched(ctx.Params.Name);
+
+        // Task-augmented call (the client opted into MCP tasks for THIS call). The SDK's
+        // own augmentation only fires for statically-registered McpServerTools, which our
+        // fully-dynamic surface has none of — so we drive the task lifecycle ourselves
+        // (McpTaskExecutor) against the same TaskStore, returning CreateTaskResult now and
+        // completing the task with the true terminal result later. The catalog runs with
+        // taskAugmented:true, so a create-fx-order that answers PENDING_APPROVAL is held
+        // open until the trader approves (or the window lapses). Non-augmented calls skip
+        // all of this and take the byte-identical synchronous path below.
+        if (ctx.Params.Task is { } taskMeta)
+        {
+            var executor = ctx.Services!.GetRequiredService<McpTaskExecutor>();
+            var name = ctx.Params.Name;
+            var args = ctx.Params.Arguments;
+            return executor.Begin(ctx, taskMeta, async token =>
+            {
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                var outcome = await catalog.CallAsync(name, args, progress, gate, token, taskAugmented: true);
+                var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                logForwarder.ToolCompleted(name, outcome.AnsweredBy, durationMs, outcome.IsError);
+                return ToCallToolResult(outcome);
             });
         }
-        return new CallToolResult
-        {
-            Content = content,
-            StructuredContent = outcome.Structured,
-            IsError = outcome.IsError,
-        };
+
+        var startedSync = System.Diagnostics.Stopwatch.GetTimestamp();
+        var syncOutcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct);
+        var syncDurationMs = System.Diagnostics.Stopwatch.GetElapsedTime(startedSync).TotalMilliseconds;
+        logForwarder.ToolCompleted(ctx.Params.Name, syncOutcome.AnsweredBy, syncDurationMs, syncOutcome.IsError);
+        return ToCallToolResult(syncOutcome);
     })
     .WithListResourcesHandler((ctx, ct) =>
     {
@@ -296,6 +336,13 @@ builder.Services
         logForwarder.SetLevel(sessionId, ctx.Params!.Level);
         return ValueTask.FromResult(new EmptyResult());
     });
+
+// Hand the SDK our task store (through the adapter) so it advertises the tasks capability
+// and serves tasks/get|result|list|cancel automatically. Done as a DI-aware options
+// configure — the adapter is a resolved service, not something the AddMcpServer lambda can
+// reach. This is the only place SDK task types meet our Core task store.
+builder.Services.AddOptions<ModelContextProtocol.Server.McpServerOptions>()
+    .Configure<McpTaskStoreAdapter>((mcp, adapter) => mcp.TaskStore = adapter);
 
 var app = builder.Build();
 

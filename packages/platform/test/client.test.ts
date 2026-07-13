@@ -268,6 +268,30 @@ describe('PlatformClient registration', () => {
     await expect(bridge.bus.request(topic, { symbol: 'EURUSD' })).resolves.toEqual({ symbol: 'EURUSD', v: 2 });
   });
 
+  it('resolveDeferred publishes a task.complete frame on the control topic', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const frames: unknown[] = [];
+    bridge.bus.subscribe(Topics.control, (env) => {
+      if ((env.payload as { type?: string }).type === 'task.complete') frames.push(env.payload);
+    });
+    await wait(20); // let the subscription attach before publishing
+
+    const result = { orderId: 'ORD-9', status: 'FILLED', deskMessage: 'filled', rate: 1.2345 };
+    client.resolveDeferred('ORD-9', result);
+    await wait(20);
+
+    expect(frames).toContainEqual({
+      type: 'task.complete',
+      appId: 'fx-trader',
+      deferralId: 'ORD-9',
+      result,
+    });
+  });
+
   it('deregistering a resource disposes its host (producer stops)', async () => {
     const hub = new MemoryHub();
     const bridge = new FakeBridge(hub);

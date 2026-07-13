@@ -227,6 +227,24 @@ export class KernelControlPlane {
         }
         break;
       }
+      case 'task.complete': {
+        // Late completion of a deferred invocation — forwarded to the bridge link
+        // (like capabilities.unregister), but NOT blindly: the resolved payload
+        // becomes the authoritative task result an MCP client trusts, so the same
+        // anti-spoof rule as registration applies — an app may only complete its
+        // own deferrals. The kernel is the only tier that still sees the true
+        // envelope source in this topology (the bridge sees the kernel), so the
+        // identity check lives here.
+        if (message.appId !== env.source.appId) {
+          this.activity(
+            'warn',
+            `task.complete for ${message.appId} from ${env.source.appId} rejected — apps may only complete their own deferrals`,
+          );
+          break;
+        }
+        this.bus.publish(KernelTopics.kernelBridge, message);
+        break;
+      }
       case 'bridge.hello': {
         // Someone else is claiming control-plane authority — almost certainly a
         // bridge left running in app-direct mode alongside the kernel.

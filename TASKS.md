@@ -128,20 +128,21 @@ Done and tagged:
 
 Still open:
 
-- [ ] **Tasks — durable approval lifecycle** (headline) — `create-fx-order` on
-  the trader desk currently returns `PENDING_APPROVAL` and the agent must watch
-  the blotter for the outcome. As a task-augmented call, **Approve ▸ Fill**
-  completes the task with the true terminal result (FILLED/REJECTED) and the
-  client retrieves it via `tasks/get`/`tasks/result`. Build: platform API grows a
-  deferred-resolution shape for intent handlers (return "pending" now, resolve by
-  correlation later); a late-completion wire message travels app → kernel →
-  bridge correlated to the original invocation; the bridge holds durable task
-  state behind an `ITaskStore` seam (in-memory impl, explicit retention window).
-  SDK support is experimental and 2026-07-28 moves tasks to an extension — the
-  seam is mandatory here. Verify: approve path AND expiry path AND bridge-restart-
-  with-pending-task (document the loss semantics honestly). Docs: FLOWS.md
-  "deferred results" diagram (approve + expiry) + README walkthrough +
-  ARCHITECTURE section on why approval is task-shaped.
+- **Tasks — durable approval lifecycle** (headline) → `v0.5-stage3-tasks`
+  (merged PR #6). Task-augmented `create-fx-order` returns `CreateTaskResult`
+  immediately; **Approve ▸ Fill** / **Reject** completes the task with the true
+  FILLED/REJECTED via `tasks/get`/`tasks/result`. Late completion rides a
+  source-verified `task.complete` control frame keyed by app-minted
+  `deferralId` (the settled original correlation cannot carry it);
+  `platform.deferredResult` wrapper + `deferredResult`/`resolveDeferred`
+  platform API; Core `ITaskStore` + `DeferredInvocationRegistry` behind
+  SDK-free seams (SEP-2663 migration containment); Server `McpTaskExecutor`
+  drives the lifecycle manually (SDK augmentation ignores dynamic handlers —
+  spike-verified). Two clocks: raise deadline ≠ approval window. Non-augmented
+  calls byte-identical. Verified live BOTH topologies: approve→FILLED,
+  reject→REJECTED (kernel), expiry→failed, cancel, restart→"task not found"
+  (documented in-memory loss), handler-error→failed, plain-call compat. Design
+  notes: ARCHITECTURE "Why approval is task-shaped".
 - [ ] **Resource templates + completions** — `fx://orders/{orderId}` as a
   resource template (`resources/templates/list`); `completion/complete` for
   `orderId` answered **live from the app's blotter** through the standard

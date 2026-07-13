@@ -248,6 +248,44 @@ never charged against the app-invocation timeout — the deadline starts when th
 dialog resolves. Diagram: FLOWS.md "Elicitation inside a tool call"; design:
 ARCHITECTURE "Elicitation: ambiguity and launch consent".
 
+#### The approval as a durable MCP task (get the true FILLED/REJECTED)
+
+`create-fx-order` returns `PENDING_APPROVAL` the instant the ticket populates — but the
+*real* outcome only exists after a human clicks **Approve ▸ Fill** or **Reject**, which
+can be minutes later. With MCP **tasks** a task-aware client stops guessing and receives
+the true terminal result on a task it can poll.
+
+Make the call **task-augmented** — opt this one call into tasks. In MCP Inspector, use the
+task toggle; over raw JSON-RPC put a `task` object in the `tools/call` params:
+
+```jsonc
+// tools/call
+{ "name": "create-fx-order",
+  "arguments": { "pair": "EURUSD", "side": "BUY", "notional": 5000000 },
+  "task": { "ttl": 300000 } }              // ← opts this call into a task
+```
+
+1. The call returns **immediately** with a `CreateTaskResult` — a `task` `{ taskId,
+   status: "working", … }`, *not* the tool result. `PENDING_APPROVAL` is not the answer;
+   the task is.
+2. In the fx-trader window, click **Approve ▸ Fill** (or **Reject**) whenever you like.
+   The desk publishes the terminal result out of band, correlated by the order id.
+3. Retrieve it: `tasks/get { taskId }` shows `status: "completed"`; `tasks/result
+   { taskId }` returns the real `CallToolResult` — `{ "orderId": "ORD-…", "status":
+   "FILLED", "rate": …, … }` (or `"REJECTED"`). `tasks/result` blocks until the task is
+   terminal, so a client can simply call it and wait. (SDK clients: `CallToolAsTaskAsync`
+   → `GetTaskAsync` / `GetTaskResultAsync`, or `PollTaskUntilCompleteAsync`.)
+
+Two more paths worth trying: **cancel** a waiting task with `tasks/cancel { taskId }`
+(status → `cancelled`); and let the approval window lapse (leave the ticket untouched past
+`TaskApprovalTimeoutMs`) — the task settles `failed` with "no decision arrived…".
+
+The compatibility half: send the **same call without** the `task` field and you get today's
+behaviour byte-for-byte — an immediate `PENDING_APPROVAL` result plus the `fx://blotter`
+`resource_link`, and you watch the blotter for the fill as before. A non-task client never
+learns tasks exist. Diagram: FLOWS.md "Deferred results (durable approval)"; design:
+ARCHITECTURE "Why approval is task-shaped".
+
 ### Script reference
 
 | Script | What it runs |

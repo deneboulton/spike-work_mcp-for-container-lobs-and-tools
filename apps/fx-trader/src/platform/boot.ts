@@ -1,4 +1,4 @@
-import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
+import { connectPlatform, deferredResult, type PlatformClient } from '@platform/platform';
 import { createLogger, setLogLevel, type Icon } from '@platform/interop';
 import {
   BLOTTER_CHANNEL,
@@ -117,12 +117,15 @@ function wireIntentHandlers(client: PlatformClient): void {
       status: 'PENDING_APPROVAL',
       deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
     });
-    // Hand the caller a resource_link to the blotter alongside the structured result:
-    // the order is PENDING_APPROVAL, so an agent's natural next step is to subscribe to
-    // fx://blotter and watch for the fill — this points it there without prior URI
-    // knowledge. The bridge unwraps this wrapper, validates `output` against the
-    // registered outputSchema, and surfaces the link as a resource_link content block.
-    return toolResult(output, {
+    // Return a DEFERRED result: PENDING_APPROVAL is only the *immediate* answer — the
+    // real outcome (FILLED/REJECTED) depends on a human clicking Approve/Reject later,
+    // and is delivered out-of-band by resolveDeferred(draft.orderId, …) below.
+    //
+    // The blotter resource_link rides the immediate result so an agent's natural next
+    // step (subscribe to fx://blotter, watch for the fill) still works for a
+    // non-task-augmented client. A task-augmented client instead gets the true terminal
+    // result on the MCP task — but the link costs nothing and keeps both paths good.
+    return deferredResult(draft.orderId, output, {
       resourceLinks: [
         {
           uri: BLOTTER_URI,
@@ -263,6 +266,16 @@ function wireBroadcast(client: PlatformClient): void {
 
 // ---- trader actions (called from the UI) -------------------------------------
 
+/**
+ * Deliver the terminal outcome of a ticket to whoever deferred on it. Best-effort and
+ * keyed by orderId: an AGENT draft settles the awaiting MCP task; a MANUAL draft (no
+ * task-augmented caller) resolves into nothing at the bridge. Fire-and-forget — the UI
+ * has already updated the blotter; this only completes the task-shaped view of it.
+ */
+function settleDeferred(orderId: string, result: CreateFxOrderResult): void {
+  void bootPlatform().then((client) => client.resolveDeferred(orderId, result));
+}
+
 export function approveDraft(): void {
   const draft = getState().draft;
   if (!draft) return;
@@ -285,6 +298,15 @@ export function approveDraft(): void {
     account: draft.account,
   });
   pushActivity('app', `trader approved ${draft.orderId}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} @ ${rate}`);
+  settleDeferred(
+    draft.orderId,
+    CreateFxOrderResult.parse({
+      orderId: draft.orderId,
+      status: 'FILLED',
+      deskMessage: `Ticket ${draft.orderId} approved on Desk 7 and filled at ${rate}.`,
+      rate,
+    }),
+  );
   update({ draft: null });
 }
 
@@ -303,6 +325,14 @@ export function rejectDraft(): void {
     account: draft.account,
   });
   pushActivity('app', `trader rejected ${draft.orderId}`);
+  settleDeferred(
+    draft.orderId,
+    CreateFxOrderResult.parse({
+      orderId: draft.orderId,
+      status: 'REJECTED',
+      deskMessage: `Ticket ${draft.orderId} was rejected by the trader.`,
+    }),
+  );
   update({ draft: null });
 }
 

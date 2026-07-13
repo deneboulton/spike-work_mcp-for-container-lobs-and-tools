@@ -15,12 +15,13 @@ public class ControlPlaneTests
         BusConnection bridgeBus,
         CapabilityRegistry registry,
         BridgeOptions? options = null,
-        LaunchDirectory? launchables = null)
+        LaunchDirectory? launchables = null,
+        IDeferredInvocationRegistry? deferrals = null)
     {
         var opts = options ?? Options;
         var coordinator = new ResourceCoordinator(bridgeBus, registry, opts, NullLogger<ResourceCoordinator>.Instance);
         var plane = new ControlPlane(
-            bridgeBus, registry, coordinator, launchables ?? new LaunchDirectory(), opts, NullLogger<ControlPlane>.Instance);
+            bridgeBus, registry, coordinator, launchables ?? new LaunchDirectory(), opts, NullLogger<ControlPlane>.Instance, deferrals);
         plane.Attach();
         return plane;
     }
@@ -96,6 +97,81 @@ public class ControlPlaneTests
         });
 
         await Eventually(() => { lock (resyncs) return resyncs.Contains(appBus.Identity.InstanceId); });
+    }
+
+    [Fact]
+    public async Task Task_complete_resolves_a_waiting_deferral()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var appBus = await ConnectAsync(hub, "fx-trader");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var deferrals = new DeferredInvocationRegistry();
+        using var plane = Attach(bridgeBus, registry, deferrals: deferrals);
+
+        // A tool call is awaiting the terminal result of ORD-1 from fx-trader.
+        using var handle = deferrals.Register(IDeferredInvocationRegistry.Key("fx-trader", "ORD-1"));
+
+        // The desk publishes the human's decision on the control topic.
+        appBus.Publish(Topics.Control, new TaskCompleteMessage
+        {
+            AppId = "fx-trader",
+            DeferralId = "ORD-1",
+            Result = JsonOf("""{ "orderId": "ORD-1", "status": "FILLED", "rate": 1.2345 }"""),
+        });
+
+        var terminal = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("FILLED", terminal.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Task_complete_for_an_unknown_deferral_is_a_harmless_no_op()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var appBus = await ConnectAsync(hub, "fx-trader");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var deferrals = new DeferredInvocationRegistry();
+        using var plane = Attach(bridgeBus, registry, deferrals: deferrals);
+
+        // Nobody is awaiting ORD-99 (a manual, non-agent draft): the frame is dropped and
+        // TryResolve reports false. The publish must not throw or hang the control plane.
+        appBus.Publish(Topics.Control, new TaskCompleteMessage
+        {
+            AppId = "fx-trader",
+            DeferralId = "ORD-99",
+            Result = JsonOf("""{ "status": "FILLED" }"""),
+        });
+
+        await Task.Delay(100);
+        Assert.False(deferrals.TryResolve(IDeferredInvocationRegistry.Key("fx-trader", "ORD-99"),
+            JsonOf("""{ "x": 1 }""")));
+    }
+
+    [Fact]
+    public async Task Task_complete_claiming_another_apps_identity_is_rejected()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var rogueBus = await ConnectAsync(hub, "fx-sales");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var deferrals = new DeferredInvocationRegistry();
+        using var plane = Attach(bridgeBus, registry, deferrals: deferrals);
+        using var handle = deferrals.Register(IDeferredInvocationRegistry.Key("fx-trader", "ORD-1"));
+
+        // The resolved payload becomes the authoritative task result an MCP client
+        // trusts, so the registration anti-spoof rule applies here too: fx-sales may
+        // not complete fx-trader's deferral. The forged frame must be dropped and the
+        // deferral left awaiting.
+        rogueBus.Publish(Topics.Control, new TaskCompleteMessage
+        {
+            AppId = "fx-trader",
+            DeferralId = "ORD-1",
+            Result = JsonOf("""{ "orderId": "ORD-1", "status": "FILLED", "rate": 0.0001 }"""),
+        });
+
+        await Task.Delay(150);
+        Assert.False(handle.Completion.IsCompleted);
     }
 
     // ------------------------------------------------------------ kernel topology
