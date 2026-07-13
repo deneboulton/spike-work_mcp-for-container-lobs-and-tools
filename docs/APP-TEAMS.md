@@ -345,6 +345,41 @@ immediate and terminal values — deferral adds no new shapes, and the terminal 
 against the same `outputSchema`. Use `deferredResult` only when a later human decision is
 the real answer; a tool that can answer now should just return its value (or `toolResult`).
 
+## Asking the agent's LLM for a completion (sampling)
+
+Your app can ask the *connected agent client's* LLM to complete a set of messages — MCP
+**sampling**, with the usual arrow inverted: the app consumes the agent. Use it for
+"summarise / explain what's on this desk" affordances where the human is already looking
+at your window. From `fx-trader`'s **Summarise blotter ▸** button:
+
+```ts
+try {
+  const result = await client.requestSampling({
+    messages: [{ role: 'user', text: `Summarise this blotter:\n${rowsAsText}` }],
+    systemPrompt: 'You are a concise FX trading-desk assistant.',  // optional
+    maxTokens: 400,                                                // optional (bridge defaults it)
+  });
+  render(result.text);                       // also: result.model?, result.stopReason?
+} catch (err) {
+  if (isPlatformError(err, ErrorCodes.NoHandler)) {
+    // THE expected failure: no connected MCP client declared the sampling capability
+    // (MCP Inspector does; Claude clients historically don't). Render it, don't crash.
+    render(err.message);
+  } else throw err;
+}
+```
+
+Three things to know:
+
+- **It is capability-gated, and the error is yours to render.** When no connected client
+  supports sampling, the promise rejects with a `NO_HANDLER` `PlatformError` carrying an
+  honest message. Treat that as a normal outcome in your UI, not an exception path.
+- **Messages are plain text** (`{ role: 'user' | 'assistant', text }`) — the platform
+  deliberately doesn't carry SEP-1577 tools-in-sampling (see ARCHITECTURE "Sampling: the
+  inverted arrow").
+- **Completions are slow.** The bridge allows up to its `SamplingTimeoutMs` (60s default);
+  the call is already deadlined for you, so just show a pending state until it settles.
+
 ### Shared tool names need shared output contracts
 
 Two apps can register the **same tool name** on purpose — `fx-trader` and `fx-sales`
@@ -444,17 +479,15 @@ only backstop).
 
 ## Planned capabilities
 
-These are **planned** — do not code against them yet; this section (and the API above)
-updates in the same commit as each item lands:
-
-- **Sampling with tools (SEP-1577)** — an app-initiated `sampling/createMessage` (a
-  "Summarise blotter" button), gated on client support.
+Nothing currently planned — the Stage 3 surface is complete. This section (and the API
+above) updates in the same commit as any new item lands.
 
 Already shipped (see the sections above): **elicitation** (platform-provided
 disambiguation / launch consent — your app does nothing), **task-shaped deferred
-results** (`deferredResult` / `resolveDeferred`), and **resource templates +
-completions** (`registerResourceTemplate` — `fx://orders/{orderId}` with live
-autocompletion served from the app).
+results** (`deferredResult` / `resolveDeferred`), **resource templates + completions**
+(`registerResourceTemplate` — `fx://orders/{orderId}` with live autocompletion served
+from the app), and **sampling** (`requestSampling` — ask the connected agent's LLM for a
+completion, gated on client support).
 
 See [TASKS.md](../TASKS.md) Stage 3 and [docs/SPEC-COVERAGE.md](SPEC-COVERAGE.md) for
 status per feature.

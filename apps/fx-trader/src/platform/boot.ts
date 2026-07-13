@@ -1,5 +1,5 @@
 import { connectPlatform, deferredResult, type PlatformClient } from '@platform/platform';
-import { createLogger, setLogLevel, type Icon } from '@platform/interop';
+import { createLogger, ErrorCodes, isPlatformError, setLogLevel, type Icon } from '@platform/interop';
 import {
   BLOTTER_CHANNEL,
   BLOTTER_URI,
@@ -332,6 +332,58 @@ export function setPricerOnline(online: boolean): void {
     }
     update({ pricerOnline: online });
   });
+}
+
+/** Result of {@link summariseBlotter}: either the LLM's summary text or an honest error. */
+export interface BlotterSummary {
+  text?: string;
+  error?: string;
+}
+
+/**
+ * The inverted arrow in action: instead of an agent driving the desk, the DESK asks the
+ * connected agent's LLM to summarise its blotter (MCP sampling). The current blotter rows are
+ * sent as context text; the completion is rendered in the desk UI.
+ *
+ * Capability-gated and honest: if no connected MCP client declared the `sampling` capability,
+ * `requestSampling` rejects with NO_HANDLER and we return that as a message the panel shows —
+ * never a crash. This is why the button works with MCP Inspector (which supports sampling) and
+ * degrades cleanly with clients that don't.
+ */
+export async function summariseBlotter(): Promise<BlotterSummary> {
+  const client = await bootPlatform();
+  const { blotter } = getState();
+  if (blotter.length === 0) {
+    return { error: 'The blotter is empty — book or approve a trade first, then summarise.' };
+  }
+
+  const rows = blotter
+    .slice(0, 40)
+    .map((r) => `${r.time}  ${r.side} ${r.notional.toLocaleString()} ${r.pair} @ ${r.rate}  [${r.status}] (${r.source})`)
+    .join('\n');
+  const prompt =
+    'Summarise this FX trade blotter for the trader in 3–4 short sentences: the busiest ' +
+    'currency pairs, the net direction (more buying or selling), and anything notable ' +
+    `(large tickets, rejects). Rows, newest first:\n\n${rows}`;
+
+  try {
+    pushActivity('tool', 'requesting blotter summary from the connected agent LLM (sampling)');
+    const result = await client.requestSampling({
+      messages: [{ role: 'user', text: prompt }],
+      systemPrompt: 'You are a concise FX trading-desk assistant. Answer in plain prose, no preamble.',
+      maxTokens: 400,
+    });
+    pushActivity('tool', `blotter summary received (${result.model ?? 'model'})`);
+    return { text: result.text };
+  } catch (err) {
+    if (isPlatformError(err, ErrorCodes.NoHandler)) {
+      pushActivity('tool', 'blotter summary unavailable: no sampling-capable client connected');
+      return { error: err.message };
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    pushActivity('tool', `blotter summary failed: ${message}`);
+    return { error: message };
+  }
 }
 
 function wireBroadcast(client: PlatformClient): void {

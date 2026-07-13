@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ErrorCodes,
   IGNORE_REQUEST,
   IntentRaiseSchema,
   KernelTopics,
   MemoryHub,
   MemoryTransport,
   PlatformBus,
+  PlatformError,
   RegisterCapabilitiesSchema,
   Topics,
   setLogLevel,
@@ -219,6 +221,80 @@ describe('KernelControlPlane', () => {
     expect(bridge.published).not.toContainEqual(
       expect.objectContaining({ type: 'task.complete', appId: 'fx-trader' }),
     );
+  });
+
+  it('forwards a sampling request to the bridge and returns the answer along the correlation', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    // Stand-in for the bridge's SamplingCoordinator on the kernel link: it answers the
+    // forwarded sampling.createMessage (the registration handler IGNOREs it, mirroring the
+    // real bridge's shared-topic discipline).
+    const forwarded: unknown[] = [];
+    bridge.bus.handleRequests(KernelTopics.kernelBridge, (payload) => {
+      if ((payload as { type?: string }).type !== 'sampling.createMessage') return IGNORE_REQUEST;
+      forwarded.push(payload);
+      return { text: 'Desk is net long EURUSD.', model: 'fake-model' };
+    });
+    await wait(20);
+
+    // The app requests on platform/sampling exactly as it does in app-direct; the kernel
+    // forwards to the bridge link and relays the answer back along this correlation.
+    const request = {
+      type: 'sampling.createMessage',
+      appId: 'fx-trader',
+      messages: [{ role: 'user', text: 'Summarise this blotter' }],
+      maxTokens: 400,
+    };
+    const result = await app.request(Topics.sampling, request);
+
+    expect(result).toEqual({ text: 'Desk is net long EURUSD.', model: 'fake-model' });
+    // Forwarded verbatim — the payload already carries the originating appId.
+    expect(forwarded).toEqual([request]);
+  });
+
+  it('unwinds the bridge sampling error (no capable client) back to the app', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    bridge.bus.handleRequests(KernelTopics.kernelBridge, (payload) => {
+      if ((payload as { type?: string }).type !== 'sampling.createMessage') return IGNORE_REQUEST;
+      throw new PlatformError(ErrorCodes.NoHandler, 'no connected agent client supports sampling');
+    });
+    await wait(20);
+
+    // The honest capability error crosses BOTH correlations (bridge→kernel→app) intact.
+    await expect(
+      app.request(Topics.sampling, {
+        type: 'sampling.createMessage',
+        appId: 'fx-trader',
+        messages: [{ role: 'user', text: 'Summarise' }],
+      }),
+    ).rejects.toMatchObject({ code: 'NO_HANDLER', message: expect.stringContaining('supports sampling') });
+  });
+
+  it('rejects a malformed sampling request at the kernel without touching the bridge', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    const forwarded: unknown[] = [];
+    bridge.bus.handleRequests(KernelTopics.kernelBridge, (payload) => {
+      if ((payload as { type?: string }).type !== 'sampling.createMessage') return IGNORE_REQUEST;
+      forwarded.push(payload);
+      return { text: 'should never be reached' };
+    });
+    await wait(20);
+
+    await expect(
+      app.request(Topics.sampling, { type: 'sampling.createMessage', appId: 'fx-trader', messages: [] }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' });
+    expect(forwarded).toHaveLength(0);
   });
 
   it('replays all registrations and pushes launch metadata on a bridge hello', async () => {

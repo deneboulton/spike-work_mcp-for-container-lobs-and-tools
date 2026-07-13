@@ -455,6 +455,81 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Parses_a_ts_sampling_create_message_request()
+    {
+        // Shape @platform/platform's requestSampling() sends on platform/sampling — the one
+        // app-initiated, bridge-answered request in the protocol (the inverted arrow).
+        const string wire = """
+        {
+          "type": "sampling.createMessage",
+          "appId": "fx-trader",
+          "messages": [
+            { "role": "user", "text": "Summarise this blotter: BUY 5,000,000 EURUSD @ 1.0847 [FILLED]" }
+          ],
+          "systemPrompt": "You are a concise desk assistant.",
+          "maxTokens": 400
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<SamplingCreateMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        Assert.Equal(SamplingMessageTypes.CreateMessage, PayloadType.Of(JsonSerializer.SerializeToElement(msg, PlatformJson.Options)));
+        Assert.Equal("fx-trader", msg.AppId);
+        var turn = Assert.Single(msg.Messages);
+        Assert.Equal("user", turn.Role);
+        Assert.Contains("EURUSD", turn.Text);
+        Assert.Equal("You are a concise desk assistant.", msg.SystemPrompt);
+        Assert.Equal(400, msg.MaxTokens);
+    }
+
+    [Fact]
+    public void Parses_a_minimal_ts_sampling_request_with_optionals_absent()
+    {
+        const string wire = """
+        { "type": "sampling.createMessage", "appId": "fx-trader", "messages": [{ "role": "user", "text": "hi" }] }
+        """;
+
+        var msg = JsonSerializer.Deserialize<SamplingCreateMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        Assert.Null(msg.SystemPrompt);
+        Assert.Null(msg.MaxTokens);
+    }
+
+    [Fact]
+    public void Sampling_result_serializes_to_the_ts_wire_shape()
+    {
+        var result = new SamplingResultMessage
+        {
+            Text = "Mostly EURUSD buying; one large GBPUSD reject.",
+            Model = "claude-sonnet-4-5",
+            StopReason = "endTurn",
+        };
+
+        var json = JsonSerializer.SerializeToElement(result, PlatformJson.Options);
+
+        // Must satisfy SamplingResultSchema in protocol/sampling.ts: camelCase keys, and it is
+        // a correlation-routed reply, so it deliberately carries NO type discriminator.
+        Assert.Equal("Mostly EURUSD buying; one large GBPUSD reject.", json.GetProperty("text").GetString());
+        Assert.Equal("claude-sonnet-4-5", json.GetProperty("model").GetString());
+        Assert.Equal("endTurn", json.GetProperty("stopReason").GetString());
+        Assert.False(json.TryGetProperty("type", out _));
+    }
+
+    [Fact]
+    public void Sampling_result_omits_null_model_and_stop_reason()
+    {
+        var json = JsonSerializer.SerializeToElement(
+            new SamplingResultMessage { Text = "summary" }, PlatformJson.Options);
+
+        // Nulls are omitted (not written as null) so the TS optional fields parse cleanly.
+        Assert.Equal("summary", json.GetProperty("text").GetString());
+        Assert.False(json.TryGetProperty("model", out _));
+        Assert.False(json.TryGetProperty("stopReason", out _));
+    }
+
+    [Fact]
     public void Ws_frames_round_trip()
     {
         var env = Envelope.Create(MessageKind.Publish, "t/x", new Participant("a", "b"), new { n = 1 });

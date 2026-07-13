@@ -1,6 +1,7 @@
 import { OrderTicket } from './components/OrderTicket.js';
 import { QuotePanel } from './components/QuotePanel.js';
 import { Blotter } from './components/Blotter.js';
+import { BlotterSummary } from './components/BlotterSummary.js';
 import { ActivityFeed } from './components/ActivityFeed.js';
 import { StatusChips, Clock } from './components/StatusChips.js';
 
@@ -19,6 +20,7 @@ export function App(): React.ReactElement {
         <div className="col">
           <OrderTicket />
           <QuotePanel />
+          <BlotterSummary />
         </div>
         <div className="col">
           <Blotter />

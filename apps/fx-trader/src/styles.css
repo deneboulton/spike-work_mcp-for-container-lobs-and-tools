@@ -307,6 +307,41 @@ button.linkish:hover {
   text-decoration: underline;
 }
 
+/* ---------- blotter summary (MCP sampling) ---------- */
+button.summarise {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+button.summarise:hover:not(:disabled) {
+  background: var(--amber-dim);
+  box-shadow: 0 0 12px rgba(255, 179, 64, 0.25);
+}
+button.summarise:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.summary-output {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text);
+  letter-spacing: 0.02em;
+  white-space: pre-wrap;
+}
+
+.summary-error {
+  color: var(--sell);
+}
+
+.summary-hint {
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--text-faint);
+  letter-spacing: 0.04em;
+}
+
 /* manual entry row */
 .manual-row {
   display: flex;

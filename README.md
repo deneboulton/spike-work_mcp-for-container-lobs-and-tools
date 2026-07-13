@@ -312,6 +312,39 @@ behaviour byte-for-byte — an immediate `PENDING_APPROVAL` result plus the `fx:
 learns tasks exist. Diagram: FLOWS.md "Deferred results (durable approval)"; design:
 ARCHITECTURE "Why approval is task-shaped".
 
+#### The desk asks the agent: "Summarise blotter ▸" (sampling — the arrow inverts)
+
+Everything above is an agent driving the desk. This one is the reverse: the **desk
+consumes the agent**. The fx-trader window has a *Desk Assistant* panel with a
+**Summarise blotter ▸** button — clicking it sends the current blotter rows to the
+bridge as an MCP **sampling** request (`sampling/createMessage`), the bridge asks the
+connected client's LLM to summarise them, and the answer renders back in the desk panel.
+
+The honest caveat first: this needs an MCP client that **declares the `sampling`
+capability** — MCP Inspector does; Claude clients historically don't. With no
+sampling-capable client connected, the button doesn't hang or crash: the panel shows the
+structured error the bridge returned — *"no connected agent client supports sampling —
+connect an MCP client that declares the sampling capability (e.g. MCP Inspector) and try
+again"*. That degradation is the demo as much as the success path.
+
+With MCP Inspector connected (Streamable HTTP, `http://localhost:7346/mcp`):
+
+1. Give the blotter some rows — subscribe to `fx://blotter` for a minute (the simulated
+   flow books trades), or place and approve an order.
+2. Click **Summarise blotter ▸** in the fx-trader window. Inspector's *Sampling* tab
+   receives the `sampling/createMessage` request (messages = the blotter rows as text,
+   a system prompt, `maxTokens`); approve it / provide the completion there.
+3. The summary appears in the desk panel, and the *Platform Activity* feed logs the
+   round trip. If several clients are connected, the bridge picks the **most recently
+   connected** sampling-capable one.
+
+Works identically in the kernel topology — the request rides app → kernel → bridge and
+the answer unwinds back along the same correlations (watch the kernel feed log the
+forward). Sampling has its own deadline (`SamplingTimeoutMs`, 60s default), so a slow
+model never collides with tool timeouts. Text-only by design — the SEP-1577
+tools-in-sampling option is a documented gap (ARCHITECTURE "Sampling: the inverted
+arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
+
 ### Script reference
 
 | Script | What it runs |
@@ -321,7 +354,7 @@ ARCHITECTURE "Why approval is task-shaped".
 | `npm run bridge` / `npm run bridge:kernel` | just the bridge, app-direct / kernel |
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
-| `npm test` / `dotnet test dotnet` | 67 vitest / 86 xunit |
+| `npm test` / `dotnet test dotnet` | 92 vitest / 132 xunit |
 
 ## Run in the OpenFin container
 
