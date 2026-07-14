@@ -179,7 +179,7 @@ and nothing shows the *floor* of the platform API. App authors don't always
 need the most complex functionality; the demo must show a spectrum, from the
 registration-methods point of view.
 
-- [ ] **Capability Gallery app (`apps/gallery`)** — a third app that is a
+- [x] **Capability Gallery app (`apps/gallery`)** — a third app that is a
   graduated ladder: one small self-contained rung module per registration
   method, each with a banner comment stating what you register, what the agent
   gets, and when it's fine to stop here. Rungs: (1) `registerRequestTool`
@@ -191,10 +191,10 @@ registration-methods point of view.
   (9) `requestSampling`. Small gallery UI listing rungs + a live activity
   feed; registry entry + manifests + launch.json so it runs in both
   topologies. Existing desks unchanged (they stay the integrated showcase).
-- [ ] **APP-TEAMS.md restructured around the ladder** — "start at rung 1;
+- [x] **APP-TEAMS.md restructured around the ladder** — "start at rung 1;
   climb only when you need the next thing"; every section points at the real
   runnable rung file. README's demo section gains the spectrum framing.
-- [ ] **Presenter assets** (added 2026-07-14) — the repo is explorable but not
+- [x] **Presenter assets** (added 2026-07-14) — the repo is explorable but not
   presentable: no sequencing, live JSON typing on stage, no stagecraft for the
   known dev caveats, no reset story. Build (a) `docs/demo/PRESENTER.md` — the
   act-by-act runbook (say this / run this / audience sees this), pre-flight
