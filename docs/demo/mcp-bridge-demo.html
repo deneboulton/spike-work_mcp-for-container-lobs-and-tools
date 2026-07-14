@@ -149,6 +149,16 @@
   .pill.review { background: var(--amber); color: var(--chip-ink); }
   .pill.out { background: transparent; border: 1px solid var(--line); color: var(--text-dim); }
 
+  /* ---- capability ladder ---- */
+  .ladder { display: flex; overflow-x: auto; gap: 1px; background: var(--line); }
+  .rung {
+    background: var(--panel); padding: 14px 14px 16px; min-width: 128px; flex: 1;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .rung .n { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--accent-2); }
+  .rung .m { font-family: var(--mono); font-size: 11px; color: var(--text); word-break: break-word; }
+  .rung .d { font-size: 11.5px; color: var(--text-dim); }
+
   /* ---- lifecycle player ---- */
   .player { display: grid; grid-template-columns: 300px 1fr; gap: 1px; background: var(--line); }
   @media (max-width: 760px) { .player { grid-template-columns: 1fr; } }
@@ -243,6 +253,7 @@
       <div class="stat"><b>2</b> topologies (app-direct · kernel)</div>
       <div class="stat teal"><b>7</b> tagged milestones</div>
       <div class="stat"><b>0</b> app-code changes between topologies</div>
+      <div class="stat teal"><b>9</b>-rung capability ladder (rung 1 = 11 lines)</div>
     </div>
   </header>
 
@@ -415,6 +426,35 @@
           <span class="hop">setLevel info</span> → <span class="a">bridge.tools dispatched</span> →
           <span class="a">ok → fx-trader in 348ms</span> → <span class="a">bridge.resources subscribe</span>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">The capability ladder · one method per rung</span>
+        <span class="note">apps/gallery — app authors climb only as far as they need</span>
+      </div>
+      <div class="ladder">
+        <div class="rung"><span class="n">R1</span><span class="m">registerRequestTool</span><span class="d">Headless tool. 11 lines. Stop here for pure lookups.</span></div>
+        <div class="rung"><span class="n">R2</span><span class="m">registerIntentTool</span><span class="d">The call drives real UI a human watches.</span></div>
+        <div class="rung"><span class="n">R3</span><span class="m">+ output schema</span><span class="d">Results the agent can trust, bridge-enforced.</span></div>
+        <div class="rung"><span class="n">R4</span><span class="m">+ annotations · icons</span><span class="d">Permission hints and branding — metadata only.</span></div>
+        <div class="rung"><span class="n">R5</span><span class="m">registerResource</span><span class="d">A stream that runs only while subscribed.</span></div>
+        <div class="rung"><span class="n">R6</span><span class="m">toolResult + link</span><span class="d">The tool hands back the resource to watch.</span></div>
+        <div class="rung"><span class="n">R7</span><span class="m">registerResourceTemplate</span><span class="d">Parameterised URIs with live autocompletion.</span></div>
+        <div class="rung"><span class="n">R8</span><span class="m">deferredResult</span><span class="d">Task-shaped outcomes a human resolves later.</span></div>
+        <div class="rung"><span class="n">R9</span><span class="m">requestSampling</span><span class="d">The app borrows the agent's LLM.</span></div>
+      </div>
+      <div class="panel-body" style="padding-top:14px">
+        <p class="dim" style="font-size:13.5px; margin:0">
+          The desks are the <em>integrated</em> showcase — one order call combines six rungs. The
+          <strong style="color:var(--text)">Capability Gallery</strong> is the other end of the spectrum:
+          each rung is a tiny self-contained module stating what you register, what the agent gets,
+          and when it's fine to stop. Building the floor found a real spec-conformance bug the
+          full-fat desks never could — the ladder is a test fixture as much as a teaching aid.
+        </p>
       </div>
     </div>
   </section>
