@@ -10,7 +10,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-  "dependencies": {
+  "dependencies": {},
+  "peerDependencies": {
+    "zod": "^4"
+  },
+  "devDependencies": {
     "zod": "^4.4.3"
   }
 }

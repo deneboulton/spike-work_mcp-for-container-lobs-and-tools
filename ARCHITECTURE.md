@@ -119,26 +119,31 @@ recorded with the why). Nothing here is a bug.
      typed link to the callback keys, so a misnamed variable compiles cleanly.
      Candidate: template-literal-type inference from `uriTemplate`.
 
-4. **The zod contract with LoB app teams** (Dene, 2026-07-14). Authors never
-   hand-build registration JSON — the platform API is the builder (zod in,
-   JSON Schema + wire message out, object-schema check at registration). But
-   three packaging/contract gaps remain for real third-party consumption:
-   (a) zod is a hard `dependency` of `@platform/platform` when it should be a
-   **peerDependency with an explicit `^4` range** — dual-instance/major-skew
-   hazard, and `z.toJSONSchema` is v4-only so a zod-3 team fails at runtime
-   despite typechecking; (b) the representable subset is undocumented —
-   `.transform()`/refinements silently shed constraints on the wire (consider
-   failing loudly on unrepresentable); (c) no escape hatch for non-zod teams —
-   the wire is plain JSON Schema, so accepting a `rawSchema(...)` input would
-   widen adoption without a new package. Deliberately NOT a separate builder
-   package: splitting schema-building from registration would recreate the
-   "hand us compliant JSON" seam the API exists to remove. Future case that
-   changes the calculus: a **.NET LoB satellite** wanting to register — that
-   needs a C#-side builder (records/attributes → JSON Schema) and is a real
-   Stage 4+ item.
+4. **A non-zod escape hatch for registration** (Dene, 2026-07-14; narrowed after
+   the packaging fix below). The platform API is a zod-in/JSON-Schema-out builder,
+   which assumes app teams use zod. The wire itself is plain JSON Schema, so a
+   `rawSchema(jsonSchema)` input on the register* methods would let a team that
+   already has JSON Schema (or uses a different validator) register without zod —
+   widening adoption **without** a separate builder package (splitting
+   schema-building from registration would recreate the "hand us compliant JSON"
+   seam the API exists to remove). Open question: whether to bother before a real
+   non-zod consumer appears. The stronger future trigger is a **.NET LoB satellite**
+   wanting to register — that needs a C#-side builder (records/attributes → JSON
+   Schema) and is a real Stage 4+ item.
 
 ### Decided (moved out of the queue)
 
+- **zod is a peer dependency, `^4`, and the representable subset is documented**
+  (decided 2026-07-14; was parts (a)/(b) of "the zod contract with LoB app teams").
+  `zod` moved from a hard `dependency` to a `peerDependency: ^4` (with a dev
+  dependency for the workspace's own build) on `@platform/platform` and
+  `@demo/fx-contracts` — the two packages that call `z.toJSONSchema()` on an
+  app-authored schema, where a duplicate/mismatched zod instance would fail at
+  runtime. `@platform/interop`/`@platform/kernel` keep zod as a normal dependency:
+  their zod validates the platform's *own* wire envelopes, never an app's schema, so
+  a separate instance is harmless. APP-TEAMS.md gained a "bring your own zod (v4)"
+  setup section stating the peer requirement and the representable subset
+  (`.transform()`/refinements validate in-handler but never reach the wire schema).
 - **Output schemas are required guidance for intent tools** (decided 2026-07-12;
   was: "asymmetric output-schema enforcement between the desks"). fx-sales now
   registers an output contract like fx-trader, and APP-TEAMS.md prescribes it:
