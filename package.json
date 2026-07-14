@@ -15,14 +15,17 @@
     "demo:kernel": "concurrently -n bridge,trader,sales,services -c yellow,cyan,green,magenta \"npm run bridge:kernel\" \"npm run dev -w fx-trader\" \"npm run dev -w fx-sales\" \"npm run dev -w platform-services\"",
     "openfin": "openfin-cli --launch --config manifests/fx-trader.manifest.json",
     "openfin:kernel": "openfin-cli --launch --config manifests/platform-kernel.manifest.json && openfin-cli --launch --config manifests/interop-router.manifest.json && openfin-cli --launch --config manifests/fx-trader.manifest.json",
+    "present": "node scripts/present.mjs",
     "build": "npm run build -ws --if-present",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
     "concurrently": "^9.2.0",
     "openfin-cli": "^4.0.0",
     "typescript": "^7.0.2",
-    "vitest": "^4.0.8"
+    "vitest": "^4.0.8",
+    "zod": "^4.4.3"
   }
 }

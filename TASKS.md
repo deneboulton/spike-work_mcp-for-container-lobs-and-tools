@@ -194,6 +194,16 @@ registration-methods point of view.
 - [ ] **APP-TEAMS.md restructured around the ladder** — "start at rung 1;
   climb only when you need the next thing"; every section points at the real
   runnable rung file. README's demo section gains the spectrum framing.
+- [ ] **Presenter assets** (added 2026-07-14) — the repo is explorable but not
+  presentable: no sequencing, live JSON typing on stage, no stagecraft for the
+  known dev caveats, no reset story. Build (a) `docs/demo/PRESENTER.md` — the
+  act-by-act runbook (say this / run this / audience sees this), pre-flight
+  checklist, per-act fallbacks (router-tab caveat, popup block, orphaned
+  ticket), timings, reset procedure; (b) `npm run present` — a press-enter
+  demo driver (MCP client) that fires each act's calls and prints the talking
+  point; declares elicitation (presenter picks in-terminal) and sampling
+  (scripted completion) so the round trips happen live without hand-typed
+  JSON. Linked from the README presentation-material callout.
 
 ## Stage 4 candidates (not committed — recorded for deliberation)
 
