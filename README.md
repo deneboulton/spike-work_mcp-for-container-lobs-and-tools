@@ -5,6 +5,11 @@
 > the milestone timeline — lives at
 > [docs/demo/mcp-bridge-demo.html](docs/demo/mcp-bridge-demo.html). Open it directly in
 > any browser (no build, no server); it is the page to share with stakeholders.
+> To present it *live*, [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md) is the act-by-act
+> runbook (say this / run this / audience sees this, with per-act fallbacks and a reset
+> procedure), and `npm run present` is a press-Enter MCP-client driver that fires each act's
+> calls — declaring elicitation and sampling so the human-in-the-loop round trips happen live
+> without hand-typed JSON.
 
 Frontend apps in an OpenFin container **register their capabilities** (tools backed by
 FDC3-style intents, resources backed by interop channels) with a **.NET 10 MCP bridge**
@@ -379,6 +384,7 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run bridge` / `npm run bridge:kernel` | just the bridge, app-direct / kernel |
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
+| `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
 | `npm test` / `dotnet test dotnet` | 92 vitest / 132 xunit |
 
 ## Run in the OpenFin container
