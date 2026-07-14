@@ -1,5 +1,11 @@
 # MCP for Container Apps — OpenFin × MCP Bridge Demo
 
+> **🛰️ Presentation material:** a self-contained visual demo of the whole system —
+> topology, a replayable approval-lifecycle player, the MCP spec-coverage matrix, and
+> the milestone timeline — lives at
+> [docs/demo/mcp-bridge-demo.html](docs/demo/mcp-bridge-demo.html). Open it directly in
+> any browser (no build, no server); it is the page to share with stakeholders.
+
 Frontend apps in an OpenFin container **register their capabilities** (tools backed by
 FDC3-style intents, resources backed by interop channels) with a **.NET 10 MCP bridge**
 on the same desktop. Any MCP client (Claude Code, Claude Desktop, MCP Inspector, …)

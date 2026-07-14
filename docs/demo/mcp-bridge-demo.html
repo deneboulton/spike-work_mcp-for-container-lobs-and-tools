@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenFin × MCP Bridge — Visual Demo</title>
+<style>
+  :root {
+    --ink: #0b0e14;
+    --panel: #121826;
+    --panel-2: #0e1420;
+    --line: #232c40;
+    --text: #dbe2f0;
+    --text-dim: #8b96ad;
+    --accent: #3b76ff;      /* Desk 7 */
+    --accent-2: #14b8a6;    /* Desk 4 */
+    --amber: #e8a33d;
+    --good: #34d399;
+    --bad: #f87171;
+    --chip-ink: #0b0e14;
+    --mono: ui-monospace, "Cascadia Code", "Segoe UI Mono", Consolas, monospace;
+    --sans: "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-serif;
+    --maxw: 1060px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --ink: #f6f7f9;
+      --panel: #ffffff;
+      --panel-2: #eef1f6;
+      --line: #d7dde8;
+      --text: #182033;
+      --text-dim: #5f6a80;
+      --accent: #0b5cff;
+      --accent-2: #0f9488;
+      --amber: #b97a14;
+      --good: #0e9f6e;
+      --bad: #d64545;
+      --chip-ink: #ffffff;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ink: #0b0e14; --panel: #121826; --panel-2: #0e1420; --line: #232c40;
+    --text: #dbe2f0; --text-dim: #8b96ad; --accent: #3b76ff; --accent-2: #14b8a6;
+    --amber: #e8a33d; --good: #34d399; --bad: #f87171; --chip-ink: #0b0e14;
+  }
+  :root[data-theme="light"] {
+    --ink: #f6f7f9; --panel: #ffffff; --panel-2: #eef1f6; --line: #d7dde8;
+    --text: #182033; --text-dim: #5f6a80; --accent: #0b5cff; --accent-2: #0f9488;
+    --amber: #b97a14; --good: #0e9f6e; --bad: #d64545; --chip-ink: #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ink); color: var(--text);
+    font-family: var(--sans); font-size: 16px; line-height: 1.55;
+  }
+  .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px 96px; }
+
+  .eyebrow {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--text-dim);
+  }
+  .eyebrow b { color: var(--accent); font-weight: 600; }
+
+  header.hero { padding: 72px 0 40px; border-bottom: 1px solid var(--line); }
+  h1 {
+    font-family: var(--mono); font-weight: 650; letter-spacing: -0.01em;
+    font-size: clamp(30px, 5vw, 46px); line-height: 1.12; margin: 14px 0 16px;
+    text-wrap: balance;
+  }
+  h1 .dim { color: var(--text-dim); }
+  .lede { max-width: 62ch; color: var(--text-dim); font-size: 17.5px; margin: 0 0 28px; }
+  .lede strong { color: var(--text); font-weight: 600; }
+
+  .statrow { display: flex; flex-wrap: wrap; gap: 10px; }
+  .stat {
+    font-family: var(--mono); font-size: 12.5px; padding: 7px 12px;
+    border: 1px solid var(--line); background: var(--panel);
+    display: inline-flex; gap: 8px; align-items: baseline;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat b { color: var(--accent); font-weight: 650; }
+  .stat.teal b { color: var(--accent-2); }
+
+  section { margin-top: 56px; }
+  .panel {
+    border: 1px solid var(--line); background: var(--panel);
+  }
+  .panel-head {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+    padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
+  }
+  .panel-head .eyebrow { color: var(--text); }
+  .panel-head .eyebrow::before { content: "▮ "; color: var(--accent); }
+  .panel-head .note { font-family: var(--mono); font-size: 11px; color: var(--text-dim); letter-spacing: 0.06em; }
+  .panel-body { padding: 22px 18px; }
+  .panel-body p { max-width: 68ch; }
+  p.dim { color: var(--text-dim); }
+
+  /* ---- three-step "what it is" ---- */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line); }
+  .step { background: var(--panel); padding: 20px 18px; }
+  .step .k {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--accent); margin-bottom: 10px;
+  }
+  .step.t2 .k { color: var(--accent-2); }
+  .step.t3 .k { color: var(--amber); }
+  .step p { margin: 0; font-size: 14.5px; color: var(--text-dim); }
+  .step p b { color: var(--text); }
+  @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } }
+
+  /* ---- topology diagram ---- */
+  .diagram { overflow-x: auto; padding: 26px 18px; }
+  .topo { display: flex; align-items: stretch; gap: 0; min-width: 860px; }
+  .zone {
+    border: 1px dashed var(--line); padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .zone .zlabel { font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-dim); }
+  .node {
+    font-family: var(--mono); font-size: 12.5px; padding: 10px 14px;
+    border: 1px solid var(--line); background: var(--panel-2); white-space: nowrap;
+  }
+  .node small { display: block; color: var(--text-dim); font-size: 10.5px; margin-top: 2px; }
+  .node.desk7 { border-left: 3px solid var(--accent); }
+  .node.desk4 { border-left: 3px solid var(--accent-2); }
+  .node.hidden-win { border-style: dashed; }
+  .node.bridge { border-left: 3px solid var(--amber); }
+  .node.agent { border: 1px solid var(--accent); background: transparent; }
+  .flowcol { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 0 14px; }
+  .arrow {
+    font-family: var(--mono); font-size: 10.5px; color: var(--text-dim);
+    display: flex; flex-direction: column; align-items: center; gap: 2px; white-space: nowrap;
+  }
+  .arrow .shaft { color: var(--accent); font-size: 14px; letter-spacing: -1px; }
+  .arrow.teal .shaft { color: var(--accent-2); }
+  .arrow.amber .shaft { color: var(--amber); }
+
+  /* ---- coverage matrix ---- */
+  .matrix { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 1px; background: var(--line); }
+  .cell { background: var(--panel); padding: 13px 15px; display: flex; flex-direction: column; gap: 5px; }
+  .cell .f { font-family: var(--mono); font-size: 12.5px; }
+  .cell .w { font-size: 12px; color: var(--text-dim); }
+  .pill {
+    align-self: flex-start; font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
+    text-transform: uppercase; padding: 2px 8px; border-radius: 2px; font-weight: 650;
+  }
+  .pill.live { background: var(--good); color: var(--chip-ink); }
+  .pill.review { background: var(--amber); color: var(--chip-ink); }
+  .pill.out { background: transparent; border: 1px solid var(--line); color: var(--text-dim); }
+
+  /* ---- lifecycle player ---- */
+  .player { display: grid; grid-template-columns: 300px 1fr; gap: 1px; background: var(--line); }
+  @media (max-width: 760px) { .player { grid-template-columns: 1fr; } }
+  .player-left { background: var(--panel); padding: 20px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .player-left p { font-size: 14px; color: var(--text-dim); margin: 0; }
+  button.run {
+    font-family: var(--mono); font-size: 13px; font-weight: 650; letter-spacing: 0.05em;
+    background: var(--accent); color: var(--chip-ink); border: none; padding: 12px 16px;
+    cursor: pointer; text-transform: uppercase;
+  }
+  button.run:hover { filter: brightness(1.12); }
+  button.run:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  button.run:disabled { opacity: 0.45; cursor: default; }
+  .player-right { background: var(--panel-2); padding: 20px 18px; min-height: 300px; }
+  .log { font-family: var(--mono); font-size: 12.5px; display: flex; flex-direction: column; gap: 9px; }
+  .log .row { display: flex; gap: 12px; opacity: 0; transform: translateY(4px); transition: opacity 0.35s, transform 0.35s; }
+  .log .row.show { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .log .row { transition: none; transform: none; }
+  }
+  .log .who { width: 88px; flex: none; color: var(--text-dim); text-align: right; }
+  .log .who.agent { color: var(--accent); }
+  .log .who.desk { color: var(--accent-2); }
+  .log .who.bridge { color: var(--amber); }
+  .log .msg { color: var(--text); }
+  .log .msg .status { font-weight: 700; }
+  .status.working { color: var(--amber); }
+  .status.filled { color: var(--good); }
+  .status.pending { color: var(--amber); }
+
+  /* ---- feature flow cards ---- */
+  .flows { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) { .flows { grid-template-columns: 1fr; } }
+  .flow { border: 1px solid var(--line); background: var(--panel); min-width: 0; }
+  .flow-head { padding: 12px 16px 0; }
+  .flow-head .t { font-family: var(--mono); font-size: 14px; font-weight: 650; }
+  .flow-head .s { font-size: 13px; color: var(--text-dim); margin: 6px 0 0; max-width: 56ch; }
+  .wireline { font-family: var(--mono); font-size: 11.5px; padding: 14px 16px 16px; color: var(--text-dim); overflow-x: auto; white-space: nowrap; }
+  .wireline .hop { color: var(--text); }
+  .wireline .a { color: var(--accent); }
+  .wireline .t2 { color: var(--accent-2); }
+  .wireline .am { color: var(--amber); }
+  .tagchip {
+    display: inline-block; font-family: var(--mono); font-size: 10px; letter-spacing: 0.08em;
+    border: 1px solid var(--line); color: var(--text-dim); padding: 1px 7px; margin-left: 8px; vertical-align: 2px;
+  }
+
+  /* ---- timeline ---- */
+  .timeline { display: flex; overflow-x: auto; gap: 0; padding: 26px 18px 22px; }
+  .mile { min-width: 148px; flex: 1; position: relative; padding-top: 18px; }
+  .mile::before {
+    content: ""; position: absolute; top: 5px; left: 0; right: 0; height: 2px; background: var(--line);
+  }
+  .mile::after {
+    content: ""; position: absolute; top: 0; left: 0; width: 12px; height: 12px;
+    background: var(--accent); border: 2px solid var(--ink);
+  }
+  .mile.teal::after { background: var(--accent-2); }
+  .mile.amber::after { background: var(--amber); }
+  .mile .tag { font-family: var(--mono); font-size: 11px; color: var(--text); font-weight: 650; }
+  .mile .what { font-size: 12px; color: var(--text-dim); margin-top: 4px; padding-right: 14px; }
+
+  /* ---- principles ---- */
+  .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line); }
+  @media (max-width: 760px) { .rules { grid-template-columns: 1fr; } }
+  .rule { background: var(--panel); padding: 18px; }
+  .rule .t { font-family: var(--mono); font-size: 12.5px; font-weight: 650; color: var(--accent); margin-bottom: 6px; }
+  .rule p { margin: 0; font-size: 13.5px; color: var(--text-dim); }
+
+  footer { margin-top: 64px; border-top: 1px solid var(--line); padding-top: 20px; }
+  footer p { font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); max-width: 90ch; }
+  footer .a { color: var(--accent); }
+  code { font-family: var(--mono); font-size: 0.92em; color: var(--text); background: var(--panel-2); padding: 1px 5px; border: 1px solid var(--line); }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">SPIKE · OPENFIN CONTAINER <b>×</b> MODEL CONTEXT PROTOCOL · 2025-11-25</div>
+    <h1>The trading desk becomes<br>an agent's tool surface<span class="dim">.</span></h1>
+    <p class="lede">
+      Frontend apps hosted in an OpenFin container <strong>register their capabilities live</strong> —
+      intent-backed tools, streaming resources, templates, deferred results — and a
+      <strong>.NET&nbsp;10 bridge</strong> serves them to any MCP agent over streamable HTTP.
+      The agent quotes, places tickets, follows fills, asks the human mid-call, and even lends the
+      desk its own LLM. Every feature below is <strong>verified live, end to end, in both topologies</strong>.
+    </p>
+    <div class="statrow">
+      <div class="stat"><b>16</b> MCP features live</div>
+      <div class="stat teal"><b>92 + 132</b> tests green</div>
+      <div class="stat"><b>2</b> topologies (app-direct · kernel)</div>
+      <div class="stat teal"><b>7</b> tagged milestones</div>
+      <div class="stat"><b>0</b> app-code changes between topologies</div>
+    </div>
+  </header>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">How it fits together</span>
+        <span class="note">three moving parts · one wire shape</span>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <div class="k">01 · Apps register</div>
+          <p><b>fx-trader</b> and <b>fx-sales</b> call one platform API at startup: tools with JSON&nbsp;Schemas,
+          a streaming blotter, a resource template, annotations and desk-branded icons. Registration is
+          bulk, idempotent, and heals itself across restarts.</p>
+        </div>
+        <div class="step t2">
+          <div class="k">02 · The bridge serves MCP</div>
+          <p>The .NET bridge validates <b>every input before dispatch and every output before the client sees it</b>,
+          merges multi-desk tools, streams resource updates, and holds durable task state — Core never
+          touches the MCP SDK.</p>
+        </div>
+        <div class="step t3">
+          <div class="k">03 · The agent drives real UI</div>
+          <p>An MCP client (Claude, Inspector) discovers the desk and operates it. The ticket populates
+          on a screen a <b>human still approves</b> — the agent learns the true outcome through tasks,
+          links, and subscriptions, never by assuming.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">Kernel topology · production shape</span>
+        <span class="note">registration authority + delivery tier + satellite bridge</span>
+      </div>
+      <div class="diagram">
+        <div class="topo">
+          <div class="zone">
+            <div class="zlabel">OpenFin container</div>
+            <div class="node desk7">fx-trader<small>DESK 7 · ticket + blotter</small></div>
+            <div class="node desk4">fx-sales<small>DESK 4 · RFQs · launch-on-demand</small></div>
+            <div class="node hidden-win">Kernel<small>hidden · registration + liveness + policy</small></div>
+            <div class="node hidden-win">Interop Router<small>hidden · delivery + launch-on-intent</small></div>
+          </div>
+          <div class="flowcol">
+            <div class="arrow"><span>register · heartbeat</span><span class="shaft">──────▶</span></div>
+            <div class="arrow teal"><span>validated ingress</span><span class="shaft">◀──────</span></div>
+            <div class="arrow amber"><span>progress · task.complete · sampling</span><span class="shaft">──────▶</span></div>
+          </div>
+          <div class="zone">
+            <div class="zlabel">.NET 10 satellite</div>
+            <div class="node bridge">MCP bridge<small>schema gate · task store · session registry</small></div>
+          </div>
+          <div class="flowcol">
+            <div class="arrow"><span>streamable HTTP /mcp</span><span class="shaft">◀─────▶</span></div>
+          </div>
+          <div class="zone">
+            <div class="zlabel">Anywhere</div>
+            <div class="node agent">MCP agent<small>Claude · Inspector · scripts</small></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel-body" style="padding-top:0">
+        <p class="dim" style="font-size:13.5px">
+          Apps speak one platform API and <em>cannot tell which topology they run in</em>. In app-direct
+          mode the kernel and router columns disappear; the bridge answers the control plane itself.
+          The data plane — channel snapshots and streaming updates — never touches the kernel by design.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">Headline · durable approval as an MCP task</span>
+        <span class="note">replayable · exactly what the live e2e observed</span>
+      </div>
+      <div class="player">
+        <div class="player-left">
+          <p>The agent's order returns a <code>task</code> immediately. The human's <b style="color:var(--text)">Approve ▸ Fill</b>,
+          minutes later, completes it with the <em>true</em> terminal result — delivered on a fresh,
+          source-verified wire frame, because the original correlation settled long ago.</p>
+          <button class="run" id="runBtn" type="button">Replay the lifecycle ▸</button>
+          <p style="font-size:12px">Non-task clients keep today's behaviour byte-for-byte: an immediate
+          <code>PENDING_APPROVAL</code> plus a <code>resource_link</code> to the blotter.</p>
+        </div>
+        <div class="player-right">
+          <div class="log" id="log" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel" style="border:none; background:transparent">
+      <div class="panel-head" style="border:1px solid var(--line); background:var(--panel)">
+        <span class="eyebrow">Five more flows the demo proves live</span>
+        <span class="note">each shipped with wire tests · docs · live e2e</span>
+      </div>
+    </div>
+    <div class="flows" style="margin-top:16px">
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Elicitation — ask, don't error</span><span class="tagchip">v0.4</span>
+          <p class="s">An ambiguous call becomes a titled single-select of desks; a launch becomes a consent
+          dialog. Headless clients keep clean fail-fast — capability-gated, and human think-time never
+          eats the app's deadline.</p>
+        </div>
+        <div class="wireline">
+          <span class="hop">tools/call</span> → <span class="am">which desk?</span> →
+          <span class="a">“fx-trader (running)”</span> · <span class="t2">“fx-sales (will be launched)”</span> → <span class="hop">proceed with pick</span>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Resource links — follow the fill</span><span class="tagchip">v0.3</span>
+          <p class="s">Placing an order hands back the desk's blotter URI as a <code>resource_link</code>.
+          The agent subscribes and watches the fill land — it never has to know URIs a&nbsp;priori.</p>
+        </div>
+        <div class="wireline">
+          <span class="hop">create-fx-order</span> → <span class="am">PENDING_APPROVAL</span> +
+          <span class="a">resource_link fx://blotter</span> → <span class="hop">subscribe</span> → <span class="t2">FILLED · AGENT</span>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Progress — hop narration upstream</span><span class="tagchip">v0.3</span>
+          <p class="s">A non-terminal <code>progress</code> envelope kind narrates launch-on-intent along the
+          same correlation the answer takes. Advisory by contract: throttled, bounded, dropped — never queued.</p>
+        </div>
+        <div class="wireline">
+          <span class="a">1 received intent</span> → <span class="a">2 launching fx-sales…</span> →
+          <span class="a">3 waiting for registration…</span> → <span class="hop">QUOTED</span>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Completions — the party trick</span><span class="tagchip">v0.6</span>
+          <p class="s"><code>fx://orders/{orderId}</code> autocompletes from the <em>running desk's live blotter</em>.
+          Completions are invocations, not control traffic — they ride the same ingress as any call.</p>
+        </div>
+        <div class="wireline">
+          <span class="hop">complete “ORD”</span> → <span class="t2">blotter answers live</span> →
+          <span class="a">[ORD-MRJI0RW8]</span> → <span class="hop">read fx://orders/ORD-…</span>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Sampling — the arrow inverts</span><span class="tagchip">v0.7</span>
+          <p class="s">The desk's <b>Summarise blotter ▸</b> button borrows the connected agent's LLM via
+          <code>sampling/createMessage</code>. No capable client connected? The desk says so, honestly, in-UI.</p>
+        </div>
+        <div class="wireline">
+          <span class="t2">desk button</span> → <span class="hop">kernel → bridge</span> →
+          <span class="a">client LLM</span> → <span class="t2">summary renders on the desk</span>
+        </div>
+      </div>
+      <div class="flow">
+        <div class="flow-head">
+          <span class="t">Observability — logs on the wire</span><span class="tagchip">v0.3</span>
+          <p class="s">Set a level, and the bridge narrates its lifecycle in-band as
+          <code>notifications/message</code> — names, durations, outcomes; never payloads; hot paths
+          stay silent by design.</p>
+        </div>
+        <div class="wireline">
+          <span class="hop">setLevel info</span> → <span class="a">bridge.tools dispatched</span> →
+          <span class="a">ok → fx-trader in 348ms</span> → <span class="a">bridge.resources subscribe</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">MCP 2025-11-25 · spec coverage</span>
+        <span class="note">every LIVE row carries a verified file pointer in-repo</span>
+      </div>
+      <div class="matrix">
+        <div class="cell"><span class="pill live">live</span><span class="f">tools/list + call</span><span class="w">dynamic surface · listChanged · structuredContent</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">schema validation ×2</span><span class="w">inputs before dispatch · outputs before the client</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">tool annotations</span><span class="w">readOnly / destructive / idempotent hints</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">icons (SEP-973)</span><span class="w">desk monograms — even on launchable desks</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">resource_link blocks</span><span class="w">results point at the blotter to watch</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">resources + subscribe</span><span class="w">demand-driven producers · survives provider loss</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">templates + completions</span><span class="w">autocomplete answered by the running app</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">logging channel</span><span class="w">per-session setLevel · alongside Serilog</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">progress</span><span class="w">upstream narration · token-gated · advisory</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">elicitation</span><span class="w">ambiguity pick + launch consent · capability-gated</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">tasks</span><span class="w">durable approval · tasks/get · result · cancel</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">sampling (SEP-1577)</span><span class="w">the desk borrows the agent's LLM</span></div>
+        <div class="cell"><span class="pill out">out of scope</span><span class="f">prompts</span><span class="w">no template use case in the FX domain</span></div>
+        <div class="cell"><span class="pill out">out of scope</span><span class="f">roots</span><span class="w">a client-side capability; nothing to consume</span></div>
+        <div class="cell"><span class="pill out">out of scope</span><span class="f">pagination</span><span class="w">a handful of desk capabilities — nothing to page</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">Milestones · history lives in tags, not in the code</span>
+        <span class="note">target-end-state doctrine — the repo presents one design</span>
+      </div>
+      <div class="timeline">
+        <div class="mile"><div class="tag">v0.1</div><div class="what">app-direct: tools, resources, resilience proven</div></div>
+        <div class="mile teal"><div class="tag">v0.2</div><div class="what">kernel topology: hidden kernel + Interop Router, launch-on-intent</div></div>
+        <div class="mile"><div class="tag">v0.3</div><div class="what">annotations · icons · links · logging · progress</div></div>
+        <div class="mile teal"><div class="tag">v0.4</div><div class="what">elicitation: ask the human mid-call</div></div>
+        <div class="mile amber"><div class="tag">v0.5</div><div class="what">tasks: durable approval lifecycle</div></div>
+        <div class="mile teal"><div class="tag">v0.6</div><div class="what">templates + live completions</div></div>
+        <div class="mile"><div class="tag">v0.7</div><div class="what">sampling: the arrow inverts</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="eyebrow">Design rules that made it hold together</span>
+        <span class="note">full reasoning in ARCHITECTURE.md</span>
+      </div>
+      <div class="rules">
+        <div class="rule"><div class="t">Validation is the bridge's job</div>
+          <p>Inputs are checked against the registered schema before anything moves; outputs are enforced
+          before the client trusts them — including late task results. The container is a courier, not a
+          contract enforcer.</p></div>
+        <div class="rule"><div class="t">Live registration is authoritative</div>
+          <p>The hosted app registry is launch metadata only. Schemas come exclusively from running apps —
+          reachability honesty over static promises.</p></div>
+        <div class="rule"><div class="t">Seams contain the spec</div>
+          <p>Elicitation, tasks, and sampling sit behind one Core interface each. The 2026-07-28 revision
+          (MRTR, tasks-as-extension) replaces a single Server class per feature — then the old shapes are
+          tagged and deleted, never carried in parallel.</p></div>
+        <div class="rule"><div class="t">Identity is verified at every tier</div>
+          <p>An app may only register, complete, or speak as itself — the anti-spoof rule applies at
+          whichever tier still sees the true envelope source: the bridge in app-direct, the kernel in
+          kernel topology.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <p>
+      Built against stable MCP <span class="a">2025-11-25</span> on ModelContextProtocol.AspNetCore 1.4.1 ·
+      single-revision policy: on the 2026-07-28 migration the last old-revision state is tagged, migrated
+      behind the seams, and old shapes deleted in the same commit ·
+      suites <span class="a">92 vitest / 132 xunit</span> · every feature verified against a real MCP client
+      over streamable HTTP in both topologies.
+    </p>
+  </footer>
+</div>
+
+<script>
+  (function () {
+    var steps = [
+      { who: 'agent', cls: 'agent', msg: 'tools/call create-fx-order { EURUSD, BUY, 5,000,000, task: {ttl} }' },
+      { who: 'bridge', cls: 'bridge', msg: 'CreateTaskResult { taskId, status: <span class="status working">working</span> } — returned immediately' },
+      { who: 'desk', cls: 'desk', msg: 'ticket populates · <span class="status pending">PENDING_APPROVAL</span> · agent banner shown' },
+      { who: 'agent', cls: 'agent', msg: 'tasks/get → <span class="status working">working</span> (polling, optional)' },
+      { who: 'human', cls: 'desk', msg: 'clicks <b>Approve ▸ Fill</b> — minutes later, on their own clock' },
+      { who: 'desk', cls: 'desk', msg: 'task.complete { deferralId: ORD-…, FILLED } — source-verified frame' },
+      { who: 'bridge', cls: 'bridge', msg: 'terminal result validated against the registered outputSchema' },
+      { who: 'agent', cls: 'agent', msg: 'tasks/result → { status: <span class="status filled">FILLED</span>, rate: 1.08494 } — the true outcome' }
+    ];
+    var log = document.getElementById('log');
+    var btn = document.getElementById('runBtn');
+    var timers = [];
+    function reset() { timers.forEach(clearTimeout); timers = []; log.innerHTML = ''; }
+    function run() {
+      reset();
+      btn.disabled = true;
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      steps.forEach(function (s, i) {
+        var t = setTimeout(function () {
+          var row = document.createElement('div');
+          row.className = 'row';
+          row.innerHTML = '<span class="who ' + s.cls + '">' + s.who + '</span><span class="msg">' + s.msg + '</span>';
+          log.appendChild(row);
+          void row.offsetWidth; // force layout so the transition runs even in throttled tabs
+          row.classList.add('show');
+          if (i === steps.length - 1) { btn.disabled = false; btn.textContent = 'Replay the lifecycle ▸'; }
+        }, reduce ? i * 60 : 420 + i * 620);
+        timers.push(t);
+      });
+    }
+    btn.addEventListener('click', run);
+    run();
+  })();
+</script>
+</body>
+</html>
