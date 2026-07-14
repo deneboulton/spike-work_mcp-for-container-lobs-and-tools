@@ -11,7 +11,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@platform/interop": "*",
+    "@platform/interop": "*"
+  },
+  "peerDependencies": {
+    "zod": "^4"
+  },
+  "devDependencies": {
     "zod": "^4.4.3"
   }
 }

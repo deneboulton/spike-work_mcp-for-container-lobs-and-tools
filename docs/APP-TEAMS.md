@@ -26,6 +26,33 @@ cannot tell which one it is in, so none of the code below changes between them.
 
 ---
 
+## Setup: bring your own zod (v4)
+
+You describe every tool input/output and resource shape with a [zod](https://zod.dev)
+schema; the platform turns it into the JSON Schema that travels on the wire. `zod` is a
+**peer dependency** of `@platform/platform` (and `@demo/fx-contracts`), pinned to `^4`
+— install it yourself so **your** zod and the platform's are the *same instance*:
+
+```bash
+npm install @platform/platform zod@^4
+```
+
+Why it must be one instance: the platform calls `z.toJSONSchema()` on the schema object
+*you* constructed. A second, mismatched zod (a duplicate copy, or zod 3) can't introspect
+it and registration fails at runtime even though types compile. A peer dependency lets
+your package manager resolve one shared `zod@4`.
+
+**The representable subset.** What survives to the wire is what `z.toJSONSchema()` can
+express: objects, arrays, primitives, enums, unions, `.optional()`, `.describe()`,
+`.min()`/`.max()` and friends. Runtime-only constructs — `.transform()`, `.refine()`,
+custom `superRefine` — validate *inside your handler* (you still get parsed, typed input)
+but **do not** appear in the schema the agent sees, so don't rely on them to constrain
+what the agent may send. Keep the wire-facing schema declarative; put business rules in
+the handler. A tool `input` must resolve to an **object** schema (the platform throws at
+registration otherwise) — MCP tool inputs are objects.
+
+---
+
 ## The capability ladder — start at rung 1, climb only when you need the next thing
 
 | # | Method | What the agent gets | Runnable example |
