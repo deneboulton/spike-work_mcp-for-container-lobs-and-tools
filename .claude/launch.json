@@ -18,6 +18,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "-w", "platform-services"],
       "port": 5175
+    },
+    {
+      "name": "gallery",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "-w", "gallery"],
+      "port": 5176
     }
   ]
 }

@@ -248,7 +248,13 @@ builder.Services
             return new CallToolResult
             {
                 Content = content,
-                StructuredContent = outcome.Structured,
+                // The spec types structuredContent as a JSON OBJECT and strict clients
+                // (the TS SDK among them) reject anything else. A handler returning a
+                // scalar or array still reaches the agent through the text block above —
+                // it just doesn't claim to be structured.
+                StructuredContent = outcome.Structured is { ValueKind: JsonValueKind.Object } structured
+                    ? structured
+                    : null,
                 IsError = outcome.IsError,
             };
         }

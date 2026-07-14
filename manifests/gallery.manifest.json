@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/app.json",
+  "startup_app": {
+    "uuid": "capability-gallery",
+    "name": "Capability Gallery",
+    "url": "http://localhost:5176",
+    "autoShow": true,
+    "defaultWidth": 1280,
+    "defaultHeight": 820,
+    "defaultCentered": true,
+    "backgroundColor": "#0b0b12",
+    "contextMenu": true
+  },
+  "runtime": {
+    "version": "stable"
+  },
+  "shortcut": {
+    "company": "MCP Demo",
+    "description": "Capability ladder demo — one MCP registration method per rung",
+    "name": "Capability Gallery"
+  }
+}

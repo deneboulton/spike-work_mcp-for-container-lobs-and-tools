@@ -62,6 +62,7 @@ orchestration happen.
 | `packages/kernel` | TS kernel + Interop Router cores: registration authority, satellite ingress (stubbed API-key gate), liveness queries, launch-on-intent |
 | `apps/fx-trader` | React 19 + Vite demo app (order ticket, pricer, blotter, platform activity feed) |
 | `apps/fx-sales` | Second desk: same `create-fx-order` tool (auto-quotes), own `fx://sales/rfqs` resource, instrument broadcast |
+| `apps/gallery` | Capability Gallery: the platform API as a graduated ladder — one small rung module per registration method (`src/rungs/rung1…rung9`) |
 | `apps/platform-services` | Kernel + Interop Router windows (one Vite server, two pages) + `public/app-registry.json` (the hosted app registry) |
 | `dotnet/src/McpBridge.Core` | Registry, invocation dispatchers, resource coordination, bus + protocol (mirrors the TS wire contracts) |
 | `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP streamable HTTP at `/mcp`, dev bus hub at `/bus`, health endpoints |
@@ -103,6 +104,24 @@ Things to try — each one is real UI, watch the *Platform Activity* feed:
   while the producer runs (it stops the moment the last subscriber leaves).
 - Kill the tab → TTL eviction + `listChanged`; reload → automatic re-registration.
 - Late-load the second desk with `npm run dev -w fx-sales` (see *Notable behaviours*).
+
+#### The capability spectrum: desks vs. gallery
+
+The two desks are the **integrated showcase** — `create-fx-order` alone combines an intent
+tool, an output contract, annotations, an icon, a resource link, a deferred/task-shaped
+result, and multi-provider merging in one call. That density is the point of the desks, but
+it hides where the *floor* is. The **Capability Gallery** (`apps/gallery`) is the other end
+of the spectrum: a graduated ladder with **one registration method per rung**
+(`src/rungs/rung1-request-tool.ts` … `rung9-sampling.ts`), each a tiny self-contained module
+with a banner comment saying what you register, what the agent gets, and when it's fine to
+stop. An app team can see the cost of each capability in isolation — rung 1 is ~10 lines.
+
+Add it to either topology with `npm run dev -w gallery` (dev port 5176, registers as
+`capability-gallery`). It exposes headless tools (`echo-upper`, `roll-dice`, `desk-clock`),
+a UI-driving intent tool (`set-status-banner`), a demand-driven resource (`gallery://ticks`),
+a resource template (`gallery://notes/{noteId}`), a human-gated deferred tool
+(`confirm-action`), and an *Ask the agent ▸* sampling button. The ladder and a per-rung table
+are the spine of [docs/APP-TEAMS.md](docs/APP-TEAMS.md).
 
 #### Worked example: place an order, then follow the link to the fill
 
