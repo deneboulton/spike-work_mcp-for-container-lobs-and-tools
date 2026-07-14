@@ -170,6 +170,31 @@ Still open:
   Docs: keep the "MCP spec status" callouts in README/ARCHITECTURE/this file in
   lockstep — they are the first thing a reviewer should hit.
 
+## Demo spectrum (added 2026-07-13): the capability ladder
+
+Dene's observation: MCP support grew across Stage 3 but the app-side surface
+stayed concentrated in the two full-fat desks — `create-fx-order` now
+demonstrates links + tasks + elicitation + multi-provider merging all at once,
+and nothing shows the *floor* of the platform API. App authors don't always
+need the most complex functionality; the demo must show a spectrum, from the
+registration-methods point of view.
+
+- [ ] **Capability Gallery app (`apps/gallery`)** — a third app that is a
+  graduated ladder: one small self-contained rung module per registration
+  method, each with a banner comment stating what you register, what the agent
+  gets, and when it's fine to stop here. Rungs: (1) `registerRequestTool`
+  minimum — headless, no output schema; (2) `registerIntentTool` — the call
+  drives UI; (3) + output schema; (4) + annotations & icons; (5)
+  `registerResource` — subscribable stream, demand-driven lifecycle; (6)
+  `toolResult` + resource links; (7) `registerResourceTemplate` +
+  completions; (8) `deferredResult`/`resolveDeferred` — task-shaped outcome;
+  (9) `requestSampling`. Small gallery UI listing rungs + a live activity
+  feed; registry entry + manifests + launch.json so it runs in both
+  topologies. Existing desks unchanged (they stay the integrated showcase).
+- [ ] **APP-TEAMS.md restructured around the ladder** — "start at rung 1;
+  climb only when you need the next thing"; every section points at the real
+  runnable rung file. README's demo section gains the spectrum framing.
+
 ## Stage 4 candidates (not committed — recorded for deliberation)
 
 > Open design thinking that feeds these lives in **ARCHITECTURE.md → "Design

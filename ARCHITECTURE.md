@@ -103,6 +103,40 @@ recorded with the why). Nothing here is a bug.
    first-party today, but the production posture should confirm the consuming MCP
    client sanitizes or sandboxes SVG before inline render.
 
+3. **Platform-API ergonomics for the minimal author** (capability-ladder build,
+   2026-07-14 — friction a first-time app team hits, found by writing the
+   smallest honest usage of each registration method):
+   - *Intent string duplication*: `addIntentListener('X', …)` and
+     `registerIntentTool({ intent: 'X', … })` repeat the intent name with no
+     compile-time link — a typo yields a silently unhandled call. Candidate: a
+     `registerIntentTool` overload that also takes the listener, or a typed
+     intent handle.
+   - *No "no input" shorthand*: a zero-argument tool must still pass
+     `input: z.object({})`. Candidate: make `input` optional, defaulting to the
+     empty object schema.
+   - *Template variables untyped*: `read({ noteId })` receives
+     `Record<string, string>` — `{noteId}` in the `uriTemplate` string has no
+     typed link to the callback keys, so a misnamed variable compiles cleanly.
+     Candidate: template-literal-type inference from `uriTemplate`.
+
+4. **The zod contract with LoB app teams** (Dene, 2026-07-14). Authors never
+   hand-build registration JSON — the platform API is the builder (zod in,
+   JSON Schema + wire message out, object-schema check at registration). But
+   three packaging/contract gaps remain for real third-party consumption:
+   (a) zod is a hard `dependency` of `@platform/platform` when it should be a
+   **peerDependency with an explicit `^4` range** — dual-instance/major-skew
+   hazard, and `z.toJSONSchema` is v4-only so a zod-3 team fails at runtime
+   despite typechecking; (b) the representable subset is undocumented —
+   `.transform()`/refinements silently shed constraints on the wire (consider
+   failing loudly on unrepresentable); (c) no escape hatch for non-zod teams —
+   the wire is plain JSON Schema, so accepting a `rawSchema(...)` input would
+   widen adoption without a new package. Deliberately NOT a separate builder
+   package: splitting schema-building from registration would recreate the
+   "hand us compliant JSON" seam the API exists to remove. Future case that
+   changes the calculus: a **.NET LoB satellite** wanting to register — that
+   needs a C#-side builder (records/attributes → JSON Schema) and is a real
+   Stage 4+ item.
+
 ### Decided (moved out of the queue)
 
 - **Output schemas are required guidance for intent tools** (decided 2026-07-12;
