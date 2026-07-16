@@ -95,18 +95,15 @@ async function main(): Promise<PlatformClient> {
     busUrl: 'ws://localhost:7346/bus',
   });
 
-  // The intent listener is the app-side handler the bridge's tool call drives.
-  platform.addIntentListener('Greet', (context) => {
-    const { name } = GreetInput.parse(context);
-    return { message: `Hello, ${name}, from the Hello Desk.` };
-  });
-
   platform.registerIntentTool({
     name: 'say-hello',
     description: 'Greet someone from the Hello Desk.',
     input: GreetInput,
     intent: 'Greet',
     contextType: 'demo.hello.greet',
+    // The handler is the app-side logic the bridge's tool call drives. Declaring it here
+    // wires the intent listener for you, and `name` arrives already validated.
+    handler: ({ name }) => ({ message: `Hello, ${name}, from the Hello Desk.` }),
   });
 
   // Wait for the bridge to acknowledge the surface (optional but handy at startup).
@@ -178,18 +175,12 @@ client.registerRequestTool({
 > · integrated: `fx-trader` / `fx-sales` (`create-fx-order`)
 
 Climb to rung 2 when the agent's call should **do something on screen**. An **intent
-tool** raises an FDC3-style intent carrying the (validated) arguments as a context. Your
-app must have a listener for that intent — usually wired into the UI, which is the whole
-point: the agent's tool call drives a real window a human is watching. The gallery's
-banner tool is the minimal shape:
+tool** raises an FDC3-style intent carrying the (validated) arguments as a context, and
+the `handler` on the spec is your app's side of it — usually wired into the UI, which is
+the whole point: the agent's tool call drives a real window a human is watching. The
+gallery's banner tool is the minimal shape:
 
 ```ts
-client.addIntentListener('SetStatusBanner', (context) => {
-  const { text, tone } = SetBannerInput.parse(context);
-  update({ banner: { text, tone } });   // moves real UI a human sees
-  return { banner: text, tone };        // return an object — structuredContent must be one
-});
-
 client.registerIntentTool({
   name: 'set-status-banner',
   title: 'Set gallery status banner',
@@ -197,14 +188,20 @@ client.registerIntentTool({
   input: SetBannerInput,
   intent: 'SetStatusBanner',
   contextType: 'gallery.banner',
+  handler: ({ text, tone }) => {
+    update({ banner: { text, tone } });   // moves real UI a human sees
+    return { banner: text, tone };        // return an object — structuredContent must be one
+  },
 });
 ```
 
 - **`intent` + `contextType`**: the bridge raises `intent`, stamping the arguments with
-  `contextType` as the FDC3 `type` discriminator. Your listener receives that context.
-- Register the listener **before** (or alongside) the tool so a call is never unhandled.
-  Re-validate in the listener — the bridge already checked the JSON Schema, but your zod
-  schema is the source of truth and may apply transforms.
+  `contextType` as the FDC3 `type` discriminator.
+- **`handler`**: declaring it on the spec wires the intent listener for you, keyed off
+  `intent` — the intent name is written once, so a typo can't leave a call unhandled. The
+  platform validates the context against `input` (transforms applied) before the handler
+  runs, and `unregisterTool` unwires listener and surface together. `addIntentListener`
+  remains available when the listener genuinely lives far from registration.
 - **`timeoutMs`** (optional) is the deadline the bridge enforces on the whole round trip.
   If your handler doesn't answer in time the call fails as a structured error — never a
   hang.
@@ -226,6 +223,7 @@ client.registerIntentTool({
   icons: [DESK_ICON],
   intent: 'CreateFxOrder',
   contextType: 'demo.fx.order',
+  handler: (order, meta) => { /* populate the ticket, return a deferredResult — rung 8 */ },
 });
 ```
 
@@ -318,6 +316,12 @@ const GALLERY_ICON: Icon = {
 // then: icons: [GALLERY_ICON] on registerIntentTool / registerRequestTool / registerResource
 ```
 
+Registration rejects any icon `src` that is not an `https:` URL or a `data:image/*` URI —
+`javascript:`, `data:text/html`, plain `http:`, and `file:` fail fast with a tool-named
+error instead of reaching a client. This is a scheme allowlist, not sanitization: an SVG
+data-URI can still carry active content, and rendering it safely (sandboxing, CSP) is the
+MCP client's job.
+
 ---
 
 ## Rung 5 · Channel resources (demand-driven streaming)
@@ -380,7 +384,7 @@ client.registerRequestTool({
   name: 'watch-ticks',
   title: 'Watch ticks',
   description: 'Start watching the tick counter: returns a resource_link to gallery://ticks.',
-  input: z.object({}),
+  // no `input`: a zero-argument tool just omits it (the wire schema defaults to {})
   handler: () =>
     toolResult(
       { hint: 'subscribe to the linked resource to see the counter advance' },
@@ -416,14 +420,16 @@ client.registerResourceTemplate({
   name: 'Gallery note',
   description: 'One note by id, e.g. gallery://notes/welcome. Read live from the note store.',
   mimeType: 'application/json',
-  // Read a concrete expansion. `variables` are extracted from the URI ({ noteId }).
+  // Read a concrete expansion. `variables` are extracted from the URI — and TYPED from
+  // `uriTemplate` itself ({ noteId: string } here), so a misspelt key won't compile.
   read: ({ noteId }) => {
-    const note = findNote(noteId ?? '');
+    const note = findNote(noteId);
     if (!note) throw new Error(`no note '${noteId}'`);  // → clean structured error, not a hang
     return note;
   },
-  // Optional: autocomplete a variable from live state. Return the candidate strings;
-  // the bridge caps at 100 and reports total/hasMore.
+  // Optional: autocomplete a variable from live state. The keys are checked against the
+  // template's {var} names at compile time. Return the candidate strings; the bridge caps
+  // at 100 and reports total/hasMore.
   complete: {
     noteId: (value) => completeNoteIds(value),
   },
@@ -457,12 +463,14 @@ later", and settle it with `client.resolveDeferred` when the human decides. The 
 `confirm-action` is the pattern stripped to its essentials:
 
 ```ts
-// In the intent listener — record the pending action, hand back PENDING:
-client.addIntentListener('ConfirmAction', (context) => {
-  const { action } = ConfirmInput.parse(context);
-  const deferralId = `CONF-${Date.now().toString(36).toUpperCase()}`;
-  update({ pending: { deferralId, action } });
-  return deferredResult(deferralId, ConfirmOutput.parse({ status: 'PENDING', action }));
+// In the tool's intent handler — record the pending action, hand back PENDING:
+client.registerIntentTool({
+  // …name, input: ConfirmInput, intent, contextType as usual…
+  handler: ({ action }) => {
+    const deferralId = `CONF-${Date.now().toString(36).toUpperCase()}`;
+    update({ pending: { deferralId, action } });
+    return deferredResult(deferralId, ConfirmOutput.parse({ status: 'PENDING', action }));
+  },
 });
 
 // Later, from the Approve/Deny button handler (a DIFFERENT call stack):

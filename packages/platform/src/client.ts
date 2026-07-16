@@ -19,6 +19,7 @@ import {
   type DeferredResultEnvelope,
   type Heartbeat,
   type Icon,
+  type IntentHandler,
   type Interop,
   type InteropOptions,
   type Logger,
@@ -43,11 +44,26 @@ import { hostResource, type ResourceHostHandle, type ResourceHostSpec } from './
 // Specs accepted by the registration API (zod in, JSON Schema on the wire)
 // ---------------------------------------------------------------------------
 
+/**
+ * The input schema a tool falls back to when it declares none: the empty object schema.
+ * Sharing one runtime value with the {@link EmptyInput} type keeps the "omit `input`"
+ * ergonomics honest — the wire inputSchema and the handler's argument type agree that a
+ * no-argument tool takes an empty object, never `any`.
+ */
+const EMPTY_INPUT = z.object({});
+type EmptyInput = typeof EMPTY_INPUT;
+
 interface ToolSpecBase<In extends z.ZodType> {
   name: string;
   title?: string;
   description: string;
-  input: In;
+  /**
+   * Zod schema for the tool arguments — must describe an object. OMIT it for a
+   * zero-argument tool: the wire inputSchema defaults to the empty object schema and the
+   * handler's argument is typed as an empty object (not `any`). A PROVIDED schema is still
+   * required to be an object schema.
+   */
+  input?: In;
   output?: z.ZodType;
   /** Bridge-enforced invocation deadline (ms). */
   timeoutMs?: number;
@@ -58,18 +74,29 @@ interface ToolSpecBase<In extends z.ZodType> {
 }
 
 /**
- * A tool backed by an intent: the bridge raises `intent` with the (validated)
- * tool arguments as an FDC3-style context of `contextType`. The app must have an
- * intent listener wired via `interop.intents.addIntentListener` — usually in the
- * UI, which is exactly the point of the demo.
+ * A tool backed by an intent: the bridge raises `intent` with the (validated) tool
+ * arguments as an FDC3-style context of `contextType`, and a running app answers it.
+ *
+ * Supply `handler` and `registerIntentTool` wires the intent listener FOR you, keyed off
+ * `spec.intent` — so the intent name is declared exactly once and a typo cannot yield a
+ * silently unhandled call. This is the canonical form. `addIntentListener` stays public
+ * for the decoupled case (a listener wired somewhere far from registration, or multiple
+ * listeners), but when the listener is just "validate, then run this", let the spec own it.
  */
-export interface IntentToolSpec<In extends z.ZodType = z.ZodType> extends ToolSpecBase<In> {
+export interface IntentToolSpec<In extends z.ZodType = EmptyInput> extends ToolSpecBase<In> {
   intent: string;
   contextType: string;
+  /**
+   * The intent's app-side logic. When present, the listener is wired here behind input
+   * validation (identical to a request tool's handler) using `spec.intent` as the single
+   * source of truth; `unregisterTool` unwires it. `meta` mirrors what `addIntentListener`
+   * hands its callback (`intent` + `raisedBy`). Omit it to wire the listener yourself.
+   */
+  handler?: (input: z.infer<In>, meta: Parameters<IntentHandler>[1]) => Promise<unknown> | unknown;
 }
 
 /** A tool served by a plain request handler (no UI involvement needed). */
-export interface RequestToolSpec<In extends z.ZodType = z.ZodType> extends ToolSpecBase<In> {
+export interface RequestToolSpec<In extends z.ZodType = EmptyInput> extends ToolSpecBase<In> {
   handler: (input: z.infer<In>) => Promise<unknown> | unknown;
 }
 
@@ -91,9 +118,21 @@ export interface ResourceSpec<T = unknown> extends Omit<ResourceHostSpec<T>, 'lo
  * the covers exactly like a request tool's handler, so both reads and completions travel
  * the standard invocation path and work whether the bridge is app-direct or behind a kernel.
  */
-export interface ResourceTemplateSpec {
+/**
+ * Extract the `{var}` names from an RFC 6570 level-1 URI template as a string-literal
+ * union: `ExtractPathVars<'fx://orders/{orderId}'>` → `'orderId'`,
+ * `ExtractPathVars<'x://{a}/{b}'>` → `'a' | 'b'`, a template with no variables → `never`.
+ * This is what links the `read`/`complete` callback keys to the URI at COMPILE time — a key
+ * that isn't a variable in `uriTemplate` is a type error, not a silently-never-called
+ * provider. Purely type-level; the runtime wiring is unchanged.
+ */
+type ExtractPathVars<T extends string> = T extends `${string}{${infer Var}}${infer Rest}`
+  ? Var | ExtractPathVars<Rest>
+  : never;
+
+export interface ResourceTemplateSpec<T extends string = string> {
   /** RFC 6570 level-1 URI template, e.g. `fx://orders/{orderId}`. */
-  uriTemplate: string;
+  uriTemplate: T;
   name: string;
   title?: string;
   description?: string;
@@ -102,17 +141,45 @@ export interface ResourceTemplateSpec {
   /** Bridge-enforced deadline for a read/completion round-trip. */
   timeoutMs?: number;
   /**
-   * Answer a read of a concrete expansion. Receives the variables extracted from the URI
-   * (e.g. `{ orderId: 'ORD-1' }`). Throw for an unknown id — the caller gets a clean
-   * structured error, never a hang.
+   * Answer a read of a concrete expansion. Receives the variables extracted from the URI,
+   * typed from `uriTemplate` itself (`fx://orders/{orderId}` → `{ orderId: string }`). Throw
+   * for an unknown id — the caller gets a clean structured error, never a hang.
    */
-  read: (variables: Record<string, string>) => Promise<unknown> | unknown;
+  read: (variables: Record<ExtractPathVars<T>, string>) => Promise<unknown> | unknown;
   /**
-   * Optional per-variable completion providers keyed by variable name. Each receives the
-   * client's partial input and returns the candidate values (the bridge caps at 100). A
-   * variable with no provider simply offers no autocompletion.
+   * Optional per-variable completion providers keyed by variable name — the keys are the
+   * `{var}` names in `uriTemplate`, so a misspelling won't compile. `Partial` because a
+   * variable with no provider simply offers no autocompletion. Each provider receives the
+   * client's partial input and returns the candidate values (the bridge caps at 100).
    */
-  complete?: Record<string, (value: string) => Promise<string[]> | string[]>;
+  complete?: Partial<Record<ExtractPathVars<T>, (value: string) => Promise<string[]> | string[]>>;
+}
+
+/**
+ * Registration-time icon guard (DEFENSE-IN-DEPTH, not sanitization). SEP-973 icon `src`
+ * is forwarded to the MCP client verbatim, so we reject at registration any scheme that
+ * could execute or smuggle markup on render — only an `https:` URL or a `data:image/*`
+ * URI are legitimate SEP-973 icon sources, which blocks `javascript:`, `data:text/html`,
+ * `http:`, `file:`, and friends.
+ *
+ * This deliberately does NOT sanitize SVG: a `data:image/svg+xml` payload can still carry
+ * hostile markup, and neutralising that (sandboxed/inert render, CSP) stays the RENDERING
+ * client's responsibility. We only close the cheap, unambiguous holes at the boundary the
+ * platform already owns — where schema validation lives — so a bad registration fails fast
+ * with a clear, tool-named error instead of reaching a client.
+ */
+function assertIconsSafe(icons: Icon[] | undefined, label: string): void {
+  if (icons === undefined) return;
+  for (const icon of icons) {
+    const src = icon.src.trim().toLowerCase();
+    const allowed = src.startsWith('https:') || src.startsWith('data:image/');
+    if (!allowed) {
+      throw new PlatformError(
+        ErrorCodes.ValidationFailed,
+        `${label}: icon src must be an https: URL or a data:image/* URI (rejected "${icon.src.slice(0, 40)}")`,
+      );
+    }
+  }
 }
 
 /**
@@ -195,10 +262,14 @@ export interface PlatformClient {
   readonly interop: Interop;
   readonly appId: string;
 
-  /** Register an intent-backed tool. Triggers a (debounced, retried) sync to the bridge. */
-  registerIntentTool<In extends z.ZodType>(spec: IntentToolSpec<In>): void;
+  /**
+   * Register an intent-backed tool. If the spec carries a `handler`, the intent listener is
+   * wired here (keyed off `spec.intent`, behind input validation); otherwise wire it
+   * yourself via `addIntentListener`. Triggers a (debounced, retried) sync to the bridge.
+   */
+  registerIntentTool<In extends z.ZodType = EmptyInput>(spec: IntentToolSpec<In>): void;
   /** Register a request-backed tool; the handler is wired immediately. */
-  registerRequestTool<In extends z.ZodType>(spec: RequestToolSpec<In>): void;
+  registerRequestTool<In extends z.ZodType = EmptyInput>(spec: RequestToolSpec<In>): void;
   /** Register + host a channel-backed resource. */
   registerResource<T>(spec: ResourceSpec<T>): ResourceHostHandle<T>;
   /**
@@ -206,7 +277,7 @@ export interface PlatformClient {
    * `resources/templates/list`, with reads and per-variable completions served live by
    * this app over the standard invocation path.
    */
-  registerResourceTemplate(spec: ResourceTemplateSpec): void;
+  registerResourceTemplate<T extends string>(spec: ResourceTemplateSpec<T>): void;
 
   /**
    * Ad-hoc deregistration: removes the tool from the capability set and re-syncs.
@@ -413,29 +484,55 @@ class PlatformClientImpl implements PlatformClient {
 
   // ---- registration API ------------------------------------------------------
 
-  registerIntentTool<In extends z.ZodType>(spec: IntentToolSpec<In>): void {
+  registerIntentTool<In extends z.ZodType = EmptyInput>(spec: IntentToolSpec<In>): void {
     this.assertOpen();
+    assertIconsSafe(spec.icons, `tool "${spec.name}"`);
+    // Omitting `input` means a zero-argument tool; fall back to the shared empty schema for
+    // both the wire inputSchema and (below) handler parsing.
+    const input = spec.input ?? EMPTY_INPUT;
     this.putTool({
       name: spec.name,
       ...(spec.title !== undefined ? { title: spec.title } : {}),
       description: spec.description,
-      inputSchema: toToolInputSchema(spec.input, spec.name),
+      inputSchema: toToolInputSchema(input, spec.name),
       ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
       ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
       binding: { type: 'intent', intent: spec.intent, contextType: spec.contextType },
     });
+    // Canonical form: the spec owns the intent listener too, so `spec.intent` is the ONE
+    // place the intent name appears — no `addIntentListener('X', …)` to keep in sync. The
+    // listener is wired exactly like a request-tool handler (validate → PlatformError on a
+    // bad context → run), and its disposer joins `toolDisposers` so `unregisterTool` unwires
+    // BOTH the surface and the listener. Omit `handler` to wire the listener yourself.
+    if (spec.handler !== undefined) {
+      const handler = spec.handler;
+      this.toolDisposers.set(
+        spec.name,
+        this.interop.intents.addIntentListener(spec.intent, (context, meta) => {
+          const parsed = input.safeParse(context);
+          if (!parsed.success) {
+            throw new PlatformError(ErrorCodes.ValidationFailed, `invalid input for tool ${spec.name}`, {
+              details: { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) },
+            });
+          }
+          return handler(parsed.data as z.infer<In>, meta);
+        }),
+      );
+    }
   }
 
-  registerRequestTool<In extends z.ZodType>(spec: RequestToolSpec<In>): void {
+  registerRequestTool<In extends z.ZodType = EmptyInput>(spec: RequestToolSpec<In>): void {
     this.assertOpen();
+    assertIconsSafe(spec.icons, `tool "${spec.name}"`);
     const topic = toolRequestTopic(this.appId, spec.name);
+    const input = spec.input ?? EMPTY_INPUT;
     this.putTool({
       name: spec.name,
       ...(spec.title !== undefined ? { title: spec.title } : {}),
       description: spec.description,
-      inputSchema: toToolInputSchema(spec.input, spec.name),
+      inputSchema: toToolInputSchema(input, spec.name),
       ...(spec.output ? { outputSchema: toJsonSchema(spec.output) } : {}),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
@@ -446,7 +543,7 @@ class PlatformClientImpl implements PlatformClient {
     this.toolDisposers.set(
       spec.name,
       this.interop.bus.handleRequests(topic, async (payload) => {
-        const parsed = spec.input.safeParse(payload);
+        const parsed = input.safeParse(payload);
         if (!parsed.success) {
           throw new PlatformError(ErrorCodes.ValidationFailed, `invalid input for tool ${spec.name}`, {
             details: { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) },
@@ -477,6 +574,7 @@ class PlatformClientImpl implements PlatformClient {
 
   registerResource<T>(spec: ResourceSpec<T>): ResourceHostHandle<T> {
     this.assertOpen();
+    assertIconsSafe(spec.icons, `resource "${spec.uri}"`);
     const def: ResourceDefinition = {
       uri: spec.uri,
       name: spec.name,
@@ -500,8 +598,9 @@ class PlatformClientImpl implements PlatformClient {
     return handle;
   }
 
-  registerResourceTemplate(spec: ResourceTemplateSpec): void {
+  registerResourceTemplate<T extends string>(spec: ResourceTemplateSpec<T>): void {
     this.assertOpen();
+    assertIconsSafe(spec.icons, `resource template "${spec.uriTemplate}"`);
     if (this.resourceTemplates.has(spec.uriTemplate)) {
       throw new PlatformError(ErrorCodes.ValidationFailed, `resource template already registered: ${spec.uriTemplate}`);
     }
@@ -521,7 +620,16 @@ class PlatformClientImpl implements PlatformClient {
     // not control traffic — the bridge routes completion/complete through the same seam a
     // read (or a request tool) uses, so autocompletion is served by a running frontend app.
     const completions: ResourceTemplateDefinition['completions'] = [];
-    for (const [variable, provider] of Object.entries(spec.complete ?? {})) {
+    // Object.entries over a Partial<Record<generic, …>> loses the value type (TS infers
+    // `{}` while ExtractPathVars<T> is unresolved), so restate the provider signature here.
+    const providers = Object.entries(spec.complete ?? {}) as [
+      string,
+      ((value: string) => Promise<string[]> | string[]) | undefined,
+    ][];
+    for (const [variable, provider] of providers) {
+      // `complete` is Partial: a variable may be listed with no provider (skip it). At
+      // runtime Object.entries never yields an undefined value, but the type is honest.
+      if (provider === undefined) continue;
       const topic = templateCompletionTopic(this.appId, spec.name, variable);
       completions.push({ variable, topic });
       this.disposers.push(
