@@ -64,7 +64,6 @@ async function boot(): Promise<PlatformClient> {
     pushActivity('bus', `bus ${state}`);
   });
 
-  wireIntentHandlers(client);
   registerCapabilities(client);
   wireBroadcast(client);
 
@@ -83,64 +82,11 @@ async function boot(): Promise<PlatformClient> {
   return client;
 }
 
-/** The UI side of the CreateFxOrder intent: populate the ticket, ask the human. */
-function wireIntentHandlers(client: PlatformClient): void {
-  client.addIntentListener(CREATE_FX_ORDER_INTENT, (context, meta) => {
-    const parsed = CreateFxOrderInput.safeParse(context);
-    if (!parsed.success) {
-      pushActivity('intent', `rejected malformed ${meta.intent} from ${meta.raisedBy}`);
-      throw new Error(
-        `invalid ${FX_ORDER_CONTEXT_TYPE} context: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
-      );
-    }
-    if (parsed.data.orderType === 'LIMIT' && parsed.data.limitRate === undefined) {
-      throw new Error('LIMIT orders require limitRate');
-    }
-    if (getState().draft) {
-      throw new Error('a ticket is already awaiting trader approval — try again shortly');
-    }
-
-    const draft: OrderDraft = {
-      ...parsed.data,
-      orderId: `ORD-${Date.now().toString(36).toUpperCase()}`,
-      receivedAt: new Date().toISOString(),
-      source: 'AGENT',
-      raisedBy: meta.raisedBy,
-    };
-    update({ draft, watchPair: draft.pair });
-    pushActivity(
-      'intent',
-      `${meta.intent} from ${meta.raisedBy}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} → ticket ${draft.orderId}`,
-    );
-    const output: CreateFxOrderResult = CreateFxOrderResult.parse({
-      orderId: draft.orderId,
-      status: 'PENDING_APPROVAL',
-      deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
-    });
-    // Return a DEFERRED result: PENDING_APPROVAL is only the *immediate* answer — the
-    // real outcome (FILLED/REJECTED) depends on a human clicking Approve/Reject later,
-    // and is delivered out-of-band by resolveDeferred(draft.orderId, …) below.
-    //
-    // The blotter resource_link rides the immediate result so an agent's natural next
-    // step (subscribe to fx://blotter, watch for the fill) still works for a
-    // non-task-augmented client. A task-augmented client instead gets the true terminal
-    // result on the MCP task — but the link costs nothing and keeps both paths good.
-    return deferredResult(draft.orderId, output, {
-      resourceLinks: [
-        {
-          uri: BLOTTER_URI,
-          name: 'FX trade blotter',
-          title: 'Desk 7 blotter',
-          description: `Subscribe to watch ${draft.orderId} settle once the trader approves.`,
-          mimeType: 'application/json',
-        },
-      ],
-    });
-  });
-}
-
 function registerCapabilities(client: PlatformClient): void {
-  // Tool 1: intent-bound. The bridge raises CreateFxOrder; the listener above reacts.
+  // Tool 1: intent-bound. The bridge raises CreateFxOrder; the handler below is the UI
+  // side of it — populate the ticket, ask the human. Declaring `handler` here wires the
+  // intent listener (keyed off `intent` below), so the intent name lives in ONE place and
+  // the platform validates the context against `input` before this handler runs.
   client.registerIntentTool({
     name: 'create-fx-order',
     title: 'Create FX order ticket',
@@ -159,6 +105,53 @@ function registerCapabilities(client: PlatformClient): void {
     icons: [DESK_ICON],
     intent: CREATE_FX_ORDER_INTENT,
     contextType: FX_ORDER_CONTEXT_TYPE,
+    handler: (input, meta) => {
+      // `input` is already validated against CreateFxOrderInput by the platform. The
+      // remaining checks are business rules the schema can't express.
+      if (input.orderType === 'LIMIT' && input.limitRate === undefined) {
+        throw new Error('LIMIT orders require limitRate');
+      }
+      if (getState().draft) {
+        throw new Error('a ticket is already awaiting trader approval — try again shortly');
+      }
+
+      const draft: OrderDraft = {
+        ...input,
+        orderId: `ORD-${Date.now().toString(36).toUpperCase()}`,
+        receivedAt: new Date().toISOString(),
+        source: 'AGENT',
+        raisedBy: meta.raisedBy,
+      };
+      update({ draft, watchPair: draft.pair });
+      pushActivity(
+        'intent',
+        `${meta.intent} from ${meta.raisedBy}: ${draft.side} ${draft.notional.toLocaleString()} ${draft.pair} → ticket ${draft.orderId}`,
+      );
+      const output: CreateFxOrderResult = CreateFxOrderResult.parse({
+        orderId: draft.orderId,
+        status: 'PENDING_APPROVAL',
+        deskMessage: `Ticket ${draft.orderId} populated on Desk 7 and awaiting trader approval.`,
+      });
+      // Return a DEFERRED result: PENDING_APPROVAL is only the *immediate* answer — the
+      // real outcome (FILLED/REJECTED) depends on a human clicking Approve/Reject later,
+      // and is delivered out-of-band by resolveDeferred(draft.orderId, …) below.
+      //
+      // The blotter resource_link rides the immediate result so an agent's natural next
+      // step (subscribe to fx://blotter, watch for the fill) still works for a
+      // non-task-augmented client. A task-augmented client instead gets the true terminal
+      // result on the MCP task — but the link costs nothing and keeps both paths good.
+      return deferredResult(draft.orderId, output, {
+        resourceLinks: [
+          {
+            uri: BLOTTER_URI,
+            name: 'FX trade blotter',
+            title: 'Desk 7 blotter',
+            description: `Subscribe to watch ${draft.orderId} settle once the trader approves.`,
+            mimeType: 'application/json',
+          },
+        ],
+      });
+    },
   });
 
   // Tool 2: request-bound. Served headlessly by the app, no UI involvement.

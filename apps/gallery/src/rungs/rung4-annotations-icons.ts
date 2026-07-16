@@ -7,8 +7,6 @@ import { z } from 'zod';
 import type { PlatformClient } from '@platform/platform';
 import { GALLERY_ICON } from '../icon.js';
 
-const ClockInput = z.object({});
-
 const ClockOutput = z.object({ iso: z.string(), epochMs: z.number().int() });
 
 export function registerRung4(client: PlatformClient): void {
@@ -16,7 +14,8 @@ export function registerRung4(client: PlatformClient): void {
     name: 'desk-clock',
     title: 'Desk clock',
     description: 'Return the desk clock time. Pure read — a client may run it without prompting.',
-    input: ClockInput,
+    // No `input`: a zero-argument tool omits it and the platform defaults to the empty
+    // object schema (so the handler's argument is an empty object, not `any`).
     output: ClockOutput,
     // Annotations are advisory hints only; the bridge never branches on them, so their
     // whole value is honesty. Reading the clock changes nothing (readOnly) and asking

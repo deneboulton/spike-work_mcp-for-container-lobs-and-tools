@@ -18,15 +18,6 @@ const ConfirmInput = z.object({
 const ConfirmOutput = z.object({ status: z.enum(['PENDING', 'APPROVED', 'DENIED']), action: z.string() });
 
 export function registerRung8(client: PlatformClient): void {
-  client.addIntentListener('ConfirmAction', (context) => {
-    const { action } = ConfirmInput.parse(context);
-    const deferralId = `CONF-${Date.now().toString(36).toUpperCase()}`;
-    update({ pending: { deferralId, action } });
-    pushActivity('intent', `confirm-action "${action}" → awaiting a human (${deferralId})`);
-    // Immediate value now; the real APPROVED/DENIED arrives via resolveDeferred below.
-    return deferredResult(deferralId, ConfirmOutput.parse({ status: 'PENDING', action }));
-  });
-
   client.registerIntentTool({
     name: 'confirm-action',
     title: 'Confirm an action (human-gated)',
@@ -36,6 +27,15 @@ export function registerRung8(client: PlatformClient): void {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     intent: 'ConfirmAction',
     contextType: 'gallery.confirm',
+    // The `handler` is the intent's UI side; declaring it wires the listener off `intent`
+    // above. `action` is already validated against ConfirmInput by the platform.
+    handler: ({ action }) => {
+      const deferralId = `CONF-${Date.now().toString(36).toUpperCase()}`;
+      update({ pending: { deferralId, action } });
+      pushActivity('intent', `confirm-action "${action}" → awaiting a human (${deferralId})`);
+      // Immediate value now; the real APPROVED/DENIED arrives via resolveDeferred below.
+      return deferredResult(deferralId, ConfirmOutput.parse({ status: 'PENDING', action }));
+    },
   });
 }
 

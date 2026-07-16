@@ -13,10 +13,11 @@ export function registerRung7(client: PlatformClient): void {
     name: 'Gallery note',
     description: 'One note by id, e.g. gallery://notes/welcome. Read live from the note store.',
     mimeType: 'application/json',
-    // Answer a concrete expansion. `variables` are extracted from the URI ({ noteId }).
-    // Throw for an unknown id — the caller gets a clean structured error, never a hang.
+    // Answer a concrete expansion. `variables` are extracted from the URI — and TYPED
+    // from `uriTemplate` itself ({ noteId: string } here), so a misspelt key won't
+    // compile. Throw for an unknown id — a clean structured error, never a hang.
     read: ({ noteId }) => {
-      const note = findNote(noteId ?? '');
+      const note = findNote(noteId);
       if (!note) throw new Error(`no note '${noteId}'`);
       pushActivity('resource', `note '${noteId}' read`);
       return note;

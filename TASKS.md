@@ -204,6 +204,17 @@ registration-methods point of view.
   point; declares elicitation (presenter picks in-terminal) and sampling
   (scripted completion) so the round trips happen live without hand-typed
   JSON. Linked from the README presentation-material callout.
+- [x] **Registration-API hardening** (added 2026-07-14, done 2026-07-16) — resolve the three
+  ergonomic warts (ARCHITECTURE Design-feedback #3) + icon-`src` validation
+  (#2): (a) `registerIntentTool` gains an optional `handler` so the intent
+  string is declared once, not duplicated across `addIntentListener` +
+  `registerIntentTool`; (b) `input` becomes optional (defaults to the empty
+  object schema) so a zero-arg tool needn't pass `z.object({})`; (c)
+  template-literal typing so `read`/`complete` callback keys are inferred from
+  the `uriTemplate` string; (d) registration rejects icon `src` that isn't
+  `data:`/`https:` (defense-in-depth at the boundary the platform owns; full
+  SVG sanitization stays the rendering client's job). Migrate all in-repo apps
+  to the cleaner API in the same change; typecheck is the acceptance proof.
 
 ## Stage 4 candidates (not committed — recorded for deliberation)
 

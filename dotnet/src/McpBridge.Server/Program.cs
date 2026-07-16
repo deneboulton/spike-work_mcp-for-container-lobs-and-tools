@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Serilog;
+using System.Text.Json;
 
 // ============================================================================
 // McpBridge.Server — composition root.

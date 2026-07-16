@@ -97,29 +97,7 @@ recorded with the why). Nothing here is a bug.
      together) as the response to one MCP call — the launch card becomes a desk,
      not a window.
 
-2. **Inline SVG icon sanitization is the client's job — verify the production
-   client does it** (review note, 2026-07-12). The bridge forwards registrant
-   icon `src` values (data-URI SVGs) verbatim per SEP-973; registrants are
-   first-party today, but the production posture should confirm the consuming MCP
-   client sanitizes or sandboxes SVG before inline render.
-
-3. **Platform-API ergonomics for the minimal author** (capability-ladder build,
-   2026-07-14 — friction a first-time app team hits, found by writing the
-   smallest honest usage of each registration method):
-   - *Intent string duplication*: `addIntentListener('X', …)` and
-     `registerIntentTool({ intent: 'X', … })` repeat the intent name with no
-     compile-time link — a typo yields a silently unhandled call. Candidate: a
-     `registerIntentTool` overload that also takes the listener, or a typed
-     intent handle.
-   - *No "no input" shorthand*: a zero-argument tool must still pass
-     `input: z.object({})`. Candidate: make `input` optional, defaulting to the
-     empty object schema.
-   - *Template variables untyped*: `read({ noteId })` receives
-     `Record<string, string>` — `{noteId}` in the `uriTemplate` string has no
-     typed link to the callback keys, so a misnamed variable compiles cleanly.
-     Candidate: template-literal-type inference from `uriTemplate`.
-
-4. **A non-zod escape hatch for registration** (Dene, 2026-07-14; narrowed after
+2. **A non-zod escape hatch for registration** (Dene, 2026-07-14; narrowed after
    the packaging fix below). The platform API is a zod-in/JSON-Schema-out builder,
    which assumes app teams use zod. The wire itself is plain JSON Schema, so a
    `rawSchema(jsonSchema)` input on the register* methods would let a team that
@@ -133,6 +111,28 @@ recorded with the why). Nothing here is a bug.
 
 ### Decided (moved out of the queue)
 
+- **The registration API owns the minimal author's ergonomics** (decided
+  2026-07-16; was "Platform-API ergonomics for the minimal author"). All three
+  warts fixed in one change: (a) `IntentToolSpec` gained an optional `handler` —
+  when present, `registerIntentTool` wires the intent listener itself off
+  `spec.intent` (behind the same input validation a request tool gets, unwired by
+  `unregisterTool`), so the intent name is declared exactly once;
+  `addIntentListener` stays public for genuinely decoupled listeners. (b) `input`
+  is optional, defaulting to the empty object schema — the handler argument stays
+  typed as an empty object, never `any`. (c) `ResourceTemplateSpec` is generic
+  over `uriTemplate`: template-literal inference types `read`'s variables and
+  `complete`'s keys from the `{var}` names, so a misspelt variable is a compile
+  error. All in-repo apps use the new forms; the old forms remain valid API,
+  not a compatibility layer.
+- **Icon `src` is scheme-allowlisted at registration; SVG sanitization stays the
+  client's job** (decided 2026-07-16; was "inline SVG icon sanitization…").
+  Registration rejects any icon `src` that isn't `https:` or `data:image/*` —
+  closing the unambiguous holes (`javascript:`, `data:text/html`, `http:`,
+  `file:`) at the boundary the platform owns, where schema validation already
+  lives. Deliberately NOT sanitization: a `data:image/svg+xml` payload can still
+  carry active content, and rendering it inert (sandbox, CSP) remains the
+  consuming MCP client's responsibility — the production posture should still
+  verify the real client does so.
 - **zod is a peer dependency, `^4`, and the representable subset is documented**
   (decided 2026-07-14; was parts (a)/(b) of "the zod contract with LoB app teams").
   `zod` moved from a hard `dependency` to a `peerDependency: ^4` (with a dev

@@ -13,17 +13,10 @@ const SetBannerInput = z.object({
 });
 
 export function registerRung2(client: PlatformClient): void {
-  // The intent listener is the UI side: an agent's tool call lands here and moves the
-  // banner. Register it before (or alongside) the tool so a call is never unhandled.
-  client.addIntentListener('SetStatusBanner', (context) => {
-    const { text, tone } = SetBannerInput.parse(context);
-    update({ banner: { text, tone: tone as BannerTone } });
-    pushActivity('intent', `set-status-banner → "${text}" (${tone})`);
-    // Return an OBJECT even on the simplest rung: MCP's structuredContent must be a
-    // JSON object, and strict clients enforce it. (Scalars would surface as text only.)
-    return { banner: text, tone };
-  });
-
+  // The `handler` is the UI side of the intent: an agent's tool call lands here and moves
+  // the banner. Declaring it on the spec wires the intent listener FOR us, keyed off the
+  // `intent` below — the intent name is written once, so a typo can't leave the call
+  // unhandled. (`addIntentListener` is still available for a decoupled listener.)
   client.registerIntentTool({
     name: 'set-status-banner',
     title: 'Set gallery status banner',
@@ -31,5 +24,13 @@ export function registerRung2(client: PlatformClient): void {
     input: SetBannerInput,
     intent: 'SetStatusBanner',
     contextType: 'gallery.banner',
+    handler: ({ text, tone }) => {
+      // `input` is already validated against SetBannerInput (tone defaulted) by the platform.
+      update({ banner: { text, tone: tone as BannerTone } });
+      pushActivity('intent', `set-status-banner → "${text}" (${tone})`);
+      // Return an OBJECT even on the simplest rung: MCP's structuredContent must be a
+      // JSON object, and strict clients enforce it. (Scalars would surface as text only.)
+      return { banner: text, tone };
+    },
   });
 }

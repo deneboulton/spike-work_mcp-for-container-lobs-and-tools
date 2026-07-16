@@ -89,52 +89,11 @@ async function boot(): Promise<PlatformClient> {
   update({ busState: client.interop.bus.currentState, transportName: client.interop.transportName });
   client.interop.bus.events.on('stateChanged', ({ state }) => update({ busState: state }));
 
-  // UI side of the intent: auto-quote, record the RFQ, answer immediately.
-  client.addIntentListener('CreateFxOrder', (context, meta) => {
-    const parsed = CreateFxOrderInput.safeParse(context);
-    if (!parsed.success) {
-      throw new Error(`invalid demo.fx.order context: ${parsed.error.issues[0]?.message}`);
-    }
-    const order = parsed.data;
-    const quotedRate = salesQuote(order.pair, order.side);
-    const rfq: Rfq = {
-      id: `RFQ-${Date.now().toString(36).toUpperCase()}`,
-      time: new Date().toISOString(),
-      pair: order.pair,
-      side: order.side,
-      notional: order.notional,
-      quotedRate,
-      requestedBy: meta.raisedBy,
-    };
-    appendRfq(rfq);
-    // Validate the result against the shared output contract before returning —
-    // the same belt-and-braces app-side check the trader desk does. Both desks
-    // register CreateFxOrderResult as this tool's output schema, so the QUOTED
-    // result must satisfy the same shape the bridge advertises for the merged tool.
-    const output = CreateFxOrderResult.parse({
-      orderId: rfq.id,
-      status: 'QUOTED',
-      rate: quotedRate,
-      deskMessage: `Sales desk quoted ${order.side} ${order.notional.toLocaleString()} ${order.pair} @ ${quotedRate} (no approval needed).`,
-    });
-    // Point the caller at this desk's RFQ log (its own resource, distinct from the
-    // trader blotter) so it can subscribe for the booked RFQ without knowing the URI.
-    return toolResult(output, {
-        resourceLinks: [
-          {
-            uri: SALES_RFQS_URI,
-            name: 'Sales desk RFQ log',
-            title: 'Desk 4 RFQs',
-            description: `Subscribe to see ${rfq.id} and other sales-desk RFQs stream in.`,
-            mimeType: 'application/json',
-          },
-        ],
-      },
-    );
-  });
-
   // Same tool NAME as fx-trader — deliberate. The bridge merges providers and
-  // exposes targetAppId so the MCP client picks the resolver.
+  // exposes targetAppId so the MCP client picks the resolver. The UI side of the intent
+  // (auto-quote, record the RFQ, answer immediately) is the `handler` here: declaring it
+  // wires the listener off `intent` below, so the intent name is written once and the
+  // platform validates the context against `input` before the handler runs.
   client.registerIntentTool({
     name: 'create-fx-order',
     title: 'Create FX order (sales desk)',
@@ -154,6 +113,44 @@ async function boot(): Promise<PlatformClient> {
     icons: [DESK_ICON],
     intent: 'CreateFxOrder',
     contextType: 'demo.fx.order',
+    handler: (order, meta) => {
+      // `order` is already validated against CreateFxOrderInput (including the pair
+      // transform) by the platform before this runs.
+      const quotedRate = salesQuote(order.pair, order.side);
+      const rfq: Rfq = {
+        id: `RFQ-${Date.now().toString(36).toUpperCase()}`,
+        time: new Date().toISOString(),
+        pair: order.pair,
+        side: order.side,
+        notional: order.notional,
+        quotedRate,
+        requestedBy: meta.raisedBy,
+      };
+      appendRfq(rfq);
+      // Validate the result against the shared output contract before returning —
+      // the same belt-and-braces app-side check the trader desk does. Both desks
+      // register CreateFxOrderResult as this tool's output schema, so the QUOTED
+      // result must satisfy the same shape the bridge advertises for the merged tool.
+      const output = CreateFxOrderResult.parse({
+        orderId: rfq.id,
+        status: 'QUOTED',
+        rate: quotedRate,
+        deskMessage: `Sales desk quoted ${order.side} ${order.notional.toLocaleString()} ${order.pair} @ ${quotedRate} (no approval needed).`,
+      });
+      // Point the caller at this desk's RFQ log (its own resource, distinct from the
+      // trader blotter) so it can subscribe for the booked RFQ without knowing the URI.
+      return toolResult(output, {
+        resourceLinks: [
+          {
+            uri: SALES_RFQS_URI,
+            name: 'Sales desk RFQ log',
+            title: 'Desk 4 RFQs',
+            description: `Subscribe to see ${rfq.id} and other sales-desk RFQs stream in.`,
+            mimeType: 'application/json',
+          },
+        ],
+      });
+    },
   });
 
   // A resource only this app provides: the RFQ log, streamed while subscribed.

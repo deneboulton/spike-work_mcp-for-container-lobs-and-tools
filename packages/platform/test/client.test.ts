@@ -232,6 +232,97 @@ describe('PlatformClient registration', () => {
     });
   });
 
+  it('wires an intent listener from the spec handler, behind input validation', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerIntentTool({
+      name: 'set-banner',
+      description: 'banner',
+      input: z.object({ text: z.string().min(1) }),
+      intent: 'SetBanner',
+      contextType: 'demo.banner',
+      handler: ({ text }, meta) => ({ shown: text, raisedBy: meta.raisedBy }),
+    });
+    await client.whenRegistered();
+
+    // The bridge raises the intent exactly as the router would; the spec-wired listener
+    // answers with the handler's result, and meta carries the raiser's identity.
+    const raise = { type: 'intent.raise', intent: 'SetBanner', context: { type: 'demo.banner', text: 'hi' } };
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), raise)).resolves.toEqual({
+      shown: 'hi',
+      raisedBy: 'mcp-bridge',
+    });
+
+    // A context that fails the input schema never reaches the handler.
+    const bad = { type: 'intent.raise', intent: 'SetBanner', context: { type: 'demo.banner', text: '' } };
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), bad)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+
+    // unregisterTool unwires the listener along with the surface: the raise now times out.
+    client.unregisterTool('set-banner');
+    await client.whenRegistered();
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), raise, { timeoutMs: 100 })).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+  });
+
+  it('defaults an omitted input to the empty object schema', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerRequestTool({
+      name: 'desk-clock',
+      description: 'time',
+      handler: () => ({ iso: '2026-07-16T00:00:00Z' }),
+    });
+    await client.whenRegistered();
+
+    // The wire inputSchema is the empty OBJECT schema, not a missing/any schema.
+    const tool = bridge.registrations.at(-1)!.tools.find((t) => t.name === 'desk-clock');
+    expect(tool?.inputSchema).toMatchObject({ type: 'object' });
+
+    await expect(bridge.bus.request(toolRequestTopic('fx-trader', 'desk-clock'), {})).resolves.toEqual({
+      iso: '2026-07-16T00:00:00Z',
+    });
+  });
+
+  it('rejects icon src that is not https: or data:image/* at registration', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    for (const src of ['javascript:alert(1)', 'data:text/html,<script>1</script>', 'http://insecure/x.png', 'file:///c/x.png']) {
+      expect(() =>
+        client.registerRequestTool({
+          name: 'bad-icon',
+          description: 'x',
+          icons: [{ src, mimeType: 'image/png' }],
+          handler: () => 'ok',
+        }),
+      ).toThrow(PlatformError);
+    }
+
+    // The legitimate SEP-973 sources register fine.
+    client.registerRequestTool({
+      name: 'good-icons',
+      description: 'x',
+      icons: [
+        { src: 'https://example.com/icon.png', mimeType: 'image/png' },
+        { src: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>', mimeType: 'image/svg+xml' },
+      ],
+      handler: () => 'ok',
+    });
+    await client.whenRegistered();
+    expect(bridge.registrations.at(-1)!.tools.map((t) => t.name)).toContain('good-icons');
+  });
+
   it('ad-hoc deregistration re-syncs a reduced capability set and unwires handlers', async () => {
     const hub = new MemoryHub();
     const bridge = new FakeBridge(hub);
