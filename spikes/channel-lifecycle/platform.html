@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>spike platform provider</title>
+<script>
+  // Custom platform provider: a bare OpenFin platform's InteropBroker does NOT
+  // implement intent routing (handleFiredIntent throws) — that's Workspace's job.
+  // For the spike we override it to route every intent straight at the provider
+  // view, no resolver UI. This is itself a spike finding: the delivery-plane
+  // design must bring its own handleFiredIntent (the kernel-as-broker idea in
+  // ARCHITECTURE Design feedback #1).
+  const post = (msg) =>
+    fetch('http://localhost:5199/log', {
+      method: 'POST',
+      body: JSON.stringify({ source: 'platform', msg }),
+    }).catch(() => {});
+
+  fin.Platform.init({
+    interopOverride: async (InteropBroker) => {
+      class SpikeBroker extends InteropBroker {
+        async handleFiredIntent(intent, clientIdentity) {
+          post(`handleFiredIntent '${intent.name}' from ${clientIdentity.name} → targeting provider-view`);
+          const target = { uuid: fin.me.uuid, name: 'provider-view' };
+          await super.setIntentTarget(intent, target);
+          return { source: { appId: 'spike-provider' } };
+        }
+      }
+      return new SpikeBroker();
+    },
+  }).then(() => {
+    post('platform initialized with interop override');
+    // Crash visibility probe: the channel primitives key off entity lifecycle, so
+    // the open question is whether the RUNTIME surfaces renderer death separately.
+    // If these fire on a task-manager kill, the kernel can translate crash → demand
+    // release even though the channel primitives themselves stay silent.
+    for (const ev of ['view-crashed', 'window-crashed', 'view-destroyed', 'window-not-responding']) {
+      fin.System.addListener(ev, (e) =>
+        post(`SYSTEM EVENT ${ev}: ${JSON.stringify({ uuid: e.uuid, name: e.name, viewName: e.viewName ?? null })}`),
+      ).catch((err) => post(`cannot listen ${ev}: ${err.message ?? err}`));
+    }
+    // Poll the spike server's command queue so the run can be driven from the
+    // terminal: entity-level operations (destroy/recreate a view) can only be
+    // issued from inside the container.
+    setInterval(async () => {
+      const cmd = await fetch('http://localhost:5199/cmd').then((r) => r.text()).catch(() => '');
+      if (!cmd) return;
+      post(`command: ${cmd}`);
+      try {
+        if (cmd === 'destroy-consumer') {
+          const view = fin.View.wrapSync({ uuid: fin.me.uuid, name: 'consumer-view' });
+          await view.destroy();
+          post('consumer-view destroyed (entity removed)');
+        } else if (cmd === 'quit') {
+          await fin.Platform.getCurrentSync().quit();
+        }
+      } catch (e) {
+        post(`command '${cmd}' failed: ${e.message ?? e}`);
+      }
+    }, 1500);
+  });
+</script>

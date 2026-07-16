@@ -241,12 +241,19 @@ registration-methods point of view.
   ours; satellite never speaks FDC3). **Spike first**: the demand-driven resource
   lifecycle — compare FDC3 PrivateChannels (`onAddContextListener`/`onUnsubscribe`,
   portable) against OpenFin Channels (`onConnection`/`onDisconnection` with
-  per-client identity, proprietary) — the one mapping with a real unknown. The
-  design-note half is written:
-  [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md)
-  maps both primitives against the five lifecycle needs and specifies the runnable
-  harness; the open unknown it isolates is whether OpenFin's FDC3 implementation
-  surfaces `disconnect` reliably on *ungraceful* consumer death. The wider
+  per-client identity, proprietary) — the one mapping with a real unknown.
+  **Spike run 2026-07-16** (note + findings:
+  [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md);
+  harness + captured evidence: `spikes/channel-lifecycle/`): the unknown is
+  answered — *neither* primitive detects ungraceful consumer death (both key off
+  entity lifecycle; a killed renderer stays a counted connection for the whole ~60s observation window), while
+  the runtime's `view-crashed` fires within ~12ms and destroying the entity
+  releases both primitives instantly. So crash translation is kernel machinery
+  regardless of primitive, and a bare platform can't route intents at all
+  (`handleFiredIntent` unimplemented — the kernel-as-broker idea is a
+  prerequisite, not polish). Spike recommendation if this candidate proceeds:
+  prototype on PrivateChannels (listener-granular demand) with kernel-side
+  attestation at handover. Go/no-go stays with Dene. The wider
   OpenFin feature mapping (attested identity, interop-broker override, lifecycle
   liveness, manifest intents as launch directory, snapshots for compound launch) is
   in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an

@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>spike provider</title>
+<style>
+  body { background: #0b0b12; color: #cfd3e0; font: 12px/1.5 Consolas, monospace; padding: 8px; }
+  h1 { font-size: 14px; color: #7c5cff; }
+</style>
+<h1>PROVIDER — watches both primitives' lifecycle signals</h1>
+<pre id="out"></pre>
+<script>
+  const out = document.getElementById('out');
+  const post = (msg) => {
+    out.textContent += msg + '\n';
+    return fetch('http://localhost:5199/log', {
+      method: 'POST',
+      body: JSON.stringify({ source: 'provider', msg }),
+    }).catch(() => {});
+  };
+
+  async function main() {
+    post('provider view up');
+
+    // ---- Primitive B: OpenFin Channels -------------------------------------
+    const channel = await fin.InterApplicationBus.Channel.create('spike-stream');
+    channel.onConnection((identity, payload) => {
+      post(`Channels onConnection: ${JSON.stringify(identity)} payload=${JSON.stringify(payload ?? null)}`);
+    });
+    channel.onDisconnection((identity) => {
+      post(`Channels onDisconnection: ${JSON.stringify(identity)} (connections now ${channel.connections.length})`);
+    });
+    channel.register('ping', () => 'pong');
+    post('Channels provider created (spike-stream)');
+
+    // ---- Primitive A: FDC3 PrivateChannel ----------------------------------
+    // Handed over as the intent result — the only handover shape the spec gives
+    // a PrivateChannel. The platform's broker override routes GetStream here.
+    if (window.fdc3) {
+      await fdc3.addIntentListener('GetStream', async (context) => {
+        post(`GetStream intent received (context type ${context.type}) → minting PrivateChannel`);
+        const pc = await fdc3.createPrivateChannel();
+        // FDC3 2.0-level interface under OpenFin: bind the on* function forms.
+        // Record which forms exist — that itself is a spike output.
+        post(`PrivateChannel forms available: onAddContextListener=${typeof pc.onAddContextListener} onUnsubscribe=${typeof pc.onUnsubscribe} onDisconnect=${typeof pc.onDisconnect} addEventListener=${typeof pc.addEventListener}`);
+        pc.onAddContextListener((contextType) => post(`PrivateChannel onAddContextListener (${contextType}) — DEMAND +1`));
+        pc.onUnsubscribe((contextType) => post(`PrivateChannel onUnsubscribe (${contextType}) — DEMAND -1`));
+        pc.onDisconnect(() => post('PrivateChannel onDisconnect — consumer gone'));
+        return pc;
+      });
+      post('FDC3 GetStream intent listener registered');
+    } else {
+      post('FDC3 NOT AVAILABLE on provider view (window.fdc3 undefined)');
+    }
+
+    // Heartbeat: makes a SILENT count change (or the absence of one) visible in
+    // the timeline without relying on events firing.
+    setInterval(() => post(`heartbeat: channel.connections=${channel.connections.length}`), 10_000);
+
+    // ---- Process map so the kill step can find the consumer's PID ----------
+    setTimeout(async () => {
+      try {
+        const info = await fin.System.getAllProcessInfo();
+        post(`processInfo: ${JSON.stringify(info)}`);
+      } catch (e) {
+        post(`getAllProcessInfo failed: ${e.message ?? e}`);
+      }
+    }, 6000);
+  }
+
+  if (window.fin) main().catch((e) => post(`provider error: ${e.stack ?? e}`));
+  else document.body.textContent = 'not in OpenFin';
+</script>

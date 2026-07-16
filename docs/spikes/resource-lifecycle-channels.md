@@ -1,10 +1,12 @@
 # Spike note: FDC3 PrivateChannels vs OpenFin Channels for the demand-driven resource lifecycle
 
-**Status:** design note — deliberation input for the Stage 4 "native container interop
-as the delivery plane" candidate ([TASKS.md](../../TASKS.md) → Stage 4 candidates;
-assessment in [ARCHITECTURE.md](../../ARCHITECTURE.md) → Design feedback #1). The
-runnable spike this note specifies has **not** been built; nothing here changes the
-current design. The Stage 4 go/no-go stays with Dene.
+**Status:** spike complete (run 2026-07-16 against a real OpenFin runtime) —
+deliberation input for the Stage 4 "native container interop as the delivery plane"
+candidate ([TASKS.md](../../TASKS.md) → Stage 4 candidates; assessment in
+[ARCHITECTURE.md](../../ARCHITECTURE.md) → Design feedback #1). Harness and captured
+evidence live in [`spikes/channel-lifecycle/`](../../spikes/channel-lifecycle/);
+results are in the **Spike results** section below. Nothing here changes the current
+design. The Stage 4 go/no-go stays with Dene.
 
 ## The question
 
@@ -88,49 +90,81 @@ read-only `connections` list and per-client dispatch.
 - ⚠️ Proprietary: app teams write OpenFin-specific code, and nothing transfers to
   another container.
 
-## Provisional read (not a decision)
+## Spike results (run 2026-07-16, OpenFin runtime `stable`, real kill tests)
 
-The two options fail different needs: PrivateChannels are honest about *demand*
-(need 3) but unproven on *liveness* (need 1) and silent on *identity* (need 4);
-OpenFin Channels are strong on liveness and identity but measure attachment, not
-demand. Two observations sharpen it:
+Harness: a platform manifest with provider + consumer views in separate renderer
+processes (`processAffinity`), a custom platform provider whose `interopOverride`
+routes the `GetStream` intent (a bare platform's broker does not implement
+`handleFiredIntent` — finding 4 below), and an HTTP log collector giving one
+wall-clock timeline. Evidence: [`spikes/channel-lifecycle/results.json`](../../spikes/channel-lifecycle/results.json).
 
-- Need (3) matters because producers doing zero idle work is the whole point of the
-  demand-driven contract — it is the property the gallery's rung 5 exists to showcase.
-- Need (4) may be satisfiable *outside* the channel: in the proposed topology every
-  subscription is brokered by the kernel/router anyway (the satellite never speaks
-  FDC3), so the kernel can attest identity at the brokering step regardless of
-  which primitive carries the stream.
+1. **Graceful lifecycle: both primitives are exact.** Channels `onConnection`/
+   `onDisconnection` and PrivateChannel `onAddContextListener`/`onUnsubscribe` fired
+   within ~2ms of each consumer action, including re-listen after unsubscribe.
+2. **Ungraceful death: BOTH primitives are blind.** After a task-manager kill of the
+   consumer's renderer, *neither* fired — for the entire observation window (~60s
+   in the captured run, reproduced across two independent rounds) the provider's
+   `channel.connections` still counted the dead consumer as a live connection, and
+   the PrivateChannel kept its listener registered. The runtime's own connection
+   registry goes zombie: disconnect semantics key off **entity lifecycle, not process
+   liveness**. The provisional conditional this note originally posed ("if OpenFin's
+   FDC3 impl surfaces `disconnect` on ungraceful death…") is answered **no — and it
+   is not a PrivateChannel-vs-Channels differentiator, because both fail equally.**
+3. **The runtime *does* see the crash — on a different surface.** `fin.System`'s
+   `view-crashed` event fired **within ~12ms** of the kill, carrying the crashed
+   entity's identity (`{uuid, name}`). And destroying the crashed view entity
+   (`View.destroy()`) released both primitives instantly: Channels
+   `onDisconnection`, PrivateChannel `onUnsubscribe` + `onDisconnect`, and
+   `connections` → 0, all within ~15ms of the destroy.
+4. **A bare platform cannot route intents.** The default `InteropBroker` does not
+   implement `handleFiredIntent` — PrivateChannel handover (intent-result-shaped by
+   spec) requires a custom broker (`interopOverride`) or Workspace. The
+   kernel-as-broker idea in Design feedback #1 is therefore not optional polish for
+   the FDC3 path; it is a prerequisite.
+5. **API-form and identity observations.** OpenFin ships the FDC3 2.0-level
+   PrivateChannel: the `on*` function forms exist, `addEventListener` (2.2) does
+   not. Channels identity is runtime-stamped and rich — `{uuid, name, entityType,
+   endpointId, url, connectionUrl}` — with `endpointId` distinguishing reconnects
+   of the same view; PrivateChannel lifecycle events carry no identity (only the
+   context type).
 
-If the spike confirms OpenFin's FDC3 implementation surfaces `disconnect` reliably on
-ungraceful death, **PrivateChannels + kernel-side attestation** covers all five needs
-with the portable primitive. If it does not, OpenFin Channels with an explicit
-subscribe action layered on top is the honest fallback. That conditional is exactly
-what the runnable spike must resolve.
+Not covered (left for a follow-up if the candidate proceeds): the frozen-consumer
+case (debugger-paused renderer — likely invisible to `view-crashed` too, which is
+what `window-not-responding` and our heartbeat/TTL are for), and the
+bridge-as-aggregate-consumer topology proof.
 
-## What the runnable spike must prove
+## Read after the spike (still not a decision)
 
-A minimal two-view harness (provider + consumer) under a real OpenFin runtime, per
-primitive:
+The liveness question dissolved: **neither** primitive detects ungraceful death, and
+the runtime's `view-crashed` detects it instantly regardless of primitive — so
+whichever primitive carries the stream, the kernel must join channel lifecycle with
+runtime crash events (translate `view-crashed` → destroy/evict → demand released).
+That machinery is primitive-agnostic and sits exactly where Design feedback #1
+already puts the kernel (broker override, lifecycle-as-liveness).
 
-1. 0→1 and →0 edges observed at the provider for: listener added/removed
-   (PrivateChannel), client connect/disconnect (Channels).
-2. **Ungraceful death**: kill the consumer view (task-manager kill, not close) and
-   measure whether/when the provider sees `disconnect` / `onDisconnection` — the
-   pass/fail criterion for PrivateChannels. Note OpenFin's shipped interface is
-   FDC3-2.0-level, so the harness binds the `onDisconnect` function form there,
-   not the 2.2 `addEventListener` form — record which forms the runtime actually
-   exposes as a spike output.
-3. Frozen consumer (debugger-paused tab): does either primitive signal, or does the
-   producer run for a zombie? Compare against our heartbeat/TTL behaviour.
-4. Identity: record exactly what each lifecycle event carries, and whether it can be
-   forged from the consumer side.
-5. Bridge-as-aggregate-consumer: one kernel-held client representing N MCP
-   subscribers, proving the count authority stays bridge-side (need 2).
+What remains between the primitives:
 
-Acceptance for the wider Stage 4 candidate (unchanged, from TASKS.md): the delivery
-plane swaps behind the existing seams; app-direct and kernel-bus modes keep working;
-`targetAppId` targeting survives; bridge-side validation still gates every call.
+- **PrivateChannels** measure true demand (listener-granular — need 3), and their
+  intent-result handover rhymes with our tool-result-carries-a-resource_link shape;
+  identity is only implicit (known at handover). Requires the custom broker
+  (finding 4) — which the kernel design wants anyway.
+- **OpenFin Channels** carry runtime-attested identity on every edge (need 4) but
+  measure attachment, not demand (need 3) — honest demand would need a layered
+  subscribe action, i.e. rebuilding part of our current wire on a proprietary
+  transport.
+
+With the kernel already obligated to own crash translation and intent brokering,
+**PrivateChannels + kernel-side attestation-at-handover** covers the contract with
+the portable primitive; Channels' remaining edge is per-edge identity, which the
+kernel can reproduce at the brokering step. Recommendation if Stage 4 proceeds:
+prototype the delivery plane on PrivateChannels first. The go/no-go and the
+prioritisation stay with Dene.
+
+## Acceptance for the wider Stage 4 candidate (unchanged, from TASKS.md)
+
+The delivery plane swaps behind the existing seams; app-direct and kernel-bus modes
+keep working; `targetAppId` targeting survives; bridge-side validation still gates
+every call.
 
 ## Sources
 

@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>spike consumer</title>
+<style>
+  body { background: #12121b; color: #cfd3e0; font: 12px/1.5 Consolas, monospace; padding: 8px; }
+  h1 { font-size: 14px; color: #ffb454; }
+</style>
+<h1>CONSUMER — scripted lifecycle phases, then waits to be killed</h1>
+<pre id="out"></pre>
+<script>
+  const out = document.getElementById('out');
+  const post = (msg) => {
+    out.textContent += msg + '\n';
+    return fetch('http://localhost:5199/log', {
+      method: 'POST',
+      body: JSON.stringify({ source: 'consumer', msg }),
+    }).catch(() => {});
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function main() {
+    post('consumer view up');
+    await wait(2000); // let the provider register its surfaces first
+
+    // ---- Phase 1: OpenFin Channels — connect, graceful disconnect, reconnect
+    post('P1: Channels connect');
+    let client = await fin.InterApplicationBus.Channel.connect('spike-stream', { payload: { who: 'consumer' } });
+    post(`P1: connected, ping → ${await client.dispatch('ping')}`);
+    await wait(1500);
+    post('P1: graceful disconnect');
+    await client.disconnect();
+    await wait(1500);
+    post('P1: reconnect (this connection stays open for the kill test)');
+    client = await fin.InterApplicationBus.Channel.connect('spike-stream', { payload: { who: 'consumer-2nd' } });
+
+    // ---- Phase 2: FDC3 PrivateChannel — intent → channel → listen/unsubscribe/relisten
+    if (window.fdc3) {
+      post('P2: raiseIntent GetStream');
+      try {
+        const resolution = await fdc3.raiseIntent('GetStream', { type: 'spike.request' });
+        const pc = await resolution.getResult();
+        post(`P2: got result, isPrivateChannel=${!!pc && typeof pc.addContextListener === 'function'}`);
+        let listener = await pc.addContextListener('spike.tick', () => {});
+        post('P2: context listener added (provider should see DEMAND +1)');
+        await wait(1500);
+        await listener.unsubscribe();
+        post('P2: unsubscribed (provider should see DEMAND -1)');
+        await wait(1500);
+        listener = await pc.addContextListener('spike.tick', () => {});
+        post('P2: re-listened (stays live for the kill test)');
+      } catch (e) {
+        post(`P2 FAILED: ${e.message ?? e}`);
+      }
+    } else {
+      post('P2 SKIPPED: window.fdc3 undefined on consumer view');
+    }
+
+    post('READY-FOR-KILL: both primitives have one live consumer-side attachment');
+    document.body.style.background = '#3a1212';
+  }
+
+  if (window.fin) main().catch((e) => post(`consumer error: ${e.stack ?? e}`));
+  else document.body.textContent = 'not in OpenFin';
+</script>

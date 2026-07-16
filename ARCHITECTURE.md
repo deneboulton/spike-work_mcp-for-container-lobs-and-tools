@@ -85,14 +85,20 @@ recorded with the why). Nothing here is a bug.
      0→1/→0 signal than PrivateChannel's `onAddContextListener`/`onUnsubscribe`),
      at the price of being OpenFin-proprietary where PrivateChannels are portable
      FDC3. Either way the bridge stays the only subscriber-count authority the MCP
-     side sees. The design-note half is written —
-     [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md)
-     maps both primitives against the lifecycle contract's five needs (the
-     primitives fail *different* ones: PrivateChannels measure true demand but
-     leave liveness DA-quality-dependent; Channels attest identity and liveness
-     but measure attachment, not demand) and specifies the runnable harness whose
-     pass/fail question is ungraceful-death detection under OpenFin's FDC3
-     implementation.
+     side sees. **Spike run 2026-07-16**
+     ([docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md);
+     harness + evidence in `spikes/channel-lifecycle/`): ungraceful-death
+     detection turned out not to differentiate them — *both* primitives key off
+     entity lifecycle and stay blind to a killed renderer (a dead consumer
+     remains a counted connection for the whole ~60s observation window), while the runtime's `view-crashed`
+     fires within ~12ms and destroying the entity releases both instantly. So the
+     kernel owns crash-translation machinery whichever primitive carries the
+     stream — and must also own intent brokering, since a bare platform's
+     `handleFiredIntent` is unimplemented (the kernel-as-broker bullet above is a
+     prerequisite for the FDC3 path, not polish). Remaining differentiators:
+     PrivateChannels measure true listener-granular demand; Channels attest
+     per-edge identity. Spike recommendation if the candidate proceeds:
+     PrivateChannels first, with kernel-side attestation at handover.
    - **Manifest intents as the launch directory.** FDC3 app-directory records /
      manifest `intents` declarations can feed the LaunchDirectory instead of our
      hand-hosted `app-registry.json` — one source of truth the container already

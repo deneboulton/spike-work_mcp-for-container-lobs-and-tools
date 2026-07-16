@@ -1,0 +1,54 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/platform.json",
+  "runtime": {
+    "version": "stable"
+  },
+  "platform": {
+    "uuid": "spike-channel-lifecycle",
+    "providerUrl": "http://localhost:5199/platform.html",
+    "autoShow": false,
+    "defaultViewOptions": {
+      "fdc3InteropApi": "2.0"
+    }
+  },
+  "snapshot": {
+    "windows": [
+      {
+        "name": "spike-win",
+        "defaultWidth": 1100,
+        "defaultHeight": 560,
+        "defaultCentered": true,
+        "backgroundColor": "#0b0b12",
+        "layout": {
+          "content": [
+            {
+              "type": "row",
+              "content": [
+                {
+                  "type": "component",
+                  "componentName": "view",
+                  "componentState": {
+                    "name": "provider-view",
+                    "url": "http://localhost:5199/provider.html",
+                    "fdc3InteropApi": "2.0",
+                    "processAffinity": "spike-provider"
+                  }
+                },
+                {
+                  "type": "component",
+                  "componentName": "view",
+                  "componentState": {
+                    "name": "consumer-view",
+                    "url": "http://localhost:5199/consumer.html",
+                    "fdc3InteropApi": "2.0",
+                    "processAffinity": "spike-consumer"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

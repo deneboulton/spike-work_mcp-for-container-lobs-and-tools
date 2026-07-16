@@ -1,0 +1,207 @@
+[
+  {
+    "t": "2026-07-16T22:46:26.321Z",
+    "source": "platform",
+    "msg": "platform initialized with interop override"
+  },
+  {
+    "t": "2026-07-16T22:46:26.321Z",
+    "source": "consumer",
+    "msg": "consumer view up"
+  },
+  {
+    "t": "2026-07-16T22:46:26.322Z",
+    "source": "provider",
+    "msg": "provider view up"
+  },
+  {
+    "t": "2026-07-16T22:46:26.336Z",
+    "source": "provider",
+    "msg": "Channels provider created (spike-stream)"
+  },
+  {
+    "t": "2026-07-16T22:46:26.339Z",
+    "source": "provider",
+    "msg": "FDC3 GetStream intent listener registered"
+  },
+  {
+    "t": "2026-07-16T22:46:28.325Z",
+    "source": "consumer",
+    "msg": "P1: Channels connect"
+  },
+  {
+    "t": "2026-07-16T22:46:28.327Z",
+    "source": "provider",
+    "msg": "Channels onConnection: {\"batch\":false,\"entityType\":\"view\",\"name\":\"consumer-view\",\"parentFrame\":\"\",\"uuid\":\"spike-channel-lifecycle\",\"url\":\"http://localhost:5199/consumer.html\",\"endpointId\":\"a26b990d-c6ae-4f09-aac0-53f140a6bf57\",\"connectionUrl\":\"http://localhost:5199/consumer.html\",\"isLocalEndpointId\":false} payload={\"who\":\"consumer\"}"
+  },
+  {
+    "t": "2026-07-16T22:46:28.332Z",
+    "source": "consumer",
+    "msg": "P1: connected, ping → pong"
+  },
+  {
+    "t": "2026-07-16T22:46:29.835Z",
+    "source": "consumer",
+    "msg": "P1: graceful disconnect"
+  },
+  {
+    "t": "2026-07-16T22:46:29.836Z",
+    "source": "provider",
+    "msg": "Channels onDisconnection: {\"topic\":\"channel\",\"type\":\"client-disconnected\",\"uuid\":\"spike-channel-lifecycle\",\"channelName\":\"spike-stream\",\"batch\":false,\"entityType\":\"view\",\"name\":\"consumer-view\",\"parentFrame\":\"\",\"url\":\"http://localhost:5199/consumer.html\",\"endpointId\":\"a26b990d-c6ae-4f09-aac0-53f140a6bf57\"} (connections now 0)"
+  },
+  {
+    "t": "2026-07-16T22:46:31.352Z",
+    "source": "consumer",
+    "msg": "P1: reconnect (this connection stays open for the kill test)"
+  },
+  {
+    "t": "2026-07-16T22:46:31.354Z",
+    "source": "provider",
+    "msg": "Channels onConnection: {\"batch\":false,\"entityType\":\"view\",\"name\":\"consumer-view\",\"parentFrame\":\"\",\"uuid\":\"spike-channel-lifecycle\",\"url\":\"http://localhost:5199/consumer.html\",\"endpointId\":\"b983c4af-d4d4-4a44-9bfe-c997abc072a2\",\"connectionUrl\":\"http://localhost:5199/consumer.html\",\"isLocalEndpointId\":false} payload={\"who\":\"consumer-2nd\"}"
+  },
+  {
+    "t": "2026-07-16T22:46:31.356Z",
+    "source": "consumer",
+    "msg": "P2: raiseIntent GetStream"
+  },
+  {
+    "t": "2026-07-16T22:46:31.358Z",
+    "source": "platform",
+    "msg": "handleFiredIntent 'GetStream' from consumer-view → targeting provider-view"
+  },
+  {
+    "t": "2026-07-16T22:46:31.359Z",
+    "source": "provider",
+    "msg": "GetStream intent received (context type spike.request) → minting PrivateChannel"
+  },
+  {
+    "t": "2026-07-16T22:46:31.363Z",
+    "source": "provider",
+    "msg": "PrivateChannel forms available: onAddContextListener=function onUnsubscribe=function onDisconnect=function addEventListener=undefined"
+  },
+  {
+    "t": "2026-07-16T22:46:31.366Z",
+    "source": "consumer",
+    "msg": "P2: got result, isPrivateChannel=true"
+  },
+  {
+    "t": "2026-07-16T22:46:31.367Z",
+    "source": "provider",
+    "msg": "PrivateChannel onAddContextListener (spike.tick) — DEMAND +1"
+  },
+  {
+    "t": "2026-07-16T22:46:31.367Z",
+    "source": "consumer",
+    "msg": "P2: context listener added (provider should see DEMAND +1)"
+  },
+  {
+    "t": "2026-07-16T22:46:32.351Z",
+    "source": "provider",
+    "msg": "processInfo: {\"apps\":[{\"uuid\":\"spike-channel-lifecycle\",\"entities\":[{\"name\":\"spike-channel-lifecycle\",\"uuid\":\"spike-channel-lifecycle\",\"entityType\":\"window\",\"url\":\"http://localhost:5199/platform.html\",\"cpuUsage\":2.35,\"nonPagedPoolUsage\":26880,\"pageFaultCount\":24508,\"pagedPoolUsage\":865616,\"pagefileUsage\":40706048,\"peakNonPagedPoolUsage\":34952,\"peakPagedPoolUsage\":881944,\"peakPagefileUsage\":40710144,\"peakWorkingSetSize\":90705920,\"workingSetSize\":90705920,\"privateSetSize\":40706048,\"pid\":16760,\"iframes\":[]},{\"name\":\"spike-win\",\"uuid\":\"spike-channel-lifecycle\",\"entityType\":\"window\",\"url\":\"about:blank?of-internal-inject-platform-frame\",\"cpuUsage\":0,\"nonPagedPoolUsage\":26880,\"pageFaultCount\":24508,\"pagedPoolUsage\":865616,\"pagefileUsage\":40706048,\"peakNonPagedPoolUsage\":34952,\"peakPagedPoolUsage\":881944,\"peakPagefileUsage\":40710144,\"peakWorkingSetSize\":90705920,\"workingSetSize\":90705920,\"privateSetSize\":40706048,\"pid\":16760,\"iframes\":[]},{\"name\":\"provider-view\",\"uuid\":\"spike-channel-lifecycle\",\"entityType\":\"view\",\"url\":\"http://localhost:5199/provider.html\",\"cpuUsage\":0.65,\"nonPagedPoolUsage\":26168,\"pageFaultCount\":20827,\"pagedPoolUsage\":876360,\"pagefileUsage\":31436800,\"peakNonPagedPoolUsage\":33352,\"peakPagedPoolUsage\":886216,\"peakPagefileUsage\":31498240,\"peakWorkingSetSize\":75743232,\"workingSetSize\":75743232,\"privateSetSize\":31436800,\"pid\":12140,\"iframes\":[]},{\"name\":\"consumer-view\",\"uuid\":\"spike-channel-lifecycle\",\"entityType\":\"view\",\"url\":\"http://localhost:5199/consumer.html\",\"cpuUsage\":0.55,\"nonPagedPoolUsage\":26400,\"pageFaultCount\":19710,\"pagedPoolUsage\":873400,\"pagefileUsage\":29032448,\"peakNonPagedPoolUsage\":27272,\"peakPagedPoolUsage\":886296,\"peakPagefileUsage\":29081600,\"peakWorkingSetSize\":71905280,\"workingSetSize\":71864320,\"privateSetSize\":29032448,\"pid\":23284,\"iframes\":[]}]}],\"browserProcess\":{\"name\":\"Browser\",\"cpuUsage\":25.97,\"nonPagedPoolUsage\":97552,\"pageFaultCount\":77011,\"pagedPoolUsage\":1345016,\"pagefileUsage\":131616768,\"peakNonPagedPoolUsage\":149224,\"peakPagedPoolUsage\":1410736,\"peakPagefileUsage\":138944512,\"peakWorkingSetSize\":211099648,\"workingSetSize\":204820480,\"privateSetSize\":131616768,\"pid\":32704},\"nonApps\":[{\"name\":\"Browser\",\"cpuUsage\":25.97,\"nonPagedPoolUsage\":97552,\"pageFaultCount\":77011,\"pagedPoolUsage\":1345016,\"pagefileUsage\":131616768,\"peakNonPagedPoolUsage\":149224,\"peakPagedPoolUsage\":1410736,\"peakPagefileUsage\":138944512,\"peakWorkingSetSize\":211099648,\"workingSetSize\":204820480,\"privateSetSize\":131616768,\"pid\":32704},{\"name\":\"Utility - Network Service\",\"cpuUsage\":1.87,\"nonPagedPoolUsage\":28856,\"pageFaultCount\":10900,\"pagedPoolUsage\":918928,\"pagefileUsage\":15892480,\"peakNonPagedPoolUsage\":134368,\"peakPagedPoolUsage\":929440,\"peakPagefileUsage\":15900672,\"peakWorkingSetSize\":41136128,\"workingSetSize\":41132032,\"privateSetSize\":15892480,\"pid\":15908},{\"name\":\"Utility - Storage Service\",\"cpuUsage\":0.1,\"nonPagedPoolUsage\":15288,\"pageFaultCount\":7018,\"pagedPoolUsage\":849216,\"pagefileUsage\":10792960,\"peakNonPagedPoolUsage\":15720,\"peakPagedPoolUsage\":849392,\"peakPagefileUsage\":11599872,\"peakWorkingSetSize\":25440256,\"workingSetSize\":25440256,\"privateSetSize\":10792960,\"pid\":16972},{\"name\":\"GPU\",\"cpuUsage\":3,\"nonPagedPoolUsage\":40648,\"pageFaultCount\":26213,\"pagedPoolUsage\":1528288,\"pagefileUsage\":101220352,\"peakNonPagedPoolUsage\":44536,\"peakPagedPoolUsage\":1534224,\"peakPagefileUsage\":101220352,\"peakWorkingSetSize\":83398656,\"workingSetSize\":83398656,\"privateSetSize\":101220352,\"pid\":39920}]}"
+  },
+  {
+    "t": "2026-07-16T22:46:32.883Z",
+    "source": "provider",
+    "msg": "PrivateChannel onUnsubscribe (spike.tick) — DEMAND -1"
+  },
+  {
+    "t": "2026-07-16T22:46:32.885Z",
+    "source": "consumer",
+    "msg": "P2: unsubscribed (provider should see DEMAND -1)"
+  },
+  {
+    "t": "2026-07-16T22:46:34.396Z",
+    "source": "provider",
+    "msg": "PrivateChannel onAddContextListener (spike.tick) — DEMAND +1"
+  },
+  {
+    "t": "2026-07-16T22:46:34.397Z",
+    "source": "consumer",
+    "msg": "P2: re-listened (stays live for the kill test)"
+  },
+  {
+    "t": "2026-07-16T22:46:34.398Z",
+    "source": "consumer",
+    "msg": "READY-FOR-KILL: both primitives have one live consumer-side attachment"
+  },
+  {
+    "t": "2026-07-16T22:46:36.344Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:46:46.342Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:46:50.629Z",
+    "source": "platform",
+    "msg": "SYSTEM EVENT view-crashed: {\"uuid\":\"spike-channel-lifecycle\",\"name\":\"consumer-view\",\"viewName\":null}"
+  },
+  {
+    "t": "2026-07-16T22:46:56.349Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:06.342Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:16.343Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:26.342Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:36.351Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:46.350Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=1"
+  },
+  {
+    "t": "2026-07-16T22:47:54.829Z",
+    "source": "platform",
+    "msg": "command: destroy-consumer"
+  },
+  {
+    "t": "2026-07-16T22:47:54.831Z",
+    "source": "provider",
+    "msg": "Channels onDisconnection: {\"topic\":\"channel\",\"type\":\"client-disconnected\",\"uuid\":\"spike-channel-lifecycle\",\"channelName\":\"spike-stream\",\"batch\":false,\"entityType\":\"view\",\"name\":\"consumer-view\",\"parentFrame\":\"\",\"url\":\"http://localhost:5199/consumer.html\",\"endpointId\":\"b983c4af-d4d4-4a44-9bfe-c997abc072a2\"} (connections now 0)"
+  },
+  {
+    "t": "2026-07-16T22:47:54.836Z",
+    "source": "platform",
+    "msg": "SYSTEM EVENT view-destroyed: {\"uuid\":\"spike-channel-lifecycle\",\"name\":\"consumer-view\",\"viewName\":null}"
+  },
+  {
+    "t": "2026-07-16T22:47:54.837Z",
+    "source": "platform",
+    "msg": "consumer-view destroyed (entity removed)"
+  },
+  {
+    "t": "2026-07-16T22:47:54.838Z",
+    "source": "provider",
+    "msg": "PrivateChannel onUnsubscribe (spike.tick) — DEMAND -1"
+  },
+  {
+    "t": "2026-07-16T22:47:54.842Z",
+    "source": "provider",
+    "msg": "PrivateChannel onDisconnect — consumer gone"
+  },
+  {
+    "t": "2026-07-16T22:47:56.352Z",
+    "source": "provider",
+    "msg": "heartbeat: channel.connections=0"
+  }
+]
