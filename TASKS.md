@@ -72,16 +72,23 @@ means the feature exercises the topology, not just the bridge's HTTP edge.
 
 The current stable spec is **2025-11-25**; our `ModelContextProtocol.AspNetCore`
 **1.4.1** supports it fully. The **2026-07-28 revision is a locked release
-candidate** (final 28 July 2026) and reshapes two things this plan builds:
+candidate** (final 28 July 2026) and reshapes three things on this plan's radar
+(the first two are features this plan builds; the third is SDK-owned):
 
 - **tasks** move from experimental core to an official extension
   (`io.modelcontextprotocol/tasks`, SEP-2663);
 - server-initiated flows (**elicitation**, **sampling**) are rebuilt as stateless
   **Multi Round-Trip Requests** (SEP-2322): the server returns an
   `InputRequiredResult` + opaque state and the client re-issues the call, instead
-  of the server calling the client.
+  of the server calling the client;
+- the **core goes stateless**: no initialize handshake —
+  protocol version and client capabilities ride `_meta` on every request, and a
+  new `server/discover` method serves capability discovery.
 
-The C# SDK already tracks the RC as `v2.0.0-preview.1`. **House rule for every
+The C# SDK tracks the RC as `v2.0.0-preview.3` (2026-07-15), which already splits
+tasks into a separate `ModelContextProtocol.Extensions.Tasks` package — the
+extension shape our `ITaskStore`/`McpTaskExecutor` seams anticipate. Official
+beta SDKs for the RC (Python/TS/Go/C#) are published. **House rule for every
 item**: build on 1.4.1 now, but keep the feature behind our own seam (the
 `IInvocationDispatcher` discipline) so the wire migration is a leaf change — and
 say so in that item's docs. This warning is mirrored prominently in README

@@ -10,9 +10,11 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 
 > **⚠️ MCP spec status:** built against stable revision **2025-11-25** (C# SDK
 > 1.4.1, full support). The **2026-07-28 revision** — a locked release candidate,
-> final 28 July 2026 — reshapes tasks (→ official extension) and server-initiated
-> elicitation/sampling (→ stateless Multi Round-Trip Requests, SEP-2322); the C#
-> SDK tracks it as `v2.0.0-preview.1`. Every planned MCP-feature adoption
+> final 28 July 2026 — makes the core stateless (no initialize handshake; version +
+> capabilities ride `_meta` per request; new `server/discover`), reshapes tasks
+> (→ official extension, already a separate `ModelContextProtocol.Extensions.Tasks`
+> package in SDK `v2.0.0-preview.3`) and server-initiated elicitation/sampling
+> (→ stateless Multi Round-Trip Requests, SEP-2322). Every planned MCP-feature adoption
 > ([TASKS.md](TASKS.md) Stage 3) builds behind a seam so that migration is a leaf
 > change. Fuller statement in the README's "MCP spec status" section.
 >

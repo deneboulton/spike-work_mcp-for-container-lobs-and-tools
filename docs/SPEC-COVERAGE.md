@@ -43,15 +43,16 @@ carries a real, verified file pointer.
 ## 2026-07-28 RC deltas
 
 The **2026-07-28** revision (locked release candidate, final 28 July 2026; C# SDK
-tracks it as `v2.0.0-preview.1`) reshapes the wire shape of three planned items. Per
-the house rule, each is being built behind our own seam so the migration is a leaf
-change. These deltas are mirrored in the "MCP spec status" callouts in
+tracks it as `v2.0.0-preview.3`, 2026-07-15) reshapes the wire shape of the items
+below. Per the house rule, each is being built behind our own seam so the migration
+is a leaf change. These deltas are mirrored in the "MCP spec status" callouts in
 [README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md), and
 [TASKS.md](../TASKS.md) — keep all four in lockstep.
 
 | Feature | RC delta |
 |---|---|
-| **tasks** | Move from experimental core to an **official extension** (`io.modelcontextprotocol/tasks`, **SEP-2663**). Containment is built: the `ITaskStore` seam (Core) plus `McpTaskStoreAdapter` (Server) are the only SDK-facing surfaces, so the migration reshapes the adapter + Program.cs wiring and nothing in the dispatch path or the deferral machinery. |
+| **core lifecycle** | The core goes **stateless**: no initialize handshake — protocol version and client capabilities ride `_meta` on every request, and a new `server/discover` method serves capability discovery. Handshake/version-negotiation mechanics are entirely the SDK's (`ModelContextProtocol.AspNetCore`) concern in this repo, so this is an SDK-upgrade item, not a seam migration — with one edge to re-verify at upgrade time: the bridge's notification fan-out and subscription cleanup key off the SDK-provided `server.SessionId` (`McpSessionRegistry`), so confirm how a stateless core surfaces session identity. |
+| **tasks** | Move from experimental core to an **official extension** (`io.modelcontextprotocol/tasks`, **SEP-2663**; already a separate `ModelContextProtocol.Extensions.Tasks` package in SDK `v2.0.0-preview.3`). Containment is built: the `ITaskStore` seam (Core) plus `McpTaskStoreAdapter` (Server) are the only SDK-facing surfaces, so the migration reshapes the adapter + Program.cs wiring and nothing in the dispatch path or the deferral machinery. |
 | **elicitation** | Rebuilt as a stateless **Multi Round-Trip Request** (**MRTR, SEP-2322**): the server returns `InputRequiredResult` + opaque state and the client re-issues the call, instead of the server calling the client. The elicitation call sits behind one interface so the swap is contained. |
 | **sampling** | Same **MRTR (SEP-2322)** reshaping as elicitation; same seam rule. Containment is built: `ISamplingBroker` (Core) is the seam and `McpSamplingBroker` (Server) the only SDK-facing surface, so the migration replaces that one class. |
 
