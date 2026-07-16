@@ -81,11 +81,18 @@ recorded with the why). Nothing here is a bug.
      current heartbeat machinery exists to defend against.
    - **Channels API vs FDC3 PrivateChannels for demand-driven resources.** The
      spike should compare both: OpenFin Channels give the provider
-     `client-connected`/`client-disconnected` with per-client identity (a richer
+     `onConnection`/`onDisconnection` with per-client identity (a richer
      0→1/→0 signal than PrivateChannel's `onAddContextListener`/`onUnsubscribe`),
      at the price of being OpenFin-proprietary where PrivateChannels are portable
      FDC3. Either way the bridge stays the only subscriber-count authority the MCP
-     side sees.
+     side sees. The design-note half is written —
+     [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md)
+     maps both primitives against the lifecycle contract's five needs (the
+     primitives fail *different* ones: PrivateChannels measure true demand but
+     leave liveness DA-quality-dependent; Channels attest identity and liveness
+     but measure attachment, not demand) and specifies the runnable harness whose
+     pass/fail question is ungraceful-death detection under OpenFin's FDC3
+     implementation.
    - **Manifest intents as the launch directory.** FDC3 app-directory records /
      manifest `intents` declarations can feed the LaunchDirectory instead of our
      hand-hosted `app-registry.json` — one source of truth the container already

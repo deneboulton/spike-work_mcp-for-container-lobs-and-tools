@@ -240,8 +240,13 @@ registration-methods point of view.
   registration/control plane — validation, error taxonomy, liveness, launch — stays
   ours; satellite never speaks FDC3). **Spike first**: the demand-driven resource
   lifecycle — compare FDC3 PrivateChannels (`onAddContextListener`/`onUnsubscribe`,
-  portable) against OpenFin Channels (`client-connected`/`client-disconnected` with
-  per-client identity, proprietary) — the one mapping with a real unknown. The wider
+  portable) against OpenFin Channels (`onConnection`/`onDisconnection` with
+  per-client identity, proprietary) — the one mapping with a real unknown. The
+  design-note half is written:
+  [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md)
+  maps both primitives against the five lifecycle needs and specifies the runnable
+  harness; the open unknown it isolates is whether OpenFin's FDC3 implementation
+  surfaces `disconnect` reliably on *ungraceful* consumer death. The wider
   OpenFin feature mapping (attested identity, interop-broker override, lifecycle
   liveness, manifest intents as launch directory, snapshots for compound launch) is
   in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an
