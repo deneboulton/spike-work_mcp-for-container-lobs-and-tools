@@ -13,5 +13,6 @@ export {
   type ResourceTemplateSpec,
   type SamplingRequestInput,
 } from './client.js';
-export { hostResource, type ResourceHostHandle, type ResourceHostSpec } from './resourceHost.js';
+export { hostResource, type ResourceHostHandle, type ResourceHostSpec, type DemandSource } from './resourceHost.js';
+export { createNativeResourcePlane, type NativeResourcePlane } from './nativeResourcePlane.js';
 export { toJsonSchema, toToolInputSchema } from './schema.js';

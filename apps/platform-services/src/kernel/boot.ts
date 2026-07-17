@@ -1,4 +1,12 @@
-import { connectInterop, createLogger, getOpenFin, isOpenFin, type Interop, type Logger } from '@platform/interop';
+import {
+  connectInterop,
+  createLogger,
+  getOpenFin,
+  isOpenFin,
+  resourceStreamChannelId,
+  type Interop,
+  type Logger,
+} from '@platform/interop';
 import { AppDirectory, KernelControlPlane, createKernelInteropOverride } from '@platform/kernel';
 
 /**
@@ -46,7 +54,10 @@ interface FinPlatform {
  * a platform provider (dev browser, a classic-app manifest), which we catch and log — the
  * kernel's bus-plane duties are unaffected, and apps simply stay on the bus delivery path.
  */
-async function installInteropBroker(logger: Logger): Promise<void> {
+async function installInteropBroker(
+  logger: Logger,
+  resolveIntentTarget: (intent: string) => { appId: string } | undefined,
+): Promise<void> {
   if (!isOpenFin()) return;
   const fin = getOpenFin() as unknown as Partial<FinPlatform>;
   if (!fin.Platform || typeof fin.Platform.init !== 'function') {
@@ -55,7 +66,13 @@ async function installInteropBroker(logger: Logger): Promise<void> {
   }
   try {
     await fin.Platform.init({
-      interopOverride: createKernelInteropOverride({ onActivity: (text) => logger.info(text) }),
+      interopOverride: createKernelInteropOverride({
+        onActivity: (text) => logger.info(text),
+        // Resolve a targetless resource-stream raise (`platform.GetResourceStream:<channelId>`) to
+        // the app that registered that channel. The kernel owns the live registry, so ownership is
+        // an in-process lookup — no wire shape. Explicit-target intent raises never reach here.
+        resolveIntentTarget,
+      }),
     });
     logger.info('kernel interop broker installed — native intent ingress active');
   } catch (err) {
@@ -66,10 +83,21 @@ async function installInteropBroker(logger: Logger): Promise<void> {
 }
 
 async function boot(): Promise<KernelBoot> {
+  // The broker is installed before the control plane exists (it must be in place before any app
+  // raises an intent), yet its resolver must consult the LIVE registry. Bridge the two with a
+  // holder the closure reads at raise time — well after boot, so `kernel` is set by then.
+  let kernel: KernelControlPlane | undefined;
+  const resolveIntentTarget = (intent: string): { appId: string } | undefined => {
+    const channelId = resourceStreamChannelId(intent);
+    if (!channelId || !kernel) return undefined;
+    const owner = kernel.registry.ownerOfResourceChannel(channelId);
+    return owner ? { appId: owner.appId } : undefined;
+  };
+
   // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
   // a bare platform's handleFiredIntent is unimplemented, so this is the prerequisite for the
   // native path, but its absence just leaves the bus plane in charge.
-  await installInteropBroker(log);
+  await installInteropBroker(log, resolveIntentTarget);
 
   const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
 
@@ -81,7 +109,7 @@ async function boot(): Promise<KernelBoot> {
     log.warn('app registry unavailable — launch-on-intent disabled', { err: String(err) });
   }
 
-  const kernel = new KernelControlPlane(interop.bus, {
+  kernel = new KernelControlPlane(interop.bus, {
     ...(directory ? { directory } : {}),
     logger: log,
   });

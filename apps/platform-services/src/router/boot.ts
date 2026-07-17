@@ -1,5 +1,11 @@
 import { connectInterop, createLogger, isOpenFin, type Interop } from '@platform/interop';
-import { AppDirectory, InteropRouterCore, createDefaultLauncher, type AppLauncher } from '@platform/kernel';
+import {
+  AppDirectory,
+  InteropRouterCore,
+  NativeResourceBridge,
+  createDefaultLauncher,
+  type AppLauncher,
+} from '@platform/kernel';
 
 /** The kernel window's uuid — the interop broker the router raises native intents through. */
 const KERNEL_BROKER_UUID = 'platform-kernel';
@@ -15,6 +21,8 @@ const log = createLogger('interop-router');
 export interface RouterBoot {
   interop: Interop;
   router: InteropRouterCore;
+  /** Present only under the container (native fabric attached): the resource-stream native plane. */
+  resourceBridge: NativeResourceBridge | undefined;
   launcher: AppLauncher;
   directory: AppDirectory | undefined;
 }
@@ -53,5 +61,15 @@ async function boot(): Promise<RouterBoot> {
   });
   router.start();
 
-  return { interop, router, launcher, directory };
+  // Native resource streaming (Stage 4B): when the container fabric is attached, the router is
+  // also the native CONSUMER for demand-driven resources — it translates the bridge's MCP demand
+  // into a PrivateChannel per channel and republishes its data onto the bus channel. Absent
+  // (dev/browser), streaming stays on the bus plane, byte-identical to today.
+  let resourceBridge: NativeResourceBridge | undefined;
+  if (interop.native) {
+    resourceBridge = new NativeResourceBridge(interop.bus, interop.native, { logger: log });
+    resourceBridge.start();
+  }
+
+  return { interop, router, resourceBridge, launcher, directory };
 }

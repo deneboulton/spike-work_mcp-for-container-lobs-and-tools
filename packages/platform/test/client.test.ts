@@ -12,7 +12,15 @@ import {
   type CapabilityRegistration,
   type RegistrationAck,
 } from '@platform/interop';
-import type { Fdc3Listener, Fdc3Subset, NativeFdc3 } from '@platform/interop';
+import {
+  RESOURCE_DATA_CONTEXT,
+  RESOURCE_REQUEST_CONTEXT,
+  resourceStreamIntent,
+  type Fdc3Listener,
+  type Fdc3PrivateChannel,
+  type Fdc3Subset,
+  type NativeFdc3,
+} from '@platform/interop';
 import {
   connectPlatform,
   templateCompletionTopic,
@@ -34,6 +42,53 @@ function wait(ms: number): Promise<void> {
  * client's `interop.native` — the least invasive honest seam, since that is exactly the
  * property `connectInterop` sets when a real broker is reachable.
  */
+/**
+ * Provider-side PrivateChannel fake: records the lifecycle callbacks the app wires, and lets a
+ * test drive them as the container would when a consumer (the router) listens / unsubscribes /
+ * disconnects. `broadcasts` captures the data fanned out to this channel.
+ */
+class FakePrivateChannel implements Fdc3PrivateChannel {
+  readonly broadcasts: Record<string, unknown>[] = [];
+  disconnected = false;
+  private onAdd: ((contextType?: string) => void) | undefined;
+  private onUnsub: ((contextType?: string) => void) | undefined;
+  private onDisc: (() => void) | undefined;
+
+  addContextListener(): Promise<Fdc3Listener> {
+    // Consumer-side API; unused by the provider (app) leg, present only to satisfy the type.
+    return Promise.resolve({ unsubscribe: () => undefined });
+  }
+  broadcast(context: Record<string, unknown>): void {
+    this.broadcasts.push(context);
+  }
+  onAddContextListener(handler: (contextType?: string) => void): Fdc3Listener {
+    this.onAdd = handler;
+    return { unsubscribe: () => (this.onAdd = undefined) };
+  }
+  onUnsubscribe(handler: (contextType?: string) => void): Fdc3Listener {
+    this.onUnsub = handler;
+    return { unsubscribe: () => (this.onUnsub = undefined) };
+  }
+  onDisconnect(handler: () => void): Fdc3Listener {
+    this.onDisc = handler;
+    return { unsubscribe: () => (this.onDisc = undefined) };
+  }
+  disconnect(): void {
+    this.disconnected = true;
+  }
+
+  // ---- test drivers (what the container would fire) ----
+  simulateListen(): void {
+    this.onAdd?.(RESOURCE_DATA_CONTEXT);
+  }
+  simulateUnsubscribe(): void {
+    this.onUnsub?.(RESOURCE_DATA_CONTEXT);
+  }
+  simulateDisconnect(): void {
+    this.onDisc?.();
+  }
+}
+
 class FakeNativeFdc3 implements NativeFdc3 {
   readonly brokerUuid = 'platform-kernel';
   private readonly handlers = new Map<
@@ -41,6 +96,7 @@ class FakeNativeFdc3 implements NativeFdc3 {
     (context: Record<string, unknown>, metadata?: { source?: { appId: string } }) => Promise<unknown> | unknown
   >();
   readonly unsubscribed: string[] = [];
+  readonly privateChannels: FakePrivateChannel[] = [];
 
   readonly fdc3: Fdc3Subset = {
     addIntentListener: (intent, handler): Promise<Fdc3Listener> => {
@@ -53,6 +109,11 @@ class FakeNativeFdc3 implements NativeFdc3 {
       });
     },
     raiseIntent: () => Promise.reject(new Error('raiseIntent is the router path, not exercised here')),
+    createPrivateChannel: (): Promise<Fdc3PrivateChannel> => {
+      const pc = new FakePrivateChannel();
+      this.privateChannels.push(pc);
+      return Promise.resolve(pc);
+    },
   };
 
   has(intent: string): boolean {
@@ -717,5 +778,142 @@ describe('PlatformClient registration', () => {
       channelId: 'fx.blotter',
     });
     expect(snapshot).toMatchObject({ data: [{ id: 'snap' }] });
+  });
+
+  it('drives the resource producer from native PrivateChannel lifecycle, not the bus count', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    let running = 0;
+    client.registerResource<{ tick: number }>({
+      uri: 'gallery://ticks',
+      name: 'ticks',
+      channelId: 'gallery.ticks',
+      snapshot: () => ({ tick: 0 }),
+      start: () => {
+        running++;
+        return () => {
+          running--;
+        };
+      },
+    });
+    await client.whenRegistered();
+    await wait(5); // native intent wire settles
+
+    const intent = resourceStreamIntent('gallery.ticks');
+    expect(native.has(intent)).toBe(true);
+
+    // A bus listener count MUST NOT drive the producer under the native plane (would double-count).
+    bridge.emitListeners('gallery.ticks', 3);
+    await wait(10);
+    expect(running).toBe(0);
+
+    // Handover mints a PC; handover ALONE is not demand — the +1 is on the context listener.
+    const pc = (await native.fire(intent, { type: RESOURCE_REQUEST_CONTEXT, channelId: 'gallery.ticks' })) as FakePrivateChannel;
+    expect(running).toBe(0);
+
+    pc.simulateListen();
+    await wait(5);
+    expect(running).toBe(1); // 0→1 from the PC lifecycle
+
+    pc.simulateUnsubscribe();
+    await wait(5);
+    expect(running).toBe(0); // →0 stops the producer
+
+    // Re-listen works, and a disconnect also releases demand.
+    pc.simulateListen();
+    await wait(5);
+    expect(running).toBe(1);
+    pc.simulateDisconnect();
+    await wait(5);
+    expect(running).toBe(0);
+  });
+
+  it('fans a publish out to BOTH the bus channel and live PrivateChannels', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    client.registerResource<{ tick: number }>({
+      uri: 'gallery://ticks',
+      name: 'ticks',
+      channelId: 'gallery.ticks',
+      snapshot: () => ({ tick: 0 }),
+      start: (publish) => {
+        publish({ tick: 1 }); // one datum on the 0→1 edge
+        return () => undefined;
+      },
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    const seen: unknown[] = [];
+    bridge.bus.subscribe(Topics.channel('gallery.ticks'), (env) => {
+      const p = env.payload as { type: string; data?: unknown };
+      if (p.type === 'channel.data') seen.push(p.data);
+    });
+
+    const pc = (await native.fire(resourceStreamIntent('gallery.ticks'), {
+      type: RESOURCE_REQUEST_CONTEXT,
+      channelId: 'gallery.ticks',
+    })) as FakePrivateChannel;
+    pc.simulateListen(); // starts the producer, which publishes {tick:1}
+    await wait(10);
+
+    expect(seen).toContainEqual({ tick: 1 }); // reached the bus channel (bridge cache path)
+    expect(pc.broadcasts).toContainEqual({
+      type: RESOURCE_DATA_CONTEXT,
+      channelId: 'gallery.ticks',
+      data: { tick: 1 },
+    }); // AND the live PrivateChannel
+  });
+
+  it('disposing a native-backed resource disconnects live PCs and unwires the stream intent', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    let running = 0;
+    client.registerResource<{ tick: number }>({
+      uri: 'gallery://ticks',
+      name: 'ticks',
+      channelId: 'gallery.ticks',
+      snapshot: () => ({ tick: 0 }),
+      start: () => {
+        running++;
+        return () => {
+          running--;
+        };
+      },
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    const intent = resourceStreamIntent('gallery.ticks');
+    const pc = (await native.fire(intent, { type: RESOURCE_REQUEST_CONTEXT, channelId: 'gallery.ticks' })) as FakePrivateChannel;
+    pc.simulateListen();
+    await wait(5);
+    expect(running).toBe(1);
+
+    client.unregisterResource('gallery://ticks');
+    await wait(5);
+
+    expect(running).toBe(0); // producer stopped
+    expect(pc.disconnected).toBe(true); // live PC disconnected
+    expect(native.has(intent)).toBe(false); // native intent listener unwired
+    expect(native.unsubscribed).toContain(intent);
   });
 });

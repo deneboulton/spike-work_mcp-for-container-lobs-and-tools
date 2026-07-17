@@ -25,6 +25,35 @@ export interface Fdc3IntentResolution {
   getResult(): Promise<unknown>;
 }
 
+/**
+ * FDC3 2.0 PrivateChannel — the per-consumer stream primitive the demand-driven resource plane
+ * rides (spike: docs/spikes/resource-lifecycle-channels.md). OpenFin ships the 2.0-level `on*`
+ * function forms (no 2.2 `addEventListener`); we type exactly the sliver both ends touch. The
+ * PROVIDER (an app) observes lifecycle — `onAddContextListener` (a consumer started listening,
+ * demand +1), `onUnsubscribe`/`onDisconnect` (stopped / gone, demand −1) — and `broadcast`s
+ * data. The CONSUMER (the router) `addContextListener`s for data and, when the last MCP
+ * subscriber leaves, `disconnect`s. The lifecycle getters are optional for the same reason
+ * `getFDC3Sync?`/`disconnect?` are above: a bare handle may omit them, so the caller probes and
+ * degrades rather than assuming the whole surface exists.
+ */
+export interface Fdc3PrivateChannel {
+  /** CONSUMER side: listen for contexts of a type (`null` = any); resolves to a removable listener. */
+  addContextListener(
+    contextType: string | null,
+    handler: (context: Record<string, unknown>) => void,
+  ): Promise<Fdc3Listener>;
+  /** Push a context to the other end (provider→consumer for data). */
+  broadcast(context: Record<string, unknown>): void;
+  /** PROVIDER side: a consumer added a context listener — it is now demanding data (+1). */
+  onAddContextListener?(handler: (contextType?: string) => void): Fdc3Listener;
+  /** PROVIDER side: a consumer removed its listener — demand −1 (may re-listen later). */
+  onUnsubscribe?(handler: (contextType?: string) => void): Fdc3Listener;
+  /** PROVIDER side: the consumer disconnected entirely (window closed / explicit) — demand −1. */
+  onDisconnect?(handler: () => void): Fdc3Listener;
+  /** CONSUMER side: release the channel (provider-side this fires `onDisconnect`). */
+  disconnect?(): void;
+}
+
 /** The FDC3 2.0 subset consumed by the platform client (listeners) and the router (raises). */
 export interface Fdc3Subset {
   addIntentListener(
@@ -36,7 +65,39 @@ export interface Fdc3Subset {
     context: Record<string, unknown>,
     target?: { appId: string },
   ): Promise<Fdc3IntentResolution>;
+  /**
+   * PROVIDER side: mint a fresh PrivateChannel to hand back as an intent result (the only
+   * handover shape the FDC3 spec gives a PC). Optional — a handle without it leaves an app on
+   * the bus plane for resources (probe-and-degrade). Used only by the resource-stream leg.
+   */
+  createPrivateChannel?(): Promise<Fdc3PrivateChannel>;
 }
+
+/**
+ * The reserved, per-channel intent that carries a demand-driven resource stream. FDC3 intent
+ * names are free-form strings, so suffixing the channelId makes each stream intent unique — the
+ * kernel broker resolves its owner from the registry with no new wire shape (ARCHITECTURE:
+ * "Native resource streaming (Stage 4B)").
+ */
+export const RESOURCE_STREAM_INTENT_PREFIX = 'platform.GetResourceStream:';
+
+/** Build the reserved resource-stream intent name for a channel. */
+export function resourceStreamIntent(channelId: string): string {
+  return `${RESOURCE_STREAM_INTENT_PREFIX}${channelId}`;
+}
+
+/** Recover the channelId a resource-stream intent carries, or `undefined` if it is not one. */
+export function resourceStreamChannelId(intent: string): string | undefined {
+  return intent.startsWith(RESOURCE_STREAM_INTENT_PREFIX)
+    ? intent.slice(RESOURCE_STREAM_INTENT_PREFIX.length)
+    : undefined;
+}
+
+/** contextType of the request context the router raises to open a stream. */
+export const RESOURCE_REQUEST_CONTEXT = 'platform.resource.request';
+
+/** contextType of each data context the provider broadcasts on the PrivateChannel. */
+export const RESOURCE_DATA_CONTEXT = 'platform.resource.data';
 
 /** An OpenFin InteropClient — the handle a `connectSync` yields. Both handle-getters are probed. */
 interface InteropClient {
