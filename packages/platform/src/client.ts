@@ -508,18 +508,44 @@ class PlatformClientImpl implements PlatformClient {
     // BOTH the surface and the listener. Omit `handler` to wire the listener yourself.
     if (spec.handler !== undefined) {
       const handler = spec.handler;
-      this.toolDisposers.set(
-        spec.name,
-        this.interop.intents.addIntentListener(spec.intent, (context, meta) => {
-          const parsed = input.safeParse(context);
-          if (!parsed.success) {
-            throw new PlatformError(ErrorCodes.ValidationFailed, `invalid input for tool ${spec.name}`, {
-              details: { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) },
-            });
-          }
-          return handler(parsed.data as z.infer<In>, meta);
+      // The one validation-then-run body, shared byte-for-byte by both delivery planes so an
+      // intent served over the container's native FDC3 fabric behaves identically to one served
+      // over the bus — same schema check, same PlatformError on a bad context, same handler.
+      const runValidated = (context: unknown, meta: Parameters<IntentHandler>[1]): Promise<unknown> | unknown => {
+        const parsed = input.safeParse(context);
+        if (!parsed.success) {
+          throw new PlatformError(ErrorCodes.ValidationFailed, `invalid input for tool ${spec.name}`, {
+            details: { issues: parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`) },
+          });
+        }
+        return handler(parsed.data as z.infer<In>, meta);
+      };
+
+      const disposeBus = this.interop.intents.addIntentListener(spec.intent, runValidated);
+
+      // Dual-wire: under the container (native fabric attached) the SAME handler is also reachable
+      // over a real fdc3.raiseIntent — no app code change, which is the point. The wire is
+      // fire-and-forget so a slow/failed native attach never delays or breaks the bus registration;
+      // the fdc3 Listener promise is held so the composite disposer can await + unsubscribe it.
+      const native = this.interop.native;
+      const nativeListener = native
+        ? native.fdc3.addIntentListener(spec.intent, (context, metadata) =>
+            runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
+          )
+        : undefined;
+      nativeListener?.catch((err) =>
+        this.log.warn('native intent listener wiring failed; bus path unaffected', {
+          tool: spec.name,
+          err: String(err),
         }),
       );
+
+      this.toolDisposers.set(spec.name, () => {
+        disposeBus();
+        // Await the held promise, then unsubscribe — swallowing errors: teardown must not throw,
+        // and a native wire that never resolved has nothing to unsubscribe.
+        if (nativeListener) void nativeListener.then((l) => l.unsubscribe()).catch(() => undefined);
+      });
     }
   }
 

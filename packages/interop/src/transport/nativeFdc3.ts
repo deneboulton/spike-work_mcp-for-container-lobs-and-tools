@@ -1,0 +1,126 @@
+import { createLogger, type Logger } from '../logger.js';
+import { withTimeout } from '../retry.js';
+import { getOpenFin, isOpenFin } from './openfin.js';
+
+/**
+ * Structural typing for the sliver of OpenFin's Interop/FDC3 surface the native
+ * intent binding uses. Same house rule as {@link ./openfin.ts}: we deliberately do
+ * NOT depend on @openfin/core types — the surface we touch (connect to a broker, get
+ * an FDC3 2.0 handle, add one intent listener, raise one intent) is tiny and stable,
+ * and typing it structurally keeps the container SDK out of the dependency graph.
+ *
+ * OpenFin ships the FDC3 **2.0-level** API (the `on*` function forms; no
+ * `addEventListener`); this subset is exactly what the intent leg needs and nothing more.
+ */
+export interface Fdc3Listener {
+  unsubscribe(): void;
+}
+
+/** Metadata FDC3 2.0 hands an intent listener alongside the context (its `source` is the raiser). */
+export interface Fdc3IntentMetadata {
+  source?: { appId: string; name?: string };
+}
+
+export interface Fdc3IntentResolution {
+  getResult(): Promise<unknown>;
+}
+
+/** The FDC3 2.0 subset consumed by the platform client (listeners) and the router (raises). */
+export interface Fdc3Subset {
+  addIntentListener(
+    intent: string,
+    handler: (context: Record<string, unknown>, metadata?: Fdc3IntentMetadata) => Promise<unknown> | unknown,
+  ): Promise<Fdc3Listener>;
+  raiseIntent(
+    intent: string,
+    context: Record<string, unknown>,
+    target?: { appId: string },
+  ): Promise<Fdc3IntentResolution>;
+}
+
+/** An OpenFin InteropClient — the handle a `connectSync` yields. Both handle-getters are probed. */
+interface InteropClient {
+  getFDC3Sync?(version: string): Fdc3Subset;
+  getFDC3?(version: string): Promise<Fdc3Subset>;
+  disconnect?(): Promise<void>;
+}
+
+interface FinInterop {
+  Interop: {
+    connectSync(brokerUuid: string, options: Record<string, unknown>): InteropClient;
+  };
+}
+
+/**
+ * The attached native fabric: the FDC3 handle the consumer wires against, plus the
+ * broker identity it belongs to. `disconnect` (present only if the runtime exposes it)
+ * lets {@link ./interop.ts}'s `close()` release the interop client. The consumer surface
+ * is deliberately just `fdc3` + `brokerUuid`; disposal is a hidden concern of the owner.
+ */
+export interface NativeFdc3 {
+  fdc3: Fdc3Subset;
+  brokerUuid: string;
+  disconnect?: () => Promise<void>;
+}
+
+/** How long we give the broker to answer before treating it as absent (see below). */
+const CONNECT_TIMEOUT_MS = 3_000;
+
+/**
+ * OPPORTUNISTIC attach to the container's native FDC3 fabric via a kernel-owned interop
+ * broker. Returns `undefined` — never throws — whenever the native fabric isn't there:
+ * not under OpenFin, the broker is unreachable, or no FDC3 handle can be obtained. Absence
+ * is a NORMAL mode (dev/browser, app-direct topology, a bare platform), not an error, so
+ * callers degrade to the bus path on `undefined` rather than handling a rejection.
+ *
+ * The connect is bounded by a timeout because `fin.Interop.connectSync` to a missing broker
+ * can hang OR throw depending on runtime version — both must collapse to `undefined` with a
+ * warning, so a container that happens not to run the kernel broker never wedges an app's boot.
+ */
+export async function attachNativeFdc3(brokerUuid: string, logger?: Logger): Promise<NativeFdc3 | undefined> {
+  const log = logger ?? createLogger('native-fdc3');
+  if (!isOpenFin()) return undefined;
+
+  const fin = getOpenFin() as unknown as Partial<FinInterop>;
+  if (!fin.Interop || typeof fin.Interop.connectSync !== 'function') {
+    log.warn('native fdc3 unavailable: fin.Interop.connectSync is missing');
+    return undefined;
+  }
+
+  try {
+    return await withTimeout(probe(fin as FinInterop, brokerUuid), CONNECT_TIMEOUT_MS, 'native fdc3 attach');
+  } catch (err) {
+    log.warn('native fdc3 attach failed — falling back to the bus plane', { brokerUuid, err: String(err) });
+    return undefined;
+  }
+}
+
+async function probe(fin: FinInterop, brokerUuid: string): Promise<NativeFdc3 | undefined> {
+  const client = fin.Interop.connectSync(brokerUuid, {});
+  let fdc3: Fdc3Subset | undefined;
+  try {
+    fdc3 = await getFdc3Handle(client);
+  } finally {
+    // Half-attached is the leak path: the interop client connected but no FDC3 handle
+    // materialised (or the getter threw). Nobody will ever own this client — `interop.close()`
+    // only releases what `attachNativeFdc3` RETURNED — so release it here.
+    if (!fdc3) await client.disconnect?.().catch(() => undefined);
+  }
+  if (!fdc3) return undefined;
+  return {
+    fdc3,
+    brokerUuid,
+    ...(typeof client.disconnect === 'function' ? { disconnect: () => client.disconnect!() } : {}),
+  };
+}
+
+/**
+ * Probe both handle shapes: newer runtimes expose `getFDC3Sync('2.0')`, older ones only an
+ * async `getFDC3('2.0')`. Prefer the sync form; fall back to the async one; give up if neither
+ * exists (the caller then degrades to the bus plane).
+ */
+async function getFdc3Handle(client: InteropClient): Promise<Fdc3Subset | undefined> {
+  if (typeof client.getFDC3Sync === 'function') return client.getFDC3Sync('2.0');
+  if (typeof client.getFDC3 === 'function') return client.getFDC3('2.0');
+  return undefined;
+}

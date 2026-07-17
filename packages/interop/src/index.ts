@@ -9,6 +9,14 @@ export { BroadcastClient, type ContextListener } from './router/broadcast.js';
 export type { Transport, TransportSession } from './transport/transport.js';
 export { WebSocketTransport, type WebSocketTransportOptions } from './transport/websocket.js';
 export { OpenFinTransport, isOpenFin, getOpenFin } from './transport/openfin.js';
+export {
+  attachNativeFdc3,
+  type NativeFdc3,
+  type Fdc3Subset,
+  type Fdc3Listener,
+  type Fdc3IntentMetadata,
+  type Fdc3IntentResolution,
+} from './transport/nativeFdc3.js';
 export { MemoryHub, MemoryTransport } from './transport/memory.js';
 
 // Protocol

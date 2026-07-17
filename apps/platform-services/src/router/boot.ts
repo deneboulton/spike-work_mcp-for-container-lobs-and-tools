@@ -1,5 +1,8 @@
-import { connectInterop, createLogger, type Interop } from '@platform/interop';
+import { connectInterop, createLogger, isOpenFin, type Interop } from '@platform/interop';
 import { AppDirectory, InteropRouterCore, createDefaultLauncher, type AppLauncher } from '@platform/kernel';
+
+/** The kernel window's uuid — the interop broker the router raises native intents through. */
+const KERNEL_BROKER_UUID = 'platform-kernel';
 
 /**
  * Boots the Interop Router window: one bus seat (`interop-router`), one routing
@@ -27,7 +30,14 @@ export function bootRouter(): Promise<RouterBoot> {
 }
 
 async function boot(): Promise<RouterBoot> {
-  const interop = await connectInterop({ appId: 'interop-router', logger: log });
+  // Under the container, attach to the kernel's native FDC3 fabric so the router delivers
+  // intents over a real fdc3.raiseIntent. Opportunistic and non-fatal: in dev the option is
+  // omitted and `interop.native` stays undefined, so the router uses the bus plane unchanged.
+  const interop = await connectInterop({
+    appId: 'interop-router',
+    logger: log,
+    ...(isOpenFin() ? { nativeBroker: { uuid: KERNEL_BROKER_UUID } } : {}),
+  });
 
   let directory: AppDirectory | undefined;
   try {
@@ -37,7 +47,10 @@ async function boot(): Promise<RouterBoot> {
   }
 
   const launcher = createDefaultLauncher();
-  const router = new InteropRouterCore(interop.bus, launcher, directory, { logger: log });
+  const router = new InteropRouterCore(interop.bus, launcher, directory, {
+    logger: log,
+    ...(interop.native ? { native: interop.native } : {}),
+  });
   router.start();
 
   return { interop, router, launcher, directory };

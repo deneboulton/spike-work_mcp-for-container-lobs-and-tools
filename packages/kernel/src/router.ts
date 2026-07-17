@@ -9,11 +9,13 @@ import {
   TypedEmitter,
   createLogger,
   sleep,
+  withTimeout,
   type AppRegistryEntry,
   type Envelope,
   type IntentRaise,
   type Invocation,
   type Logger,
+  type NativeFdc3,
   type PlatformBus,
   type Unsubscribe,
 } from '@platform/interop';
@@ -31,6 +33,13 @@ export interface InteropRouterOptions {
   progressThrottleMs?: number;
   /** Hard cap on progress frames emitted per invocation. */
   progressMaxUpdates?: number;
+  /**
+   * The container's native FDC3 fabric. When present, intent invocations are delivered over a
+   * real `fdc3.raiseIntent` (brokered by the kernel) instead of a bus `intent.raise`; the data
+   * of the call rides the container's own fabric. Absent (dev/browser, app-direct) → bus path,
+   * byte-identical to today.
+   */
+  native?: NativeFdc3;
   logger?: Logger;
 }
 
@@ -81,6 +90,7 @@ export class InteropRouterCore {
   private readonly launchPollIntervalMs: number;
   private readonly progressThrottleMs: number;
   private readonly progressMaxUpdates: number;
+  private readonly native: NativeFdc3 | undefined;
   private subscription: Unsubscribe | undefined;
 
   constructor(
@@ -98,6 +108,7 @@ export class InteropRouterCore {
     this.launchPollIntervalMs = options?.launchPollIntervalMs ?? 300;
     this.progressThrottleMs = options?.progressThrottleMs ?? 100;
     this.progressMaxUpdates = options?.progressMaxUpdates ?? 20;
+    this.native = options?.native;
   }
 
   start(): void {
@@ -256,10 +267,22 @@ export class InteropRouterCore {
     if (typeof invocation.payload !== 'object' || invocation.payload === null || Array.isArray(invocation.payload)) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'intent invocation payload must be a JSON object');
     }
+    const context = { ...(invocation.payload as Record<string, unknown>), type: invocation.contextType };
+
+    // Native plane: deliver over a REAL fdc3.raiseIntent, brokered by the kernel, landing on
+    // the app's real intent listener. The bus never carries this call's data — only its
+    // control/registration rode the bus. Targeting is by appId only (our manifests set
+    // uuid === appId); the invocation's instanceId has no native mapping in this batch.
+    if (this.native) {
+      this.activity('raise', `${invocation.intent} → ${target.appId} (native fdc3)`);
+      progress.report(`raising ${invocation.intent} → ${target.appId} (native)`);
+      return this.raiseNative(invocation.intent, context, target.appId, deadline);
+    }
+
     const raise: IntentRaise = {
       type: 'intent.raise',
       intent: invocation.intent,
-      context: { ...(invocation.payload as Record<string, unknown>), type: invocation.contextType },
+      context,
       target,
     };
     this.activity('raise', `${invocation.intent} → ${target.appId}/${target.instanceId.slice(0, 8)}`);
@@ -267,6 +290,33 @@ export class InteropRouterCore {
     return this.bus.request(Topics.intent(invocation.intent), raise, {
       timeoutMs: this.remaining(deadline),
     });
+  }
+
+  /**
+   * Deliver an intent over the container's native FDC3 fabric and unwind its result. The raise
+   * and `getResult()` are raced against the remaining deadline so a slow app surfaces as a clean
+   * TIMEOUT rather than a hang; any thrown fault maps through the platform's error taxonomy
+   * (`IntentResolution.getResult()` is thinner than ours, so we normalise at this seam).
+   */
+  private async raiseNative(
+    intent: string,
+    context: Record<string, unknown>,
+    appId: string,
+    deadline: number,
+  ): Promise<unknown> {
+    const native = this.native!;
+    try {
+      return await withTimeout(
+        (async () => {
+          const resolution = await native.fdc3.raiseIntent(intent, context, { appId });
+          return resolution.getResult();
+        })(),
+        this.remaining(deadline),
+        `native raiseIntent ${intent} → ${appId}`,
+      );
+    } catch (err) {
+      throw PlatformError.from(err);
+    }
   }
 
   private async queryHandlers(

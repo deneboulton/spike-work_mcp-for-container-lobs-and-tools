@@ -206,6 +206,13 @@ client.registerIntentTool({
   If your handler doesn't answer in time the call fails as a structured error — never a
   hang.
 
+> **Under the container, the same `handler` is ALSO reachable over native FDC3** — no app
+> code change. In kernel topology under OpenFin, the platform wires your intent listener
+> onto the container's own FDC3 fabric as well as the bus, and the router delivers the call
+> over a real `fdc3.raiseIntent`. Your handler runs behind the identical validation and
+> returns the identical result; you can't tell which plane delivered it, and that's the
+> point — you write the handler once and the platform picks the best available transport.
+
 **Stop here** if the agent's call needs to act on screen but you don't yet need to hand
 structured data back for it to reason over. The desks' `create-fx-order` is this method at
 full scale (it also declares an output schema, returns a deferred result, and attaches a

@@ -111,9 +111,13 @@ public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceI
         var iab = RequireIab();
         try
         {
-            // Publish the serialized element so the adapter's own serializer settings
-            // can never diverge from the platform's camelCase wire contract.
-            iab.Publish(envelope.Topic, PlatformJson.ToElement(envelope));
+            // The adapter's only surface is Publish(string, object), and it funnels the
+            // message through JsonValue.Create — which rejects JsonElement objects/arrays
+            // AND JsonNodes outright. So hand it a plain CLR tree built from the
+            // platform-serialized envelope: dictionary KEYS are exempt from any naming
+            // policy the adapter's serializer might apply, so the platform's camelCase
+            // wire contract survives whatever options serialize the value later.
+            iab.Publish(envelope.Topic, ToPlainTree(PlatformJson.ToElement(envelope)));
             return Task.CompletedTask;
         }
         catch (Exception ex)
@@ -140,6 +144,22 @@ public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceI
             }
         }
     }
+
+    /// <summary>
+    /// JsonElement → plain CLR tree (Dictionary/List/primitives) for the adapter's
+    /// Publish. Numbers keep integer identity where they have it so counters and ids
+    /// don't round-trip as floats.
+    /// </summary>
+    private static object? ToPlainTree(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Object => element.EnumerateObject().ToDictionary(p => p.Name, p => ToPlainTree(p.Value)),
+        JsonValueKind.Array => element.EnumerateArray().Select(ToPlainTree).ToList(),
+        JsonValueKind.String => element.GetString(),
+        JsonValueKind.Number => element.TryGetInt64(out var integer) ? integer : element.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
 
     private void OnIabMessage(string topic, JsonElement message)
     {

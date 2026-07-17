@@ -14,6 +14,8 @@ import {
   type AppRegistryEntry,
   type CapabilityRegistration,
   type Envelope,
+  type Fdc3Subset,
+  type NativeFdc3,
   type RegistrationAck,
 } from '@platform/interop';
 import { AppDirectory } from '../src/appDirectory.js';
@@ -723,5 +725,162 @@ describe('ingress → router → app', () => {
     });
 
     expect(result).toEqual({ echoed: { pair: 'EURUSD' } });
+  });
+});
+
+describe('router native FDC3 delivery', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const c of cleanups.splice(0)) await c();
+  });
+
+  /**
+   * In-memory stand-in for the container's native FDC3 fabric as the ROUTER uses it:
+   * `raiseIntent` records the call and returns a resolution whose `getResult()` yields a
+   * configurable result after an optional delay (the delay lets us exercise the deadline).
+   */
+  class FakeNativeFdc3 implements NativeFdc3 {
+    readonly brokerUuid = 'platform-kernel';
+    readonly raises: Array<{ intent: string; context: Record<string, unknown>; target?: { appId: string } }> = [];
+    result: unknown = { status: 'QUOTED' };
+    resultDelayMs = 0;
+
+    readonly fdc3: Fdc3Subset = {
+      addIntentListener: () => Promise.resolve({ unsubscribe: () => undefined }),
+      raiseIntent: (intent, context, target) => {
+        this.raises.push({ intent, context, ...(target ? { target } : {}) });
+        return Promise.resolve({
+          getResult: async () => {
+            if (this.resultDelayMs) await wait(this.resultDelayMs);
+            return this.result;
+          },
+        });
+      },
+    };
+  }
+
+  const noLauncher: AppLauncher = {
+    name: 'fail',
+    launch: () => Promise.reject(new Error('launcher should not be used in this test')),
+  };
+
+  async function harness(native?: NativeFdc3, defaultTimeoutMs = 900) {
+    const hub = new MemoryHub();
+    const kernelBus = bus(hub, 'platform-kernel');
+    await kernelBus.start();
+    const kernel = new KernelControlPlane(kernelBus, { helloIntervalMs: 60_000, sweepIntervalMs: 60_000 });
+    kernel.start();
+
+    const routerBus = bus(hub, 'interop-router');
+    await routerBus.start();
+    const router = new InteropRouterCore(routerBus, noLauncher, undefined, {
+      defaultTimeoutMs,
+      hopMarginMs: 50,
+      progressThrottleMs: 0,
+      ...(native ? { native } : {}),
+    });
+    router.start();
+
+    const satellite = bus(hub, 'mcp-bridge');
+    await satellite.start();
+
+    // A live app so the kernel reports it as a handler. It also serves the intent over the BUS:
+    // under native delivery that listener is never consulted (the fabric carries the call), but
+    // it lets the no-native case prove the bus plane still works unchanged.
+    const app = bus(hub, 'fx-sales', 'sales-1');
+    await app.start();
+    app.handleRequests(Topics.intent('CreateFxOrder'), (payload) => {
+      const raise = IntentRaiseSchema.parse(payload);
+      if (raise.target && raise.target.appId !== 'fx-sales') return IGNORE_REQUEST;
+      return { status: 'QUOTED' };
+    });
+    await app.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-sales', 'sales-1'),
+    });
+
+    cleanups.push(async () => {
+      router.stop();
+      kernel.stop();
+      await routerBus.close();
+      await kernelBus.close();
+      await satellite.close();
+      await app.close();
+    });
+    return { satellite };
+  }
+
+  it('delivers a targeted intent over native raiseIntent and unwinds getResult()', async () => {
+    const native = new FakeNativeFdc3();
+    native.result = { status: 'QUOTED', rate: 1.234 };
+    const { satellite } = await harness(native);
+
+    const result = await satellite.request(KernelTopics.kernelIngress, {
+      type: 'kernel.ingress',
+      invocation: {
+        type: 'intent',
+        intent: 'CreateFxOrder',
+        contextType: 'demo.fx.order',
+        payload: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000 },
+        target: { appId: 'fx-sales' },
+        timeoutMs: 900,
+      },
+    });
+
+    // The result came back from the native resolution, not a bus handler.
+    expect(result).toEqual({ status: 'QUOTED', rate: 1.234 });
+    expect(native.raises).toHaveLength(1);
+    // Targeted by appId only, and the FDC3 context type was stamped onto the tool arguments.
+    expect(native.raises[0]).toEqual({
+      intent: 'CreateFxOrder',
+      context: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000, type: 'demo.fx.order' },
+      target: { appId: 'fx-sales' },
+    });
+  });
+
+  it('without native, the router uses the bus plane (native fabric untouched)', async () => {
+    const native = new FakeNativeFdc3();
+    // Pass NO native to the router; the fake is only here to prove it is never called.
+    const { satellite } = await harness(undefined);
+
+    const result = await satellite.request(KernelTopics.kernelIngress, {
+      type: 'kernel.ingress',
+      invocation: {
+        type: 'intent',
+        intent: 'CreateFxOrder',
+        contextType: 'demo.fx.order',
+        payload: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000 },
+        target: { appId: 'fx-sales' },
+        timeoutMs: 900,
+      },
+    });
+
+    // The registered app's bus intent listener answered; the native fabric saw nothing.
+    expect(result).toEqual({ status: 'QUOTED' });
+    expect(native.raises).toHaveLength(0);
+  });
+
+  it('maps a native raise that overruns the deadline to a Timeout PlatformError', async () => {
+    const native = new FakeNativeFdc3();
+    native.resultDelayMs = 5_000; // never resolves within the invocation budget
+    const { satellite } = await harness(native, 400);
+
+    await expect(
+      satellite.request(
+        KernelTopics.kernelIngress,
+        {
+          type: 'kernel.ingress',
+          invocation: {
+            type: 'intent',
+            intent: 'CreateFxOrder',
+            contextType: 'demo.fx.order',
+            payload: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000 },
+            target: { appId: 'fx-sales' },
+            timeoutMs: 400,
+          },
+        },
+        { timeoutMs: 2_000 },
+      ),
+    ).rejects.toMatchObject({ code: ErrorCodes.Timeout });
   });
 });
