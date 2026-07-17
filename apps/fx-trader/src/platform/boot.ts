@@ -1,5 +1,5 @@
 import { connectPlatform, deferredResult, type PlatformClient } from '@platform/platform';
-import { createLogger, ErrorCodes, isPlatformError, setLogLevel, type Icon } from '@platform/interop';
+import { createLogger, ErrorCodes, isOpenFin, isPlatformError, setLogLevel, type Icon } from '@platform/interop';
 import {
   BLOTTER_CHANNEL,
   BLOTTER_URI,
@@ -56,6 +56,9 @@ async function boot(): Promise<PlatformClient> {
     appTitle: 'FX Trader — Desk 7',
     busUrl: (import.meta.env['VITE_BUS_URL'] as string | undefined) ?? 'ws://localhost:7346/bus',
     logger: log,
+    // Under the container, let this desk's intent handlers ALSO be reachable over native FDC3
+    // (via the kernel broker) — no handler change. Omitted in dev so the option has no effect.
+    ...(isOpenFin() ? { nativeBroker: { uuid: 'platform-kernel' } } : {}),
   });
 
   update({ busState: client.interop.bus.currentState, transportName: client.interop.transportName });

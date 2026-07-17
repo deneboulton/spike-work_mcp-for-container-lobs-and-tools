@@ -1,5 +1,5 @@
-import { connectInterop, createLogger, type Interop } from '@platform/interop';
-import { AppDirectory, KernelControlPlane } from '@platform/kernel';
+import { connectInterop, createLogger, getOpenFin, isOpenFin, type Interop, type Logger } from '@platform/interop';
+import { AppDirectory, KernelControlPlane, createKernelInteropOverride } from '@platform/kernel';
 
 /**
  * Boots the kernel window: one bus seat (`platform-kernel`), one control plane.
@@ -28,7 +28,49 @@ export function bootKernel(): Promise<KernelBoot> {
   return bootPromise;
 }
 
+/**
+ * Structural view of `fin.Platform.init` — same "no @openfin/core dependency" stance as the
+ * bus transport. The `interopOverride` shape is exactly what {@link createKernelInteropOverride}
+ * returns, so the sanctioned broker `any` stays confined to that factory, not this boot code.
+ */
+interface FinPlatform {
+  Platform: {
+    init(options: { interopOverride: ReturnType<typeof createKernelInteropOverride> }): Promise<unknown>;
+  };
+}
+
+/**
+ * Install the kernel as the container's interop broker. Under OpenFin this window is the
+ * platform provider, so it owns `handleFiredIntent` — the native intent ingress. Guarded on
+ * two levels: only under OpenFin at all, and `fin.Platform.init` THROWS when the window is not
+ * a platform provider (dev browser, a classic-app manifest), which we catch and log — the
+ * kernel's bus-plane duties are unaffected, and apps simply stay on the bus delivery path.
+ */
+async function installInteropBroker(logger: Logger): Promise<void> {
+  if (!isOpenFin()) return;
+  const fin = getOpenFin() as unknown as Partial<FinPlatform>;
+  if (!fin.Platform || typeof fin.Platform.init !== 'function') {
+    logger.warn('fin.Platform.init unavailable — native intent brokering disabled');
+    return;
+  }
+  try {
+    await fin.Platform.init({
+      interopOverride: createKernelInteropOverride({ onActivity: (text) => logger.info(text) }),
+    });
+    logger.info('kernel interop broker installed — native intent ingress active');
+  } catch (err) {
+    logger.warn('fin.Platform.init failed (window is not a platform provider) — native intent brokering disabled', {
+      err: String(err),
+    });
+  }
+}
+
 async function boot(): Promise<KernelBoot> {
+  // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
+  // a bare platform's handleFiredIntent is unimplemented, so this is the prerequisite for the
+  // native path, but its absence just leaves the bus plane in charge.
+  await installInteropBroker(log);
+
   const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
 
   let directory: AppDirectory | undefined;

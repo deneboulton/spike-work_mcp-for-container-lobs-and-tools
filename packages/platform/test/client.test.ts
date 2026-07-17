@@ -12,6 +12,7 @@ import {
   type CapabilityRegistration,
   type RegistrationAck,
 } from '@platform/interop';
+import type { Fdc3Listener, Fdc3Subset, NativeFdc3 } from '@platform/interop';
 import {
   connectPlatform,
   templateCompletionTopic,
@@ -24,6 +25,50 @@ setLogLevel('error');
 
 function wait(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * In-memory stand-in for the container's native FDC3 fabric. `addIntentListener` records
+ * handlers so a test can fire an intent as the kernel broker would; `fire` mirrors the
+ * FDC3 2.0 shape (context + `{ source: { appId } }` metadata). It is attached onto a live
+ * client's `interop.native` — the least invasive honest seam, since that is exactly the
+ * property `connectInterop` sets when a real broker is reachable.
+ */
+class FakeNativeFdc3 implements NativeFdc3 {
+  readonly brokerUuid = 'platform-kernel';
+  private readonly handlers = new Map<
+    string,
+    (context: Record<string, unknown>, metadata?: { source?: { appId: string } }) => Promise<unknown> | unknown
+  >();
+  readonly unsubscribed: string[] = [];
+
+  readonly fdc3: Fdc3Subset = {
+    addIntentListener: (intent, handler): Promise<Fdc3Listener> => {
+      this.handlers.set(intent, handler);
+      return Promise.resolve({
+        unsubscribe: () => {
+          this.handlers.delete(intent);
+          this.unsubscribed.push(intent);
+        },
+      });
+    },
+    raiseIntent: () => Promise.reject(new Error('raiseIntent is the router path, not exercised here')),
+  };
+
+  has(intent: string): boolean {
+    return this.handlers.has(intent);
+  }
+
+  /**
+   * Deliver a context to the wired native handler, as the kernel broker would. Always returns a
+   * promise (the real fabric awaits the handler), so a synchronous validation throw surfaces as
+   * a rejection rather than a synchronous throw.
+   */
+  fire(intent: string, context: Record<string, unknown>, raisedByAppId = 'agent-app'): Promise<unknown> {
+    const handler = this.handlers.get(intent);
+    if (!handler) throw new Error(`no native handler wired for ${intent}`);
+    return Promise.resolve().then(() => handler(context, { source: { appId: raisedByAppId } }));
+  }
 }
 
 /** Minimal in-memory stand-in for the .NET bridge's control-plane behaviour. */
@@ -268,6 +313,107 @@ describe('PlatformClient registration', () => {
     await expect(bridge.bus.request(Topics.intent('SetBanner'), raise, { timeoutMs: 100 })).rejects.toMatchObject({
       code: 'TIMEOUT',
     });
+  });
+
+  it('serves a spec intent handler over the native fabric with the SAME validation', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    // Attach the native fabric before registering, mirroring connectInterop wiring it at connect.
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    let reached = 0;
+    client.registerIntentTool({
+      name: 'set-banner',
+      description: 'banner',
+      input: z.object({ text: z.string().min(1) }),
+      intent: 'SetBanner',
+      contextType: 'demo.banner',
+      handler: ({ text }, meta) => {
+        reached++;
+        return { shown: text, raisedBy: meta.raisedBy };
+      },
+    });
+    await client.whenRegistered();
+    // addIntentListener resolves on a microtask; let the native wire settle.
+    await wait(5);
+    expect(native.has('SetBanner')).toBe(true);
+
+    // A native fire lands on the same handler; raisedBy comes from the FDC3 source appId.
+    await expect(native.fire('SetBanner', { type: 'demo.banner', text: 'hi' }, 'mcp-agent')).resolves.toEqual({
+      shown: 'hi',
+      raisedBy: 'mcp-agent',
+    });
+    expect(reached).toBe(1);
+
+    // A bad context is rejected by the SAME schema check and never reaches the handler.
+    await expect(native.fire('SetBanner', { type: 'demo.banner', text: '' })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+    expect(reached).toBe(1);
+  });
+
+  it('unregisterTool unwires BOTH the bus and native intent listeners', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    client.registerIntentTool({
+      name: 'set-banner',
+      description: 'banner',
+      input: z.object({ text: z.string().min(1) }),
+      intent: 'SetBanner',
+      contextType: 'demo.banner',
+      handler: ({ text }) => ({ shown: text }),
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    // Both planes are live: the bus raise resolves and the native handler is wired.
+    const raise = { type: 'intent.raise', intent: 'SetBanner', context: { type: 'demo.banner', text: 'hi' } };
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), raise)).resolves.toEqual({ shown: 'hi' });
+    expect(native.has('SetBanner')).toBe(true);
+
+    client.unregisterTool('set-banner');
+    await client.whenRegistered();
+    await wait(5);
+
+    // Bus listener gone (raise times out) AND the native listener was unsubscribed.
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), raise, { timeoutMs: 100 })).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+    expect(native.has('SetBanner')).toBe(false);
+    expect(native.unsubscribed).toContain('SetBanner');
+  });
+
+  it('without a native fabric, an intent tool wires only the bus path (no change)', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    expect(client.interop.native).toBeUndefined();
+    expect(() =>
+      client.registerIntentTool({
+        name: 'set-banner',
+        description: 'banner',
+        input: z.object({ text: z.string().min(1) }),
+        intent: 'SetBanner',
+        contextType: 'demo.banner',
+        handler: ({ text }) => ({ shown: text }),
+      }),
+    ).not.toThrow();
+    await client.whenRegistered();
+
+    const raise = { type: 'intent.raise', intent: 'SetBanner', context: { type: 'demo.banner', text: 'hi' } };
+    await expect(bridge.bus.request(Topics.intent('SetBanner'), raise)).resolves.toEqual({ shown: 'hi' });
   });
 
   it('defaults an omitted input to the empty object schema', async () => {

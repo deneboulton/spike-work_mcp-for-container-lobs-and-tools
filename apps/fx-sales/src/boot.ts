@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
-import { createLogger, type Icon } from '@platform/interop';
+import { createLogger, isOpenFin, type Icon } from '@platform/interop';
 import { CreateFxOrderResult } from '@demo/fx-contracts';
 import { appendRfq, getState, subscribe, update, type Rfq } from './store.js';
 
@@ -84,6 +84,9 @@ async function boot(): Promise<PlatformClient> {
     appTitle: 'FX Sales — Desk 4',
     busUrl: (import.meta.env['VITE_BUS_URL'] as string | undefined) ?? 'ws://localhost:7346/bus',
     logger: log,
+    // Under the container, this desk's intent handler is ALSO reachable over native FDC3 via
+    // the kernel broker — no handler change. Omitted in dev so the option has no effect.
+    ...(isOpenFin() ? { nativeBroker: { uuid: 'platform-kernel' } } : {}),
   });
 
   update({ busState: client.interop.bus.currentState, transportName: client.interop.transportName });

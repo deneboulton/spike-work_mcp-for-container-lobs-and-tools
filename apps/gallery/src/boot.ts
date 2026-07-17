@@ -1,5 +1,5 @@
 import { connectPlatform, type PlatformClient } from '@platform/platform';
-import { createLogger } from '@platform/interop';
+import { createLogger, isOpenFin } from '@platform/interop';
 import { pushActivity, update } from './store.js';
 import { registerAllRungs } from './rungs/index.js';
 import { resolveConfirmation } from './rungs/rung8-deferred-result.js';
@@ -32,6 +32,9 @@ async function boot(): Promise<PlatformClient> {
     appTitle: 'Capability Gallery',
     busUrl: (import.meta.env['VITE_BUS_URL'] as string | undefined) ?? 'ws://localhost:7346/bus',
     logger: log,
+    // Under the container, the gallery's rung-2 intent handler is ALSO reachable over native
+    // FDC3 via the kernel broker — no rung change. Omitted in dev so the option has no effect.
+    ...(isOpenFin() ? { nativeBroker: { uuid: 'platform-kernel' } } : {}),
   });
 
   update({ busState: client.interop.bus.currentState, transportName: client.interop.transportName });

@@ -140,6 +140,54 @@ that delta is the `IInvocationDispatcher` seam (`Direct` vs `KernelIngress`), an
 inner deadlines nest (caller > kernel > router > app) so the most specific timeout
 error wins the race back.
 
+## Native intent delivery (kernel topology, under OpenFin — Stage 4A)
+
+What to notice: the bus carries **control and registration**; the **data** of the call
+rides the container's own fabric. Everything up to the router is identical to the tool
+call above — the same ingress, the same liveness query — but the router's last hop is a
+real `fdc3.raiseIntent` instead of a bus `intent.raise`. It is brokered by the kernel's
+`interopOverride` (`handleFiredIntent` → `setIntentTarget`, targeting by `appId`; no
+resolver dialog), and it lands on a **real FDC3 intent listener** the platform API wired
+from the same `handler` on the tool spec — so the app is byte-identical to bus mode. The
+router normalises `IntentResolution.getResult()` and any fault through `PlatformError`, so
+validation and the structured error taxonomy stay ours. Dev/browser and app-direct never
+take this path (`interop.native` is undefined) — they are unchanged.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel (interop broker)
+    participant R as Interop Router
+    participant App as fx-sales (real fdc3 listener)
+
+    MCP->>B: tools/call create-fx-order {…, targetAppId: fx-sales}
+    Note over B: validate args against inputSchema (bus/control plane)
+    B->>K: kernel.ingress {invocation} [bus]
+    K->>R: router.route {invocation} [bus]
+    R->>K: kernel.query.handlers {intent} [bus]
+    K-->>R: {handlers: [fx-sales/instance]}
+    Note over R: interop.native present →<br/>deliver over the container fabric, target by appId
+    R->>K: fdc3.raiseIntent(CreateFxOrder, {…, type: contextType}, {appId: fx-sales})
+    Note over K: handleFiredIntent → setIntentTarget({uuid: appId, name: appId})<br/>no resolver UI — programmatic
+    K->>App: fired intent delivered to the app's addIntentListener
+    Note over App: SAME validate-then-run handler as the bus path
+    App-->>K: IntentResolution
+    K-->>R: getResult() → structured result
+    Note over R: normalise result / faults through PlatformError (deadline-raced)
+    R-->>K: response [bus]
+    K-->>B: response [bus]
+    Note over B: validate structured against outputSchema
+    B-->>MCP: CallToolResult
+```
+
+Targeting is by `appId` only in this batch (our manifests set uuid === appId); an
+invocation's `instanceId` has no native mapping yet, so a specific-instance target falls
+back to the app-level fabric. The kernel window is a platform *provider* (headless) whose
+`interopOverride` is the one broker every raise passes through — the same choke point the
+bus ingress gate is, now container-native.
+
 ## Launch-on-intent (latent capability)
 
 What to notice: the app registry is a routing *hint*, never a contract — after

@@ -223,37 +223,59 @@ registration-methods point of view.
   SVG sanitization stays the rendering client's job). Migrate all in-repo apps
   to the cleaner API in the same change; typecheck is the acceptance proof.
 
-## Stage 4 candidates (not committed — recorded for deliberation)
+## Stage 4: native container interop as the delivery plane (committed 2026-07-17)
 
-> Open design thinking that feeds these lives in **ARCHITECTURE.md → "Design
-> feedback (open — awaiting a decision)"** — read that section first; it is the
-> queue this list draws from.
+Dene's proposal (2026-07-12), committed after the channel-lifecycle spike: app
+teams keep using the container's own intents/channels for invocation/data; the
+platform API's registration surface is unchanged (the hardened `handler`-on-spec
+API is what makes the swap invisible to apps); the kernel/router owns brokering,
+crash translation, and attestation. Standing constraints (ARCHITECTURE Design
+feedback #1): schema validation, the error taxonomy, and result conventions stay
+ours; the satellite never speaks FDC3; live registration stays authoritative;
+MCP-originated raises resolve programmatically (no resolver UI). Spike evidence:
+[docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md) —
+neither channel primitive detects ungraceful death (entity-lifecycle semantics;
+a killed renderer stays a counted connection for the whole ~60s observation
+window); the runtime's `view-crashed` fires in ~12ms; a bare platform cannot
+route intents (`handleFiredIntent` unimplemented), so kernel-as-broker is a
+prerequisite. Prototype on PrivateChannels (listener-granular demand) with
+kernel-side attestation at handover.
+
+- [x] **4A — Native intent delivery** (done 2026-07-17). The kernel becomes an OpenFin *platform
+  provider* whose `interopOverride` broker implements `handleFiredIntent`
+  (honour the explicit `AppIdentifier` target via `setIntentTarget`; no target →
+  fail fast, never a resolver UI). The router's `raise()` seam gains a native
+  binding: when a native FDC3 fabric is attached, deliver via
+  `fdc3.raiseIntent(intent, context, { appId })` instead of the bus intent
+  topic. The platform client opportunistically attaches to the broker
+  (`fin.Interop.connectSync` → FDC3 2.0 handle) and wires each
+  `handler`-carrying intent-tool spec as a REAL fdc3 intent listener alongside
+  the bus listener — same validation, same disposer; apps cannot tell which
+  plane delivered. Dev/browser and app-direct modes byte-identical (no broker →
+  bus only; attach failure is non-fatal). No wire-schema changes. Verified live
+  under real OpenFin in kernel topology: MCP `create-fx-order` → router raise
+  "(native fdc3)" → kernel broker `setIntentTarget` → desk's spec-wired fdc3
+  listener ("AGENT REQUEST VIA NATIVE") → PENDING_APPROVAL → Approve → FILLED;
+  bus-plane regression (dev browser, kernel topology) byte-identical; 107
+  vitest + 132 xunit. Rode along: fixed the .NET OpenFin transport's publish
+  (adapter 44.146.0 funnels messages through `JsonValue.Create`, which rejects
+  JsonElement/JsonNode — envelopes now publish as a plain CLR tree, keys immune
+  to serializer naming policy), broken since the adapter bump.
+- [ ] **4B — PrivateChannel resources.** The demand-driven resource lifecycle
+  over FDC3 PrivateChannels: provider side minted at intent handover, kernel
+  as the aggregate consumer for MCP demand (bridge stays the only
+  subscriber-count authority the MCP side sees), crash translation via
+  `view-crashed` → entity destroy → primitives release (the spike's finding 3).
+- [ ] **4C — Lifecycle liveness + attested registration.** `view-crashed` /
+  `view-destroyed` / `window-not-responding` as eviction triggers replacing
+  heartbeat/TTL under OpenFin; registration provenance — the kernel checks a
+  registering app's claimed appId against its container-attested identity.
+
+## Stage 4+ candidates (not committed — recorded for deliberation)
 
 - [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** When the 2026-07-28
   revision finals: the order ticket rendered *inside* the MCP client. (Carried from
-  the Stage 3 migration-watch item.)
-- [ ] **Native container interop as the delivery plane — design note + spike.**
-  Dene's proposal (2026-07-12): app teams use the container's own intents/context
-  channels for invocation/data; the platform API reduces to *schema registration*,
-  and the registered contract is what the kernel shares with the .NET satellite.
-  Assessment recorded in ARCHITECTURE.md Design feedback #1 (delivery plane swaps;
-  registration/control plane — validation, error taxonomy, liveness, launch — stays
-  ours; satellite never speaks FDC3). **Spike first**: the demand-driven resource
-  lifecycle — compare FDC3 PrivateChannels (`onAddContextListener`/`onUnsubscribe`,
-  portable) against OpenFin Channels (`onConnection`/`onDisconnection` with
-  per-client identity, proprietary) — the one mapping with a real unknown.
-  **Spike run 2026-07-16** (note + findings:
-  [docs/spikes/resource-lifecycle-channels.md](docs/spikes/resource-lifecycle-channels.md);
-  harness + captured evidence: `spikes/channel-lifecycle/`): the unknown is
-  answered — *neither* primitive detects ungraceful consumer death (both key off
-  entity lifecycle; a killed renderer stays a counted connection for the whole ~60s observation window), while
-  the runtime's `view-crashed` fires within ~12ms and destroying the entity
-  releases both primitives instantly. So crash translation is kernel machinery
-  regardless of primitive, and a bare platform can't route intents at all
-  (`handleFiredIntent` unimplemented — the kernel-as-broker idea is a
-  prerequisite, not polish). Spike recommendation if this candidate proceeds:
-  prototype on PrivateChannels (listener-granular demand) with kernel-side
-  attestation at handover. Go/no-go stays with Dene. The wider
+  the Stage 3 migration-watch item.) The wider
   OpenFin feature mapping (attested identity, interop-broker override, lifecycle
   liveness, manifest intents as launch directory, snapshots for compound launch) is
   in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an

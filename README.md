@@ -408,9 +408,21 @@ npm run openfin:kernel         # launches kernel, router, then fx-trader
 ```
 
 Apps detect `window.fin` and ride the InterApplicationBus instead of the WebSocket —
-no code changes, same protocol, same MCP surface. The kernel/router manifests show
-their windows for the demo; production would set `autoShow: false` (they are the
-container's hidden infrastructure).
+no code changes, same protocol, same MCP surface. The kernel manifest is now a
+**platform** manifest: the kernel runs as a headless platform provider (`autoShow:
+false`) so it can install the interop broker; the router still shows its window for
+the demo.
+
+**Native intent delivery (kernel mode, container only).** Under OpenFin the kernel
+installs an `interopOverride` broker, and the router delivers intents over a real
+`fdc3.raiseIntent` rather than the bus. To watch it: run `npm run openfin:kernel`,
+connect your MCP client, and call `create-fx-order` with `"targetAppId": "fx-trader"`.
+The router window's activity feed shows the raise as **`CreateFxOrder → fx-trader
+(native fdc3)`** — the bus carried only registration and control; the call's data rode
+the container's own FDC3 fabric onto the desk's real intent listener, and the desk
+behaves exactly as it does over the bus. In the dev-browser kernel demo the same call
+shows the bus raise line instead (`interop.native` is undefined there) — the app code
+is identical either way.
 
 Health/introspection: `GET /healthz`, `GET /readyz` (transport, topology, registered
 apps, launchable apps, MCP sessions).

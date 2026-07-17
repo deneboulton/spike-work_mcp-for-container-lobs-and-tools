@@ -1,23 +1,22 @@
 {
   "$schema": "https://developer.openfin.co/schemas/app.json",
-  "startup_app": {
+  "platform": {
     "uuid": "platform-kernel",
-    "name": "Platform Kernel",
-    "url": "http://localhost:5175/kernel.html",
-    "autoShow": true,
-    "defaultWidth": 980,
-    "defaultHeight": 560,
-    "defaultTop": 40,
-    "defaultLeft": 40,
-    "backgroundColor": "#0c0d12",
-    "contextMenu": true
+    "providerUrl": "http://localhost:5175/kernel.html",
+    "autoShow": false,
+    "defaultViewOptions": {
+      "fdc3InteropApi": "2.0"
+    }
+  },
+  "snapshot": {
+    "windows": []
   },
   "runtime": {
     "version": "stable"
   },
   "shortcut": {
     "company": "MCP Demo",
-    "description": "Always-on container kernel: registration authority + validated satellite ingress. Hidden (autoShow: false) in production; shown here so the demo is watchable.",
+    "description": "Always-on container kernel: registration authority, validated satellite ingress, and the native FDC3 interop broker (handleFiredIntent). As a platform PROVIDER the kernel logic runs in the hidden provider window (autoShow: false) — the production posture, and required so fin.Platform.init can install the interop override. The snapshot opens no windows: a second window at kernel.html would spawn a SECOND kernel.",
     "name": "Platform Kernel"
   }
 }

@@ -62,6 +62,18 @@ recorded with the why). Nothing here is a bug.
    (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
    regression from fail-fast-with-candidates).
 
+   **Status — the intent leg is BUILT (Stage 4A).** Native FDC3 delivery for intent
+   tools now exists (see the decision note "Native intent delivery (Stage 4A)" below):
+   under the container the router delivers an intent invocation over a real
+   `fdc3.raiseIntent` brokered by the kernel, landing on a real intent listener the
+   platform API wired from the app's tool spec — dev/browser and app-direct stay
+   byte-identical. Feedback #1 stays OPEN only for what remains: demand-driven
+   resources over PrivateChannels (4B), lifecycle-as-liveness / attested identity
+   (4C), and the wider "reduce the API to schema registration" question. The four
+   things native interop does not provide (schema validation, a structured
+   result/error convention, demand-driven resources, the satellite staying outside
+   the fabric) are unchanged and still ours.
+
    *Making more of OpenFin for the MCP linking* (added on request, 2026-07-12) —
    what the container itself offers each layer of the linking, beyond delivery:
 
@@ -125,6 +137,45 @@ recorded with the why). Nothing here is a bug.
    Schema) and is a real Stage 4+ item.
 
 ### Decided (moved out of the queue)
+
+- **Native intent delivery (Stage 4A)** (decided 2026-07-17). Under OpenFin in kernel
+  topology, an intent invocation is delivered over the container's OWN fabric — a real
+  `fdc3.raiseIntent` — not our bus. The shape: the kernel window is a platform provider
+  and installs an `interopOverride` broker (`createKernelInteropOverride`), so every
+  `raiseIntent` fires at `handleFiredIntent`, which targets the addressed app
+  programmatically (`setIntentTarget`) and never shows a resolver. The Interop Router,
+  when it has attached to that broker (`interop.native`), swaps its raise binding from
+  `bus.request(intent.raise)` to `native.fdc3.raiseIntent(...).getResult()`; the platform
+  API, when `interop.native` is present, wires a SECOND listener from the same tool spec
+  via `native.fdc3.addIntentListener` with the identical validate-then-run body. So an
+  app's `handler` is reachable over both planes with no app code change — the point of the
+  hardened handler-on-spec API is exactly that it lets the plane be swapped underneath.
+
+  Why the broker override is a PREREQUISITE, not polish: a bare OpenFin platform's
+  `handleFiredIntent` is unimplemented, so without the override every raiseIntent rejects
+  (spike, docs/spikes/resource-lifecycle-channels.md). Why the attach is OPPORTUNISTIC:
+  the native fabric's absence is a normal mode (dev browser, app-direct, a container not
+  running the kernel broker), so `attachNativeFdc3` returns `undefined` rather than
+  throwing, and every consumer degrades to the bus plane — a failed or missing native wire
+  can never break registration or boot. Identity mapping: our manifests set uuid === appId
+  and a classic-app connection's primary identity `name` equals its uuid, so
+  `{ uuid: appId, name: appId }` addresses the app; this is an honour-system claim today
+  that Stage 4C will turn into a container-attested fact. Known limitation: an invocation's
+  `target.instanceId` has no native mapping in this batch — native delivery targets by
+  `appId` only (the bus plane still honours instanceId). Live-run observation: OpenFin's
+  FDC3 2.0 implementation delivers no `metadata.source.appId` to the intent listener, so
+  a native call's `meta.raisedBy` is the honest fallback `'native'` rather than the
+  raiser's identity — per-edge raiser attribution on the native plane arrives with 4C's
+  attestation work, not before. Two more deliberate edges:
+  only `handler`-carrying specs are dual-wired — a DECOUPLED listener
+  (`addIntentListener`) is bus-only, so an app choosing that form is unreachable on the
+  native plane (every in-repo app uses the `handler` form; the canonical API is the
+  native-capable one). And a native raise does NOT fall back to the bus per-invocation —
+  a partial-attach container (router native, app not) fails the call honestly rather
+  than papering over a broken fabric. Validation, the structured
+  error taxonomy, and the result convention stay ours: the router normalises
+  `getResult()`/faults through `PlatformError` at the raise seam, and input validation still
+  runs in the app before the handler on either plane.
 
 - **The registration API owns the minimal author's ergonomics** (decided
   2026-07-16; was "Platform-API ergonomics for the minimal author"). All three
