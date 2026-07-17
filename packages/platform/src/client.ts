@@ -20,6 +20,7 @@ import {
   type Heartbeat,
   type Icon,
   type IntentHandler,
+  wrapNativeResult,
   type Interop,
   type InteropOptions,
   type Logger,
@@ -529,8 +530,12 @@ class PlatformClientImpl implements PlatformClient {
       // the fdc3 Listener promise is held so the composite disposer can await + unsubscribe it.
       const native = this.interop.native;
       const nativeListener = native
-        ? native.fdc3.addIntentListener(spec.intent, (context, metadata) =>
-            runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
+        ? native.fdc3.addIntentListener(spec.intent, async (context, metadata) =>
+            // FDC3 intent results must be context-shaped (a `type` field) or the fabric drops
+            // them; handlers return arbitrary JSON, so wrap here — the router unwraps.
+            wrapNativeResult(
+              await runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
+            ),
           )
         : undefined;
       nativeListener?.catch((err) =>

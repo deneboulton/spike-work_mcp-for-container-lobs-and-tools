@@ -12,11 +12,13 @@
     "contextMenu": true
   },
   "runtime": {
-    "version": "stable"
+    "version": "stable",
+    "arguments": "--security-realm=mcp-demo"
   },
   "shortcut": {
     "company": "MCP Demo",
     "description": "Capability ladder demo — one MCP registration method per rung",
     "name": "Capability Gallery"
-  }
+  },
+  "licenseKey": "mcp-demo-dev-license"
 }

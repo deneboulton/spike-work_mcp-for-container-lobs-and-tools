@@ -86,6 +86,26 @@ orchestration happen.
 
 ## Quick start
 
+### Everything, one command
+
+```bash
+npm run up            # websocket mode: bridge (kernel topology) + all four dev servers,
+                      # then opens the kernel/router/desk/gallery pages for you
+npm run up:openfin    # container mode: the same system as real OpenFin windows —
+                      # kernel platform (broker) → router → desks → gallery, then the
+                      # bridge joins the InterApplicationBus
+```
+
+Both end with a readiness banner listing the registered apps and the MCP endpoint
+(`http://localhost:7346/mcp`); Ctrl+C stops the dev servers and the bridge (in
+container mode, close the OpenFin windows separately — they belong to the RVM, not
+the script). The OpenFin manifests carry a
+**placeholder `licenseKey`** and a shared **`--security-realm=mcp-demo`** (mirrored in
+the bridge's `OpenFinSecurityRealm` setting) — both are dev-safe as-is: no OpenFin
+license key is needed, and the realm keeps the demo's runtime isolated from any other
+OpenFin software on the desktop. In container mode, intent calls ride the native FDC3
+fabric (watch for "native fdc3" in the router window).
+
 Everything below runs without OpenFin: dev mode swaps the InterApplicationBus for a
 WebSocket hub hosted by the bridge (`ws://localhost:7346/bus`); the protocol, the
 registration flow and the MCP surface are identical.

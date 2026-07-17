@@ -63,6 +63,30 @@ export interface NativeFdc3 {
   disconnect?: () => Promise<void>;
 }
 
+/**
+ * Context-shaped envelope for a native intent RESULT. FDC3 2.0 intent results must be a
+ * Context (or a Channel) — a plain JSON object without a `type` field is dropped by the
+ * container's fabric (`getResult()` → "NoResultReturned"). Handlers return arbitrary
+ * JSON, so the app-side native listener wraps every result in this envelope and the
+ * router unwraps it at the raise seam; neither side of the app/bridge contract sees it.
+ */
+export const NATIVE_RESULT_TYPE = 'platform.nativeResult';
+
+export function wrapNativeResult(value: unknown): Record<string, unknown> {
+  return value === undefined ? { type: NATIVE_RESULT_TYPE } : { type: NATIVE_RESULT_TYPE, value };
+}
+
+export function unwrapNativeResult(result: unknown): unknown {
+  if (
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { type?: unknown }).type === NATIVE_RESULT_TYPE
+  ) {
+    return (result as { value?: unknown }).value;
+  }
+  return result;
+}
+
 /** How long we give the broker to answer before treating it as absent (see below). */
 const CONNECT_TIMEOUT_MS = 3_000;
 
