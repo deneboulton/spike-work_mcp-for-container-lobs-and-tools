@@ -13,11 +13,13 @@
     "contextMenu": true
   },
   "runtime": {
-    "version": "stable"
+    "version": "stable",
+    "arguments": "--security-realm=mcp-demo"
   },
   "shortcut": {
     "company": "MCP Demo",
     "description": "Always-on intent delivery window: routes validated invocations to live views, launching registry-declared apps on demand. Hidden in production; shown here so the demo is watchable.",
     "name": "Interop Router"
-  }
+  },
+  "licenseKey": "mcp-demo-dev-license"
 }

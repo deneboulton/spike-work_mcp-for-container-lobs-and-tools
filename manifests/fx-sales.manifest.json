@@ -1,0 +1,25 @@
+{
+  "$schema": "https://developer.openfin.co/schemas/app.json",
+  "startup_app": {
+    "uuid": "fx-sales",
+    "name": "FX Sales — Desk 4",
+    "url": "http://localhost:5174",
+    "autoShow": true,
+    "defaultWidth": 1180,
+    "defaultHeight": 760,
+    "defaultTop": 120,
+    "defaultLeft": 120,
+    "backgroundColor": "#0e0a14",
+    "contextMenu": true
+  },
+  "runtime": {
+    "version": "stable",
+    "arguments": "--security-realm=mcp-demo"
+  },
+  "shortcut": {
+    "company": "MCP Demo",
+    "description": "Second desk: merged create-fx-order (auto-quotes) + RFQ log resource",
+    "name": "FX Sales"
+  },
+  "licenseKey": "mcp-demo-dev-license"
+}

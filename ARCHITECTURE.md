@@ -162,7 +162,12 @@ recorded with the why). Nothing here is a bug.
   `{ uuid: appId, name: appId }` addresses the app; this is an honour-system claim today
   that Stage 4C will turn into a container-attested fact. Known limitation: an invocation's
   `target.instanceId` has no native mapping in this batch — native delivery targets by
-  `appId` only (the bus plane still honours instanceId). Live-run observation: OpenFin's
+  `appId` only (the bus plane still honours instanceId). One native-plane-only shape
+  exists: FDC3 2.0 intent results must be context-shaped (a `type` field) or the fabric
+  drops them (`getResult()` → NoResultReturned), so the app-side native listener wraps
+  every handler result in a `platform.nativeResult` envelope and the router unwraps at
+  the raise seam — apps and the bridge never see it, and the bus plane carries none of
+  it. Live-run observation: OpenFin's
   FDC3 2.0 implementation delivers no `metadata.source.appId` to the intent listener, so
   a native call's `meta.raisedBy` is the honest fallback `'native'` rather than the
   raiser's identity — per-edge raiser attribution on the native plane arrives with 4C's

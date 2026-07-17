@@ -12,11 +12,13 @@
     "windows": []
   },
   "runtime": {
-    "version": "stable"
+    "version": "stable",
+    "arguments": "--security-realm=mcp-demo"
   },
   "shortcut": {
     "company": "MCP Demo",
     "description": "Always-on container kernel: registration authority, validated satellite ingress, and the native FDC3 interop broker (handleFiredIntent). As a platform PROVIDER the kernel logic runs in the hidden provider window (autoShow: false) — the production posture, and required so fin.Platform.init can install the interop override. The snapshot opens no windows: a second window at kernel.html would spawn a SECOND kernel.",
     "name": "Platform Kernel"
-  }
+  },
+  "licenseKey": "mcp-demo-dev-license"
 }

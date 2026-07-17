@@ -18,7 +18,9 @@
     "present": "node scripts/present.mjs",
     "build": "npm run build -ws --if-present",
     "typecheck": "npm run typecheck -ws --if-present",
-    "test": "npm run test -ws --if-present"
+    "test": "npm run test -ws --if-present",
+    "up": "node scripts/up.mjs",
+    "up:openfin": "node scripts/up.mjs --openfin"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

@@ -11,6 +11,9 @@ export { WebSocketTransport, type WebSocketTransportOptions } from './transport/
 export { OpenFinTransport, isOpenFin, getOpenFin } from './transport/openfin.js';
 export {
   attachNativeFdc3,
+  NATIVE_RESULT_TYPE,
+  wrapNativeResult,
+  unwrapNativeResult,
   type NativeFdc3,
   type Fdc3Subset,
   type Fdc3Listener,

@@ -343,9 +343,11 @@ describe('PlatformClient registration', () => {
     expect(native.has('SetBanner')).toBe(true);
 
     // A native fire lands on the same handler; raisedBy comes from the FDC3 source appId.
+    // What the FABRIC sees is the context-shaped result envelope (FDC3 drops type-less
+    // objects) — the router unwraps it, so callers still get the bare handler result.
     await expect(native.fire('SetBanner', { type: 'demo.banner', text: 'hi' }, 'mcp-agent')).resolves.toEqual({
-      shown: 'hi',
-      raisedBy: 'mcp-agent',
+      type: 'platform.nativeResult',
+      value: { shown: 'hi', raisedBy: 'mcp-agent' },
     });
     expect(reached).toBe(1);
 

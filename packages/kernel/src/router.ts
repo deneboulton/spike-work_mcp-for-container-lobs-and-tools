@@ -9,6 +9,7 @@ import {
   TypedEmitter,
   createLogger,
   sleep,
+  unwrapNativeResult,
   withTimeout,
   type AppRegistryEntry,
   type Envelope,
@@ -309,7 +310,9 @@ export class InteropRouterCore {
       return await withTimeout(
         (async () => {
           const resolution = await native.fdc3.raiseIntent(intent, context, { appId });
-          return resolution.getResult();
+          // The app-side native listener wraps results context-shaped (FDC3 drops
+          // type-less objects); unwrap so callers see exactly what the handler returned.
+          return unwrapNativeResult(await resolution.getResult());
         })(),
         this.remaining(deadline),
         `native raiseIntent ${intent} → ${appId}`,
