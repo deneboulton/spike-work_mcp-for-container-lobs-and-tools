@@ -45,8 +45,10 @@ export interface ResourceHostSpec<T> {
    */
   demand?: DemandSource;
   /**
-   * Called for every published datum, IN ADDITION to the bus publish. The native plane taps
-   * this to fan each update out to the live PrivateChannels; absent, publishing is bus-only.
+   * REPLACES the bus publish as the data plane: every published datum goes here (the native
+   * plane fans it out to the live PrivateChannels; the router republishes the single bus
+   * copy). Absent → data publishes to the bus channel directly. Exactly one bus copy per
+   * datum either way — both planes publishing would double every MCP-side notification.
    */
   onPublish?: (data: T) => void;
   logger?: Logger;
@@ -75,11 +77,13 @@ export function hostResource<T>(channels: ChannelClient, spec: ResourceHostSpec<
 
   const publish = (data: T): void => {
     if (disposed) return;
-    channels.publish(spec.channelId, data);
-    // Fan out to the native delivery plane too, when one is wired. The bus publish above is
-    // still what the bridge caches and notifies on; this tap only mirrors the datum to the
-    // container-native consumers.
-    spec.onPublish?.(data);
+    // Exactly ONE bus copy per datum, whichever plane is in charge. Bus plane: publish to
+    // the bus channel (the bridge caches + notifies on it). Native plane (an injected
+    // demand source): the datum rides the PrivateChannels ONLY — the router republishes it
+    // onto the bus as the single copy, so publishing here too would double every
+    // resources/updated the MCP side sees.
+    if (spec.onPublish) spec.onPublish(data);
+    else channels.publish(spec.channelId, data);
   };
 
   const react = (count: number): void => {

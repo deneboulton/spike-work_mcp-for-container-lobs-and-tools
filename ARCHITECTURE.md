@@ -196,8 +196,10 @@ recorded with the why). Nothing here is a bug.
   handover shape the spec gives a PC), and the PC's own lifecycle
   (`onAddContextListener`/`onUnsubscribe`/`onDisconnect`) becomes the demand signal — the
   identical `start`/stop 0→1/→0 contract apps already write, driven by the container instead
-  of the bus count. Producer publishes fan out to both the bus channel AND every live PC's
-  `broadcast`.
+  of the bus count. Under the native plane a producer's data rides the PrivateChannels ONLY —
+  the router's republish is the single bus copy per datum (the app publishing to the bus as
+  well would double every `resources/updated` the MCP side sees), and reads stay honest
+  because the bridge serves them snapshot-first, cache only as fallback.
 
   Three design edges worth stating. (1) **The ROUTER, not the kernel, is the native
   consumer** — the data plane stays OFF the kernel window (the standing "control through the
@@ -216,7 +218,15 @@ recorded with the why). Nothing here is a bug.
   a PC is minted on the 0→1 edge and disconnected on →0, re-raised next time demand appears.
   Degradation is honest end to end: a failed handover leaves the bus plane serving the
   channel (mixed containers never break), and a fabric without `createPrivateChannel` keeps
-  the app bus-only. What is explicitly DEFERRED to 4C: crash translation — the spike proved a
+  the app bus-only. Discovery is restart-healing: the router learns channelIds by snooping
+  registrations on `platform/control`, so a router that (re)starts after an app registered
+  would know nothing about it — a heartbeat from an unseen instance therefore earns a
+  `bridge.resync` (the same pattern the .NET bridge uses for unknown heartbeats), the app
+  re-registers idempotently, and discovery catches up. One asymmetric edge is accepted: an app whose native attach succeeded
+  while the ROUTER's failed has handed its demand signal to a consumer that never engages —
+  its producer stalls rather than double-runs (the safe failure direction; both attaches
+  target the same broker, so the split is rare and 4C's liveness work is where partial-fabric
+  detection belongs). What is explicitly DEFERRED to 4C: crash translation — the spike proved a
   killed-but-not-destroyed renderer's PC never fires `onDisconnect` (both primitives are blind
   to ungraceful death; only the runtime's `view-crashed` sees it), so joining PC lifecycle to
   runtime crash events is 4C's job, not this batch's.

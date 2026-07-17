@@ -37,6 +37,14 @@ interface WatchState {
   count: number;
   /** True while an engage() handover is in flight, to keep count edges from racing it. */
   engaging: boolean;
+  /**
+   * A count edge arrived while a handover was in flight. Edges are deferred (not acted on)
+   * during `engaging` — acting mid-flight is how a disengage races the awaited
+   * addContextListener into a dangling listener — and reconciled ONCE against the level
+   * after the flight. Once, not level-triggered forever: a persistently failing handover
+   * must wait for the next real edge, never spin.
+   */
+  dirtyWhileEngaging: boolean;
   listenerSub?: Unsubscribe;
   // Explicit `| undefined` (not `?`) so we can reset them to undefined on disengage under the
   // repo's exactOptionalPropertyTypes.
@@ -76,6 +84,17 @@ export class NativeResourceBridge {
   private readonly watched = new Map<string, WatchState>();
   /** Channels each live instance declared, so a re-registration or unregister reconciles cleanly. */
   private readonly channelsByInstance = new Map<string, Set<string>>();
+  /**
+   * Instances whose registration this bridge has SEEN (channel-less ones included). Discovery
+   * snoops registrations, so a router that (re)starts after an app registered knows nothing about
+   * it — and a native-attached app ignores bus counts, so its streams would silently stall. The
+   * heal is the platform's own resync pattern: a heartbeat from an unseen instance earns a
+   * `bridge.resync`, the app re-registers (bulk + idempotent by design), and discovery catches
+   * up. `resyncAskedAt` paces the ask so a lost frame retries on a later heartbeat, not every one.
+   */
+  private readonly seenInstances = new Set<string>();
+  private readonly resyncAskedAt = new Map<string, number>();
+  private static readonly RESYNC_REASK_MS = 10_000;
   private controlSub: Unsubscribe | undefined;
   private stopped = false;
 
@@ -112,7 +131,7 @@ export class NativeResourceBridge {
   /** Begin watching a channel's MCP demand (idempotent). Public so tests can drive it directly. */
   watch(channelId: string): void {
     if (this.watched.has(channelId)) return;
-    const state: WatchState = { count: 0, engaging: false, pc: undefined, dataListener: undefined };
+    const state: WatchState = { count: 0, engaging: false, dirtyWhileEngaging: false, pc: undefined, dataListener: undefined };
     state.listenerSub = this.channels.onListenerCount(channelId, (count) => this.onCount(channelId, count));
     this.watched.set(channelId, state);
   }
@@ -132,6 +151,8 @@ export class NativeResourceBridge {
       const parsed = RegisterCapabilitiesSchema.safeParse(env.payload);
       if (!parsed.success) return;
       const reg = parsed.data.registration;
+      this.seenInstances.add(reg.instanceId);
+      this.resyncAskedAt.delete(reg.instanceId);
       const next = new Set(
         reg.resources
           .filter((r) => r.binding.type === 'channel')
@@ -139,8 +160,22 @@ export class NativeResourceBridge {
       );
       this.reconcile(reg.instanceId, next);
     } else if (payload?.type === 'capabilities.unregister' && payload.instanceId) {
+      this.seenInstances.delete(payload.instanceId);
+      this.resyncAskedAt.delete(payload.instanceId);
       this.reconcile(payload.instanceId, new Set());
+    } else if (payload?.type === 'heartbeat' && payload.instanceId) {
+      this.onHeartbeat(payload.instanceId);
     }
+  }
+
+  /** A heartbeat from an instance whose registration we never saw: ask it to re-register. */
+  private onHeartbeat(instanceId: string): void {
+    if (this.stopped || this.seenInstances.has(instanceId)) return;
+    const asked = this.resyncAskedAt.get(instanceId);
+    if (asked !== undefined && Date.now() - asked < NativeResourceBridge.RESYNC_REASK_MS) return;
+    this.resyncAskedAt.set(instanceId, Date.now());
+    this.activity(`resync requested from unseen instance ${instanceId.slice(0, 8)} (router joined after it registered)`);
+    this.bus.publish(Topics.control, { type: 'bridge.resync', instanceId });
   }
 
   private reconcile(instanceId: string, next: Set<string>): void {
@@ -156,7 +191,14 @@ export class NativeResourceBridge {
     if (!state) return;
     const previous = state.count;
     state.count = count;
-    if (count > 0 && previous === 0 && !state.pc && !state.engaging) {
+    if (state.engaging) {
+      // Defer: an in-flight handover owns the state. Acting now is the race — a disengage
+      // here would null `pc` under the awaited addContextListener. engage() reconciles once
+      // against the final level when the flight lands.
+      state.dirtyWhileEngaging = true;
+      return;
+    }
+    if (count > 0 && previous === 0 && !state.pc) {
       void this.engage(channelId, state);
     } else if (count === 0 && state.pc) {
       this.disengage(state);
@@ -211,6 +253,13 @@ export class NativeResourceBridge {
       state.dataListener = undefined;
     } finally {
       state.engaging = false;
+      if (state.dirtyWhileEngaging) {
+        state.dirtyWhileEngaging = false;
+        if (!this.stopped && this.watched.has(channelId)) {
+          if (state.count > 0 && !state.pc) void this.engage(channelId, state);
+          else if (state.count === 0 && state.pc) this.disengage(state);
+        }
+      }
     }
   }
 

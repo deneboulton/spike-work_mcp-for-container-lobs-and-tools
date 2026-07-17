@@ -194,6 +194,95 @@ describe('NativeResourceBridge', () => {
     expect(native.raises).toHaveLength(1);
     expect(native.raises[0]?.intent).toBe(resourceStreamIntent('gallery.ticks'));
   });
+
+  it('unregistration unwatches the channel and disconnects any live stream', async () => {
+    const { hub, native, emit } = await harness();
+    const app = bus(hub, 'gallery');
+    await app.start();
+    cleanups.push(() => app.close());
+    app.publish(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationWithChannel('gallery.ticks'),
+    });
+    await wait(20);
+    emit(1);
+    await wait(30);
+    expect(native.raises).toHaveLength(1);
+
+    // The app gracefully unregisters: the stream must unwind with it, and later demand
+    // for the now-ownerless channel must not raise into the void.
+    app.publish(Topics.control, { type: 'capabilities.unregister', appId: 'gallery', instanceId: 'gallery-1' });
+    await wait(20);
+    expect(native.pc.disconnected).toBe(true);
+    emit(0);
+    emit(1);
+    await wait(30);
+    expect(native.raises).toHaveLength(1);
+  });
+
+  it('heals a router that joined late: unseen heartbeat → bridge.resync → discovery', async () => {
+    const { hub, native, emit } = await harness();
+    const app = bus(hub, 'gallery');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    // The app registered BEFORE this router existed (harness bridge started fresh), so the
+    // only signal it emits now is its heartbeat. The router must ask it to re-register —
+    // the same resync pattern the .NET bridge uses for unknown heartbeats.
+    const resyncs: string[] = [];
+    app.subscribe(Topics.control, (env) => {
+      const p = env.payload as { type?: string; instanceId?: string };
+      if (p.type === 'bridge.resync' && p.instanceId === 'gallery-1') {
+        resyncs.push(p.instanceId);
+        // The app's client re-registers (bulk + idempotent) in response.
+        app.publish(Topics.control, {
+          type: 'capabilities.register',
+          registration: registrationWithChannel('gallery.ticks'),
+        });
+      }
+    });
+    app.publish(Topics.control, { type: 'heartbeat', appId: 'gallery', instanceId: 'gallery-1', seq: 7 });
+    await wait(30);
+    expect(resyncs).toEqual(['gallery-1']);
+
+    // Discovery caught up: demand engages the native plane; further heartbeats ask nothing.
+    emit(1);
+    await wait(30);
+    expect(native.raises).toHaveLength(1);
+    app.publish(Topics.control, { type: 'heartbeat', appId: 'gallery', instanceId: 'gallery-1', seq: 8 });
+    await wait(20);
+    expect(resyncs).toEqual(['gallery-1']);
+  });
+
+  it('reconciles a count flap that lands during an in-flight handover (no wedged channel)', async () => {
+    const { bridge, native, emit } = await harness();
+    bridge.watch('gallery.ticks');
+
+    // Hold the handover open so count edges arrive mid-flight.
+    let releaseResult: ((pc: unknown) => void) | undefined;
+    native.fdc3.raiseIntent = (intent, context, target) => {
+      native.raises.push({ intent, context, ...(target ? { target } : {}) });
+      return Promise.resolve({ getResult: () => new Promise((res) => (releaseResult = res)) });
+    };
+
+    emit(1); // starts engaging; getResult now pending
+    await wait(20);
+    expect(native.raises).toHaveLength(1);
+    emit(0); // flap down while in flight — deferred, not acted on
+    emit(1); // …and back up
+    await wait(10);
+    releaseResult?.(native.pc); // handover lands with final level = 1
+    await wait(30);
+
+    // The channel is fully engaged (data listener live), not wedged half-torn-down.
+    expect(native.pc.dataHandler).toBeDefined();
+    expect(native.pc.disconnected).toBe(false);
+
+    // And a flap that ENDS at zero tears the stream down after the flight lands.
+    emit(0);
+    await wait(20);
+    expect(native.pc.disconnected).toBe(true);
+  });
 });
 
 describe('kernel interop broker resolver (Stage 4B)', () => {

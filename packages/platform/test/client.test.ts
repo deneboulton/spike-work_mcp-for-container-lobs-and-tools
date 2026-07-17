@@ -834,7 +834,7 @@ describe('PlatformClient registration', () => {
     expect(running).toBe(0);
   });
 
-  it('fans a publish out to BOTH the bus channel and live PrivateChannels', async () => {
+  it('publishes to the PrivateChannels ONLY under the native plane (the router owns the bus copy)', async () => {
     const hub = new MemoryHub();
     const bridge = new FakeBridge(hub);
     await bridge.start();
@@ -869,12 +869,15 @@ describe('PlatformClient registration', () => {
     pc.simulateListen(); // starts the producer, which publishes {tick:1}
     await wait(10);
 
-    expect(seen).toContainEqual({ tick: 1 }); // reached the bus channel (bridge cache path)
+    // The datum reaches the live PrivateChannel — and ONLY the PC. The router republishes
+    // the single bus copy; the app publishing to the bus too would double every
+    // resources/updated the MCP side sees (found live: 8 notifications for 4 ticks).
     expect(pc.broadcasts).toContainEqual({
       type: RESOURCE_DATA_CONTEXT,
       channelId: 'gallery.ticks',
       data: { tick: 1 },
-    }); // AND the live PrivateChannel
+    });
+    expect(seen).toEqual([]);
   });
 
   it('disposing a native-backed resource disconnects live PCs and unwires the stream intent', async () => {

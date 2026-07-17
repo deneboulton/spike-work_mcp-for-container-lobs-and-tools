@@ -21,12 +21,17 @@ export function RouterApp(): React.JSX.Element {
   useEffect(() => {
     if (!boot) return;
     const offActivity = boot.router.events.on('activity', (a) => pushFeed(a));
+    // Native resource streams share the router's feed: the router is the native CONSUMER,
+    // so its engage/disengage lines belong next to the intent deliveries it also performs.
+    const offStream = boot.resourceBridge?.events.on('activity', (a) =>
+      pushFeed({ at: a.at, kind: 'route', text: a.text }),
+    );
     // Dev-mode popup blocker: surface a manual launch button. Clicking it is a
     // user gesture, so the same window.open the blocker refused now succeeds.
     const offBlocked = boot.router.events.on('launchBlocked', ({ entry }) => setBlocked(entry));
     const poll = setInterval(() => setBusState(boot.interop.bus.currentState), 1_000);
     setBusState(boot.interop.bus.currentState);
-    return () => { offActivity(); offBlocked(); clearInterval(poll); };
+    return () => { offActivity(); offStream?.(); offBlocked(); clearInterval(poll); };
   }, [boot, pushFeed]);
 
   const busOk = busState === 'connected';

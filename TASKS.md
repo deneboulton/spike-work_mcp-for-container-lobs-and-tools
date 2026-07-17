@@ -261,11 +261,22 @@ kernel-side attestation at handover.
   (adapter 44.146.0 funnels messages through `JsonValue.Create`, which rejects
   JsonElement/JsonNode — envelopes now publish as a plain CLR tree, keys immune
   to serializer naming policy), broken since the adapter bump.
-- [ ] **4B — PrivateChannel resources.** The demand-driven resource lifecycle
-  over FDC3 PrivateChannels: provider side minted at intent handover, kernel
-  as the aggregate consumer for MCP demand (bridge stays the only
-  subscriber-count authority the MCP side sees), crash translation via
-  `view-crashed` → entity destroy → primitives release (the spike's finding 3).
+- [x] **4B — PrivateChannel resources** (done 2026-07-17). The demand-driven
+  resource lifecycle over FDC3 PrivateChannels: a reserved per-channel intent
+  (`platform.GetResourceStream:<channelId>`, broker-resolved from the kernel's
+  live registry — no new wire shape) hands a PrivateChannel back as the intent
+  result; its lifecycle drives the app's SAME `start`/stop contract via an
+  injectable `DemandSource` (exclusive arbitration — bus counts logged and
+  ignored under the native plane); the ROUTER is the native consumer
+  (`NativeResourceBridge`: data plane stays off the kernel; the bridge stays
+  the only MCP-side subscriber-count authority) and republishes the single bus
+  copy per datum. Restart-healing discovery (unseen heartbeat → `bridge.resync`).
+  Verified live under real OpenFin: subscribe `gallery://ticks` → router
+  "stream gallery.ticks → native" → producer runs only while subscribed, exactly
+  one notification per tick (a double-publish and a router-restart discovery gap
+  were both found and fixed by the live run); bus mode byte-identical. 121
+  vitest + 132 xunit. Crash translation deferred to 4C by design (spike
+  finding: PCs are blind to renderer death).
 - [ ] **4C — Lifecycle liveness + attested registration.** `view-crashed` /
   `view-destroyed` / `window-not-responding` as eviction triggers replacing
   heartbeat/TTL under OpenFin; registration provenance — the kernel checks a

@@ -444,6 +444,15 @@ behaves exactly as it does over the bus. In the dev-browser kernel demo the same
 shows the bus raise line instead (`interop.native` is undefined there) — the app code
 is identical either way.
 
+**Native resource streaming (kernel mode, container only).** Resources get the same
+treatment: under OpenFin, subscribe `gallery://ticks` from your MCP client and the
+gallery's rung-5 counter starts — but its demand edge is a real FDC3 **PrivateChannel**
+(minted by the app as an intent result, consumed by the router), not the bus subscriber
+count. The router window shows `stream gallery.ticks → native (1 MCP subscriber(s))`;
+unsubscribe and the producer stops the moment the PC listener is removed. The bridge's
+cache and `resources/updated` notifications are untouched — the MCP side cannot tell
+the native plane exists.
+
 Health/introspection: `GET /healthz`, `GET /readyz` (transport, topology, registered
 apps, launchable apps, MCP sessions).
 
