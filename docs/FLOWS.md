@@ -188,6 +188,54 @@ back to the app-level fabric. The kernel window is a platform *provider* (headle
 `interopOverride` is the one broker every raise passes through — the same choke point the
 bus ingress gate is, now container-native.
 
+## Native resource streaming (kernel topology, under OpenFin — Stage 4B)
+
+What to notice: the app's producer runs the SAME `start`/stop contract as bus mode, but
+its demand edge is the container's own **PrivateChannel lifecycle** — `onAddContextListener`
+is the 0→1, `onUnsubscribe`/`onDisconnect` the →0. The **router** is the native consumer
+(the data plane stays off the kernel window): it watches the bridge-authored bus
+`channel.listeners` count — the bridge stays the only MCP-side subscriber authority — and
+translates it into one PC per channel, republishing the PC's data back onto the bus
+channel, so the bridge's cache and `notifications/resources/updated` are untouched and the
+MCP side cannot tell the native plane exists. The handover is intent-result-shaped (the
+only handover the FDC3 spec gives a PC): a reserved intent
+`platform.GetResourceStream:<channelId>` the kernel broker resolves from its live registry.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant R as Router (NativeResourceBridge)
+    participant K as Kernel (broker + registry)
+    participant App as gallery (PC provider)
+
+    MCP->>B: resources/subscribe gallery://ticks
+    Note over B: MCP subscriber count 0→1
+    B-->>R: channel.listeners {count: 1} [bus]
+    R->>K: fdc3.raiseIntent(platform.GetResourceStream:gallery.ticks,<br/>{type: platform.resource.request}) — UNTARGETED
+    Note over K: handleFiredIntent: registry.ownerOfResourceChannel<br/>→ setIntentTarget(capability-gallery)
+    K->>App: fired intent → app mints a PrivateChannel
+    App-->>R: getResult() → the PrivateChannel
+    R->>App: pc.addContextListener(platform.resource.data)
+    Note over App: onAddContextListener → DEMAND 0→1<br/>SAME start(publish) producer as bus mode
+    loop while subscribed
+        App->>R: pc.broadcast({type: platform.resource.data, data})
+        R-->>B: channel.publish {data} [bus]
+        B-->>MCP: notifications/resources/updated
+    end
+    MCP->>B: resources/unsubscribe
+    B-->>R: channel.listeners {count: 0} [bus]
+    R->>App: listener.unsubscribe() + pc.disconnect()
+    Note over App: onUnsubscribe/onDisconnect → DEMAND →0<br/>producer stops
+```
+
+Degradation is honest in both directions: a failed handover (app not native-attached, no
+`createPrivateChannel`, slow owner) leaves the bus plane serving the channel with a
+warning; and snapshots (`resources/read`) stay on the bus in every mode — they are
+request/response, not a stream. Crash translation (a killed-but-not-destroyed renderer's
+PC never fires `onDisconnect` — the spike's headline finding) is Stage 4C's job.
+
 ## Launch-on-intent (latent capability)
 
 What to notice: the app registry is a routing *hint*, never a contract — after

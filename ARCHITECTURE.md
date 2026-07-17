@@ -62,16 +62,17 @@ recorded with the why). Nothing here is a bug.
    (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
    regression from fail-fast-with-candidates).
 
-   **Status — the intent leg is BUILT (Stage 4A).** Native FDC3 delivery for intent
-   tools now exists (see the decision note "Native intent delivery (Stage 4A)" below):
-   under the container the router delivers an intent invocation over a real
-   `fdc3.raiseIntent` brokered by the kernel, landing on a real intent listener the
-   platform API wired from the app's tool spec — dev/browser and app-direct stay
-   byte-identical. Feedback #1 stays OPEN only for what remains: demand-driven
-   resources over PrivateChannels (4B), lifecycle-as-liveness / attested identity
-   (4C), and the wider "reduce the API to schema registration" question. The four
-   things native interop does not provide (schema validation, a structured
-   result/error convention, demand-driven resources, the satellite staying outside
+   **Status — the intent AND resource legs are BUILT (Stages 4A, 4B).** Native FDC3
+   delivery for intent tools (4A) and demand-driven resource streaming over
+   PrivateChannels (4B) both now exist (see the decision notes "Native intent delivery
+   (Stage 4A)" and "Native resource streaming (Stage 4B)" below): under the container the
+   router delivers an intent over a real `fdc3.raiseIntent`, and a resource's producer
+   lifecycle is driven by a real PrivateChannel per consumer — both brokered by the
+   kernel, dev/browser and app-direct staying byte-identical. Feedback #1 stays OPEN only
+   for what remains: lifecycle-as-liveness / attested identity (4C — including the
+   crash-translation the spike proved BOTH primitives need), and the wider "reduce the API
+   to schema registration" question. The three things native interop still does not provide
+   (schema validation, a structured result/error convention, the satellite staying outside
    the fabric) are unchanged and still ours.
 
    *Making more of OpenFin for the MCP linking* (added on request, 2026-07-12) —
@@ -181,6 +182,54 @@ recorded with the why). Nothing here is a bug.
   error taxonomy, and the result convention stay ours: the router normalises
   `getResult()`/faults through `PlatformError` at the raise seam, and input validation still
   runs in the app before the handler on either plane.
+
+- **Native resource streaming (Stage 4B)** (decided 2026-07-17). Demand-driven resources
+  get a native delivery plane alongside 4A's intents, on the portable primitive the spike
+  recommended: FDC3 **PrivateChannels** (docs/spikes/resource-lifecycle-channels.md). The
+  shape: a resource stream is a RESERVED, per-channel intent
+  `platform.GetResourceStream:<channelId>` carrying context `platform.resource.request`.
+  FDC3 intent names are free-form strings, so suffixing the channelId makes each stream
+  intent unique — the kernel broker resolves its owner from the live registry
+  (`KernelRegistry.ownerOfResourceChannel`) with NO new wire shape and no resolver dialog.
+  On the app side, when the native fabric is attached `registerResource` additionally wires
+  that intent; each raise mints a `PrivateChannel` handed back as the intent RESULT (the only
+  handover shape the spec gives a PC), and the PC's own lifecycle
+  (`onAddContextListener`/`onUnsubscribe`/`onDisconnect`) becomes the demand signal — the
+  identical `start`/stop 0→1/→0 contract apps already write, driven by the container instead
+  of the bus count. Under the native plane a producer's data rides the PrivateChannels ONLY —
+  the router's republish is the single bus copy per datum (the app publishing to the bus as
+  well would double every `resources/updated` the MCP side sees), and reads stay honest
+  because the bridge serves them snapshot-first, cache only as fallback.
+
+  Three design edges worth stating. (1) **The ROUTER, not the kernel, is the native
+  consumer** — the data plane stays OFF the kernel window (the standing "control through the
+  orchestrator, data point-to-point" split): a `NativeResourceBridge` in the router window
+  translates the bridge's MCP demand into PC lifecycle and republishes the PC's data back
+  onto the bus channel, so the bridge's cache + `notifications/resources/updated` machinery
+  is entirely untouched — the MCP side cannot tell the native plane exists. (2) **Demand
+  arbitration is EXCLUSIVE** — under the native plane the router is itself a bus subscriber
+  (it joins the bus channel to republish), so the app host reacts to the native PC events
+  ONLY; the bridge-authored bus listener count is logged and ignored, because reacting to
+  both would double-count one logical consumer. The seam is an injectable `DemandSource` on
+  `hostResource` (the app's `snapshot`/`start`/publish contract is unchanged). The count
+  itself stays trustworthy because the bridge authors it from MCP-side `resources/subscribe`
+  only — a passive bus join never inflates it. (3) **Snapshots stay on the bus** in both
+  modes (`resources/read` is request/response, not a stream), and there is **no PC pooling**:
+  a PC is minted on the 0→1 edge and disconnected on →0, re-raised next time demand appears.
+  Degradation is honest end to end: a failed handover leaves the bus plane serving the
+  channel (mixed containers never break), and a fabric without `createPrivateChannel` keeps
+  the app bus-only. Discovery is restart-healing: the router learns channelIds by snooping
+  registrations on `platform/control`, so a router that (re)starts after an app registered
+  would know nothing about it — a heartbeat from an unseen instance therefore earns a
+  `bridge.resync` (the same pattern the .NET bridge uses for unknown heartbeats), the app
+  re-registers idempotently, and discovery catches up. One asymmetric edge is accepted: an app whose native attach succeeded
+  while the ROUTER's failed has handed its demand signal to a consumer that never engages —
+  its producer stalls rather than double-runs (the safe failure direction; both attaches
+  target the same broker, so the split is rare and 4C's liveness work is where partial-fabric
+  detection belongs). What is explicitly DEFERRED to 4C: crash translation — the spike proved a
+  killed-but-not-destroyed renderer's PC never fires `onDisconnect` (both primitives are blind
+  to ungraceful death; only the runtime's `view-crashed` sees it), so joining PC lifecycle to
+  runtime crash events is 4C's job, not this batch's.
 
 - **The registration API owns the minimal author's ergonomics** (decided
   2026-07-16; was "Platform-API ergonomics for the minimal author"). All three

@@ -40,6 +40,7 @@ import {
 } from '@platform/interop';
 import { toJsonSchema, toToolInputSchema } from './schema.js';
 import { hostResource, type ResourceHostHandle, type ResourceHostSpec } from './resourceHost.js';
+import { createNativeResourcePlane } from './nativeResourcePlane.js';
 
 // ---------------------------------------------------------------------------
 // Specs accepted by the registration API (zod in, JSON Schema on the wire)
@@ -618,15 +619,44 @@ class PlatformClientImpl implements PlatformClient {
       throw new PlatformError(ErrorCodes.ValidationFailed, `resource already registered: ${spec.uri}`);
     }
     this.resources.set(spec.uri, def);
+
+    // Native delivery plane: under the container (native fabric attached) the SAME producer
+    // contract is driven by the container's own PrivateChannel lifecycle instead of the bus
+    // listener count — no app code change, which is the point. Absent (dev/browser, app-direct)
+    // this is undefined and the host stays byte-identical to the bus-only path.
+    const plane = this.interop.native
+      ? createNativeResourcePlane<T>(this.interop.native, spec.channelId, this.log)
+      : undefined;
+
     const handle = hostResource(this.interop.channels, {
       channelId: spec.channelId,
       snapshot: spec.snapshot,
       ...(spec.start ? { start: spec.start } : {}),
+      // Injecting the native demand source makes the host arbitrate on PC lifecycle ONLY; the
+      // bus count is then logged and ignored (it would double-count — the router is itself a bus
+      // subscriber under the native plane). The publish tap fans each datum out to the live PCs.
+      ...(plane ? { demand: plane.demand, onPublish: (data: T) => plane.broadcast(data) } : {}),
       logger: this.log,
     });
-    this.resourceHandles.set(spec.uri, handle as ResourceHostHandle<never>);
+
+    // Compose the plane's teardown (intent listener + live PCs) into the handle's dispose so
+    // both `unregisterResource` and `close()` unwind the native leg with the bus host.
+    const composed: ResourceHostHandle<T> = plane
+      ? {
+          publish: handle.publish,
+          get producing() {
+            return handle.producing;
+          },
+          dispose: () => {
+            handle.dispose();
+            plane.dispose();
+          },
+        }
+      : handle;
+
+    this.resourceHandles.set(spec.uri, composed as ResourceHostHandle<never>);
     this.markDirty();
-    return handle;
+    return composed;
   }
 
   registerResourceTemplate<T extends string>(spec: ResourceTemplateSpec<T>): void {

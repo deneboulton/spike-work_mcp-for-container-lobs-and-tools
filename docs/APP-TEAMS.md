@@ -367,6 +367,12 @@ The lifecycle contract:
   while nobody is subscribed.
 - **Publish on change**: call `publish(data)` whenever the underlying data moves. Each
   publish caches at the bridge and fires `notifications/resources/updated` to subscribers.
+> **Under the container, the same `start`/stop contract is driven by the container's own
+> PrivateChannel lifecycle** — the demand edge comes from a real FDC3 `PrivateChannel`
+> (a consumer listening = 0→1, unsubscribing/disconnecting = →0) instead of the bus
+> subscriber count. No app code change: `snapshot`, `start`, and `publish` are identical
+> either way, which is the point.
+
 - The returned `ResourceHostHandle<T>` also exposes `publish(data)` (push ad hoc),
   `producing` (bool), and `dispose()`.
 

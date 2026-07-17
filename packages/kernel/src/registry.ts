@@ -86,6 +86,21 @@ export class KernelRegistry {
     return [...this.instances.values()].map((l) => l.registration);
   }
 
+  /**
+   * The live instance whose registration owns a channel-bound resource on `channelId`, if any.
+   * The broker uses this (in-process, NOT a wire shape) to resolve the owner of a targetless
+   * `platform.GetResourceStream:<channelId>` raise. First match wins — a channelId is owned by a
+   * single registering app in this design.
+   */
+  ownerOfResourceChannel(channelId: string): { appId: string; instanceId: string } | undefined {
+    for (const reg of this.all()) {
+      if (reg.resources.some((r) => r.binding.type === 'channel' && r.binding.channelId === channelId)) {
+        return { appId: reg.appId, instanceId: reg.instanceId };
+      }
+    }
+    return undefined;
+  }
+
   /** Live instances with a registered tool bound to the given named intent. */
   liveHandlersOf(intent: string): Array<{ appId: string; instanceId: string }> {
     return this.all()

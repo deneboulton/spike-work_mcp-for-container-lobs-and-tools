@@ -6,6 +6,12 @@ export {
   type KernelEvents,
 } from './controlPlane.js';
 export { InteropRouterCore, type InteropRouterOptions, type RouterActivity, type RouterEvents } from './router.js';
+export {
+  NativeResourceBridge,
+  type NativeResourceBridgeOptions,
+  type NativeResourceBridgeActivity,
+  type NativeResourceBridgeEvents,
+} from './nativeResourceBridge.js';
 export { createKernelInteropOverride, type KernelBrokerHooks } from './interopBroker.js';
 export { AppDirectory } from './appDirectory.js';
 export { AllowAllIngressGate, type IngressGate, type IngressVerdict } from './ingressGate.js';
