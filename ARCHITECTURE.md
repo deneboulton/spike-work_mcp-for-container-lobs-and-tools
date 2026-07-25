@@ -62,18 +62,21 @@ recorded with the why). Nothing here is a bug.
    (explicit `targetAppId`; a resolver dialog popping for a headless call would be a
    regression from fail-fast-with-candidates).
 
-   **Status — the intent AND resource legs are BUILT (Stages 4A, 4B).** Native FDC3
-   delivery for intent tools (4A) and demand-driven resource streaming over
-   PrivateChannels (4B) both now exist (see the decision notes "Native intent delivery
-   (Stage 4A)" and "Native resource streaming (Stage 4B)" below): under the container the
-   router delivers an intent over a real `fdc3.raiseIntent`, and a resource's producer
-   lifecycle is driven by a real PrivateChannel per consumer — both brokered by the
-   kernel, dev/browser and app-direct staying byte-identical. Feedback #1 stays OPEN only
-   for what remains: lifecycle-as-liveness / attested identity (4C — including the
-   crash-translation the spike proved BOTH primitives need), and the wider "reduce the API
-   to schema registration" question. The three things native interop still does not provide
-   (schema validation, a structured result/error convention, the satellite staying outside
-   the fabric) are unchanged and still ours.
+   **Status — the intent, resource AND liveness legs are BUILT (Stages 4A, 4B, 4C).** Native
+   FDC3 delivery for intent tools (4A), demand-driven resource streaming over
+   PrivateChannels (4B), and container lifecycle as the eviction trigger with
+   transport-attested identity (4C) all now exist (see the decision notes "Native intent
+   delivery (Stage 4A)", "Native resource streaming (Stage 4B)" and "Lifecycle liveness
+   (Stage 4C)" below): under the container the router delivers an intent over a real
+   `fdc3.raiseIntent`, a resource's producer lifecycle is driven by a real PrivateChannel per
+   consumer, and a killed or closed entity is evicted from the runtime's own lifecycle events
+   — all brokered by the kernel, dev/browser and app-direct staying byte-identical. Feedback
+   #1 stays OPEN only for what remains: **attested registration** (using the captured identity
+   to reject a registration whose claimed appId disagrees with its container uuid — capture is
+   built, enforcement is not), and the wider "reduce the API to schema registration" question.
+   The three things native interop still does not provide (schema validation, a structured
+   result/error convention, the satellite staying outside the fabric) are unchanged and still
+   ours.
 
    *Making more of OpenFin for the MCP linking* (added on request, 2026-07-12) —
    what the container itself offers each layer of the linking, beyond delivery:
@@ -88,10 +91,13 @@ recorded with the why). Nothing here is a bug.
      fabric listening on topics, it can *be* the broker — every `raiseIntent` and
      context flow passes through it natively, which is exactly the ingress/policy
      choke point, without inventing bus topics for it.
-   - **Lifecycle as liveness.** Named events (`window-closed`, `view-destroyed`,
-     `window-not-responding`) replace heartbeats/TTL as the eviction trigger:
-     immediate, event-driven, and immune to the frozen-tab/bfcache-zombie class the
-     current heartbeat machinery exists to defend against.
+   - **Lifecycle as liveness — BUILT (Stage 4C).** Named `fin.System` events
+     (`window-crashed` for our classic-app desks, plus `view-crashed`, `window-closed`,
+     `view-destroyed`, `window-not-responding`, …) are now
+     the primary eviction trigger under OpenFin: immediate, event-driven, and immune to the
+     frozen-tab/bfcache-zombie class the heartbeat machinery exists to defend against. See
+     the decision note "Lifecycle liveness (Stage 4C)" below for the shape, including why
+     heartbeat/TTL survives as a backstop rather than being deleted.
    - **Channels API vs FDC3 PrivateChannels for demand-driven resources.** The
      spike should compare both: OpenFin Channels give the provider
      `onConnection`/`onDisconnection` with per-client identity (a richer
@@ -230,6 +236,93 @@ recorded with the why). Nothing here is a bug.
   killed-but-not-destroyed renderer's PC never fires `onDisconnect` (both primitives are blind
   to ungraceful death; only the runtime's `view-crashed` sees it), so joining PC lifecycle to
   runtime crash events is 4C's job, not this batch's.
+
+- **Lifecycle liveness (Stage 4C)** (decided 2026-07-25). Under OpenFin in kernel topology the
+  **container**, not the app, is the liveness authority: a `ContainerLifecycleWatcher` in the
+  kernel window subscribes to `fin.System` lifecycle events and evicts the registrations bound
+  to a dead entity immediately. Why runtime lifecycle beats heartbeats is not a preference but
+  a measurement: the 4B spike's task-manager kill left BOTH candidate demand primitives (FDC3
+  PrivateChannels, OpenFin Channels) counting the dead consumer for the entire ~60s observation
+  window, while `view-crashed` named the entity in ~12ms and destroying that entity released
+  both within ~15ms. Heartbeats can only infer death from silence, which is honour-system (the
+  app decides what to report) and costs a whole TTL window; the runtime simply knows. So crash
+  events evict *and* trigger a best-effort destroy of the corpse — evicting fixes the MCP
+  surface, destroying is what frees the container's own primitives.
+
+  **Identity is captured at the transport, never claimed by the app.** `fin.InterApplicationBus`
+  hands every listener the sender's container identity alongside the message, and we were
+  discarding it. The shape is worth recording because the documentation and the runtime
+  disagree: OpenFin's older docs describe positional `(message, uuid, name)` arguments, but
+  `stable` 44.146 delivers `(message, { uuid, name })` — ONE identity object. The first live run
+  caught this as `[container [object Object]/[object Object]]` in the kernel feed, an
+  attestation no lifecycle event could ever match, which is strictly worse than none because it
+  silently disables the reason the TTL backstop exists. `readSender` now accepts either form and
+  yields `undefined` for anything else: a shape surprise must degrade to "unattested", never to
+  a bogus identity. `OpenFinTransport` now attaches it to the
+  parsed envelope as `attested`, and the kernel records it against the instance at registration,
+  so a later `window-crashed {uuid, name}` can name which registrations died. The security property
+  is where the field ISN'T: `attested` is deliberately **not** part of `EnvelopeSchema`, so a
+  sender that writes one into its own JSON has it stripped by zod at the boundary — only a
+  transport can set it, post-parse, from what the runtime said. It is equally deliberately
+  off-wire: every transport strips it in `send`, because relaying it would launder a
+  container-enforced fact back into a forgeable claim. Transports that can attest nothing (dev
+  WebSocket, in-memory) attach nothing, and every consumer treats absence as normal. Using the
+  captured identity to *check* a claimed appId — attested registration — is the remaining open
+  item, not this decision.
+
+  **TTL is demoted, not deleted.** Lifecycle events cannot cover dev-browser/WebSocket mode, an
+  instance with no attestation, or a death the runtime never reports, so the heartbeat sweep
+  stays as the backstop for exactly those. Related: `window-not-responding` gets a **bounded
+  grace timer** rather than an instant eviction, cancelled by `window-responding`. A frozen
+  renderer often recovers, and evicting on the first stall would make the MCP surface flap —
+  advertising and retracting a desk's tools on every GC pause is worse than being ~15s late,
+  which is exactly the trade the TTL already encodes. The grace default equals `appTtlMs`, so
+  the one case lifecycle cannot decide immediately is never *slower* than the backstop.
+  Cancellation is deliberately **uuid-tolerant**: a stall arms a timer against a named window,
+  but the events that should cancel it may carry no name (application-scoped ones drop it by
+  design, and nothing guarantees `window-not-responding` and `window-responding` agree on
+  payload shape). A missed cancel is the worst failure available here — the timer outlives the
+  entity and fires against a RELAUNCHED instance with the same container identity, evicting a
+  healthy app. So armed timers are held as uuid → (window name → timer) and a nameless cancel
+  clears the whole application's bucket. Nested rather than a composite string key on purpose:
+  a flat key needs a separator no uuid or window name could contain, and that is the
+  container's rule to make, not ours.
+
+  **Destroying the corpse is unconditional, and that is the deliberate edge.** The best-effort
+  destroy runs on every crash event the runtime reports, not only ones that matched a
+  registration — so the kernel may force-close an entity that never joined the platform. That
+  is the right blast radius *because* the kernel is the platform provider: it owns the
+  container's entities, the target is already a crashed corpse, and gating on "did we have a
+  registration?" would skip exactly the case where an app died before it finished registering
+  yet still holds channel connections. The narrower alternative was considered and rejected on
+  that ground.
+
+  **The eviction fan-out this closes.** Eviction used to publish `capabilities.unregister` only
+  on the kernel↔bridge link, but the router's `NativeResourceBridge` learns about unregistration
+  by snooping `platform/control` — so a kernel-side eviction never tore down the dead app's
+  native PrivateChannel, exactly the crash-translation hole 4B deferred. Both TTL and lifecycle
+  evictions now route through one method that publishes to **both**, and it introduces no wire
+  shape: it is the same frame an app publishes on graceful unregister, which the router already
+  handles. It cannot echo (transports drop a participant's own publishes) and could not recurse
+  even if it did (the instance is already out of the registry). Two containment choices worth
+  stating: the watcher subscribes to a **candidate list** of events with each subscription
+  wrapped individually — an event a given runtime does not emit costs that one event, never the
+  set — and it narrates **every** event it observes, mapped or not, onto the kernel's activity
+  feed, because which events a given entity mix emits is a question only a live run answers.
+  It answered it: our desks are classic apps whose entity type is `window`, and a killed
+  renderer fires **`window-crashed`**, not the `view-crashed` the 4B spike measured on a
+  views-based harness — betting on the spike's event name alone would have shipped a watcher
+  that never fired. One death also arrives as a **cascade** (`window-crashed`, then
+  `application-crashed`, `application-closed`, `window-closed` within ~60ms); eviction is
+  idempotent, so only the first takes anything, which is why the watcher's feed line reads
+  "evict signal" and only the control plane claims an eviction happened. Measured on the live
+  run: kill → eviction ~100ms, kill → the tool gone from a connected MCP client ~290ms, against
+  a 15s TTL — and with a native `gallery://ticks` stream running, the ticks stopped on the same
+  edge and a fresh subscription re-engaged natively afterwards, proving the router's watch was
+  torn down rather than left dangling. The watcher is constructed at the composition root
+  (kernel boot, behind `isOpenFin()`) and handed to the control plane as a `LifecycleSource`
+  seam, so `@platform/kernel` keeps zero OpenFin dependency and eviction stays a plain method
+  call in tests. app-direct and dev-browser are byte-identical to before.
 
 - **The registration API owns the minimal author's ergonomics** (decided
   2026-07-16; was "Platform-API ergonomics for the minimal author"). All three
@@ -431,7 +524,8 @@ Capabilities leave the surface as deliberately as they join it:
   surface updates in ~1s instead of waiting out the TTL) and then **suspend** —
   heartbeats and syncs stop, so a page parked in the back/forward cache cannot
   zombie-register itself; `pageshow(persisted)` resumes and re-registers deliberately.
-  The heartbeat TTL remains the backstop for crashes.
+  Crashes are covered by the container's lifecycle events where they exist (kernel topology
+  under OpenFin), and by the heartbeat TTL everywhere else.
 - **Live subscriptions survive**: an MCP subscription belongs to the client↔bridge
   relationship, not to the providing app. When a provider vanishes mid-subscription,
   reads fail fast ("offline; subscriptions stay armed"), subscribers get a
@@ -454,7 +548,9 @@ Capabilities leave the surface as deliberately as they join it:
   rejects unknown/duplicate correlations.
 - **Validation at every boundary**: zod on the TS side, JSON Schema evaluation +
   System.Text.Json contracts on the .NET side. Invalid input never reaches a handler.
-- **Liveness**: heartbeats with TTL eviction; MCP surface reflects only live apps.
+- **Liveness**: the container's own lifecycle events evict immediately where they exist
+  (kernel topology under OpenFin); heartbeats with TTL eviction are the backstop everywhere
+  else. Either way the MCP surface reflects only live apps.
 - **Bounded queues**: outbound publishes buffer (bounded, oldest-dropped) while
   reconnecting; requests fail fast when disconnected.
 - **Structured errors**: one error taxonomy (`TIMEOUT`, `NO_HANDLER`, `VALIDATION_FAILED`,
@@ -478,10 +574,11 @@ kernel-less dev mode; in production the pieces slot in without disturbing the br
 core:
 
 - **Registration**: apps register capabilities with the kernel; the kernel forwards a
-  consolidated registry to the bridge over one bus link. Liveness becomes authoritative
-  (the kernel *knows* when a view closes — exact, immediate eviction) and the
-  heartbeat/TTL + `bridge.hello`/`bridge.resync` machinery demotes to a backstop on the
-  single bridge↔kernel connection instead of N app connections.
+  consolidated registry to the bridge over one bus link. Liveness is authoritative — under
+  OpenFin the kernel *knows* when a view crashes or a window closes, because the runtime tells
+  it (see "Lifecycle liveness (Stage 4C)") — and the heartbeat/TTL +
+  `bridge.hello`/`bridge.resync` machinery demotes to a backstop on the single bridge↔kernel
+  connection instead of N app connections.
 - **Ingress**: from the kernel's point of view the MCP bridge is just another satellite
   .NET app, so it attaches through the *existing* API-key-validated ingress rather than
   a bespoke privileged channel. The key check covers the inbound (raise) direction;
@@ -959,6 +1056,10 @@ surfaced them live in git history):
 - **`pagehide` suspension** — a page parked in the back/forward cache suspends its
   heartbeats and syncs, so a bfcache zombie can never re-register a surface nobody can
   see; `pageshow(persisted)` resumes deliberately.
+- **Attestation lives outside the schema** — `attested` is a field on the in-process
+  `Envelope` type and on no wire schema, so zod strips any a sender writes and only a
+  transport can set one from what the runtime told it; every transport strips it again on
+  `send`. A validated field would be a claim; an unvalidatable one is a fact.
 
 ## Dev & demo flow
 

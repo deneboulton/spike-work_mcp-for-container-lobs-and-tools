@@ -52,7 +52,45 @@ export const EnvelopeSchema = z.object({
   ts: z.number(),
   payload: z.unknown(),
 });
-export type Envelope<T = unknown> = Omit<z.infer<typeof EnvelopeSchema>, 'payload'> & { payload: T };
+
+/**
+ * The sender identity the CONTAINER stamps on a message — not a claim the sender wrote.
+ * `envelope.source` is honour-system: any participant can put any appId in it. The OpenFin
+ * InterApplicationBus, by contrast, hands every listener the runtime's own `(uuid, name)`
+ * for the publisher, which no page can forge.
+ */
+export interface AttestedIdentity {
+  /** The runtime's application uuid (our manifests set uuid === appId). */
+  uuid: string;
+  /** The window/view name within that application (equals uuid for a classic app's primary window). */
+  name: string;
+}
+
+/**
+ * The envelope as it exists IN PROCESS. `attested` is deliberately absent from
+ * {@link EnvelopeSchema}, and that absence is the security property: inbound JSON is parsed
+ * with the schema, and zod's `z.object` strips keys it does not declare — so a sender that
+ * writes `attested` into its own envelope has it thrown away at the boundary. The field can
+ * therefore only ever be set by a transport, after parsing, from what the runtime told the
+ * transport. Transports that have no attestation to offer (dev WebSocket, in-memory) set
+ * nothing, so every consumer must treat it as optional and fall back to heartbeat/TTL
+ * liveness. It never travels: {@link stripAttestation} takes it off on the way out.
+ */
+export type Envelope<T = unknown> = Omit<z.infer<typeof EnvelopeSchema>, 'payload'> & {
+  payload: T;
+  attested?: AttestedIdentity;
+};
+
+/**
+ * The wire view of an envelope. Attestation is a local fact about how a message ARRIVED;
+ * relaying it would turn a container-enforced fact back into a forgeable claim, so every
+ * transport strips it in `send` rather than trusting callers not to pass one on.
+ */
+export function stripAttestation<T>(env: Envelope<T>): Envelope<T> {
+  if (!('attested' in env)) return env;
+  const { attested: _attested, ...rest } = env;
+  return rest as Envelope<T>;
+}
 
 export function createEnvelope<T>(fields: {
   kind: MessageKind;

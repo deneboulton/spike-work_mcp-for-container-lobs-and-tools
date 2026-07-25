@@ -1,10 +1,16 @@
-import type { CapabilityRegistration } from '@platform/interop';
+import type { AttestedIdentity, CapabilityRegistration } from '@platform/interop';
 import { TypedEmitter } from '@platform/interop';
 
 export interface LiveInstance {
   registration: CapabilityRegistration;
   registeredAt: number;
   lastSeenAt: number;
+  /**
+   * The container entity this instance registered FROM, as the runtime stamped it on the
+   * registration envelope. Present only under OpenFin (the dev WebSocket can attest nothing),
+   * which is why every consumer treats its absence as "fall back to heartbeat/TTL".
+   */
+  attested?: AttestedIdentity;
 }
 
 export interface KernelRegistryEvents extends Record<string, unknown> {
@@ -29,13 +35,18 @@ export class KernelRegistry {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  register(registration: CapabilityRegistration): void {
+  register(registration: CapabilityRegistration, attested?: AttestedIdentity): void {
     const at = this.now();
     const existing = this.instances.get(registration.instanceId);
+    // Absence never ERASES a previous attestation: attestation is a property of the plane a
+    // message arrived on, not of the message, so a re-registration the transport could not
+    // stamp must not downgrade a fact the container already gave us about this instance.
+    const attestation = attested ?? existing?.attested;
     this.instances.set(registration.instanceId, {
       registration,
       registeredAt: existing?.registeredAt ?? at,
       lastSeenAt: at,
+      ...(attestation ? { attested: attestation } : {}),
     });
     this.events.emit('changed', {
       reason: 'register',
@@ -76,6 +87,38 @@ export class KernelRegistry {
       }
     }
     return expired;
+  }
+
+  /**
+   * Evict every instance bound to a container entity the runtime has declared gone.
+   *
+   * The complement of {@link sweep}: TTL infers death from silence (slow, and honour-system —
+   * a frozen renderer keeps its registration alive as far as heartbeats can tell), whereas this
+   * acts on a fact the container observed. The matching rule follows entity SCOPE:
+   * a `name` present means a window/view-level event, so both parts must match; a `name`
+   * absent means an application-level event, which takes every window of that application
+   * with it.
+   *
+   * An instance with no attestation can never match, and that is the correct answer rather
+   * than a gap: we do not know which entity it registered from, so guessing by appId would
+   * let one container event evict a WebSocket-connected app it has nothing to do with. Those
+   * instances keep the TTL backstop.
+   */
+  evictByContainerIdentity(identity: { uuid: string; name?: string }): LiveInstance[] {
+    const evicted: LiveInstance[] = [];
+    for (const [instanceId, live] of this.instances) {
+      const attested = live.attested;
+      if (!attested || attested.uuid !== identity.uuid) continue;
+      if (identity.name !== undefined && attested.name !== identity.name) continue;
+      this.instances.delete(instanceId);
+      evicted.push(live);
+      this.events.emit('changed', {
+        reason: 'evict',
+        appId: live.registration.appId,
+        instanceId,
+      });
+    }
+    return evicted;
   }
 
   get(instanceId: string): LiveInstance | undefined {

@@ -91,7 +91,7 @@ export function KernelApp(): React.JSX.Element {
         <section className="column">
           <div className="panel-head"><h2>Activity</h2><span className="meta">{feed.length}</span></div>
           <div className="feed">
-            {feed.length === 0 && <div className="empty">registrations, heartbeat resyncs, forwards and ingress show up here</div>}
+            {feed.length === 0 && <div className="empty">registrations, heartbeat resyncs, forwards, ingress and container lifecycle events show up here</div>}
             {feed.map((e, i) => (
               <div key={`${e.at}-${i}`} className={`feed-entry ${e.kind}`}>
                 <span className="ts">{formatTs(e.at)}</span>

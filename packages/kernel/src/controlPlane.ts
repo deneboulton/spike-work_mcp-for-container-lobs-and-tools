@@ -23,7 +23,8 @@ import {
 import { z } from 'zod';
 import { AppDirectory } from './appDirectory.js';
 import { AllowAllIngressGate, type IngressGate } from './ingressGate.js';
-import { KernelRegistry } from './registry.js';
+import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatcher.js';
+import { KernelRegistry, type LiveInstance } from './registry.js';
 
 const ControlPayloadSchema = z.looseObject({ type: z.string() });
 
@@ -32,9 +33,23 @@ export interface KernelControlPlaneOptions {
   heartbeatIntervalMs?: number;
   /** How often the kernel re-announces itself on platform/control. */
   helloIntervalMs?: number;
-  /** Liveness TTL backstop for apps that die without unregistering. */
+  /**
+   * Liveness TTL backstop for apps that die without unregistering.
+   *
+   * Demoted, not deleted: under OpenFin the container's own lifecycle events are the primary,
+   * immediate eviction trigger (see `lifecycle` below), and this TTL covers what they cannot —
+   * dev-browser/WebSocket mode, instances with no container attestation, and any death the
+   * runtime never reports.
+   */
   appTtlMs?: number;
   sweepIntervalMs?: number;
+  /**
+   * Container lifecycle events as the liveness authority (`ContainerLifecycleWatcher` at the
+   * composition root). Optional because its absence is a normal mode — outside the container
+   * there is nothing to listen to and everything falls through to the TTL backstop. The
+   * control plane owns the source's start/stop once handed one.
+   */
+  lifecycle?: LifecycleSource;
   /** Deadline for a single forwarded registration to be acked by the bridge. */
   forwardTimeoutMs?: number;
   /**
@@ -55,6 +70,7 @@ export interface KernelActivity {
     | 'register'
     | 'unregister'
     | 'evict'
+    | 'lifecycle'
     | 'resync'
     | 'bridge-hello'
     | 'forward'
@@ -104,6 +120,7 @@ export class KernelControlPlane {
   private readonly bus: PlatformBus;
   private readonly gate: IngressGate;
   private readonly directory: AppDirectory | undefined;
+  private readonly lifecycle: LifecycleSource | undefined;
   private readonly log: Logger;
   private readonly heartbeatIntervalMs: number;
   private readonly helloIntervalMs: number;
@@ -122,6 +139,7 @@ export class KernelControlPlane {
     this.registry = new KernelRegistry();
     this.gate = options?.ingressGate ?? new AllowAllIngressGate();
     this.directory = options?.directory;
+    this.lifecycle = options?.lifecycle;
     this.log = options?.logger ?? createLogger('kernel');
     this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 5_000;
     this.helloIntervalMs = options?.helloIntervalMs ?? 10_000;
@@ -155,6 +173,22 @@ export class KernelControlPlane {
       this.bus.handleRequests(Topics.sampling, (payload) => this.handleSampling(payload)),
     );
 
+    // Container lifecycle beats heartbeats when it is available: an `evict` here is a fact the
+    // runtime observed, not an inference from silence. Subscribed before the source starts so
+    // no event fires into a dead seam, and tracked with the topic subscriptions so stop()
+    // detaches both.
+    if (this.lifecycle) {
+      this.subscriptions.push(
+        this.lifecycle.events.on('evict', ({ identity, reason }) =>
+          this.evictByContainerIdentity(identity, reason),
+        ),
+        this.lifecycle.events.on('activity', (observation) =>
+          this.activity('lifecycle', observation.text),
+        ),
+      );
+      this.lifecycle.start();
+    }
+
     this.publishHello();
     // Tracked with the topic subscriptions so stop() detaches it — a listener on
     // the bus's emitter would otherwise outlive this control plane.
@@ -167,6 +201,7 @@ export class KernelControlPlane {
   }
 
   stop(): void {
+    this.lifecycle?.stop();
     for (const t of this.timers) clearInterval(t);
     this.timers.length = 0;
     for (const unsub of this.subscriptions) unsub();
@@ -202,8 +237,18 @@ export class KernelControlPlane {
       );
     }
 
-    this.registry.register(registration);
-    this.activity('register', `${registration.appId} registered ${registration.tools.length} tool(s), ${registration.resources.length} resource(s)`);
+    // Bind the registration to the container entity it arrived FROM. `env.attested` is the
+    // transport's post-parse stamp of the runtime's own `(uuid, name)` — unforgeable, and
+    // absent outside the container, where liveness stays on heartbeat/TTL. Its consumer here
+    // is eviction: when the runtime reports that entity crashed or closed, we can name which
+    // registrations died with it. (Using it to CHECK the claimed appId against the attested
+    // uuid — attested registration — is Stage 4C batch 2, deliberately not this change.)
+    this.registry.register(registration, env.attested);
+    this.activity(
+      'register',
+      `${registration.appId} registered ${registration.tools.length} tool(s), ${registration.resources.length} resource(s)` +
+        (env.attested ? ` [container ${env.attested.uuid}/${env.attested.name}]` : ''),
+    );
 
     // The app's ack reflects KERNEL acceptance; syncing the bridge is the
     // kernel's own job (fire-and-forget here, healed by hello replay).
@@ -269,13 +314,53 @@ export class KernelControlPlane {
     }
   }
 
+  /**
+   * Evict every instance bound to a container entity the runtime has declared gone.
+   *
+   * The immediate path, and under OpenFin the primary one: a `view-crashed` naming the entity
+   * arrives in milliseconds, where the TTL sweep below needs a whole `appTtlMs` of silence and
+   * cannot see a frozen renderer at all. Both paths converge on {@link announceEviction}, so a
+   * lifecycle eviction and a TTL eviction are indistinguishable downstream.
+   *
+   * Returns how many instances it took, so a caller can tell "the container reported an entity
+   * we had no registration for" from "we evicted something".
+   */
+  evictByContainerIdentity(identity: ContainerEntityIdentity, reason = 'container lifecycle'): number {
+    const evicted = this.registry.evictByContainerIdentity(identity);
+    for (const live of evicted) this.announceEviction(live, reason);
+    return evicted.length;
+  }
+
   private sweepExpired(): void {
     for (const expired of this.registry.sweep(this.appTtlMs)) {
-      const { appId, instanceId } = expired.registration;
-      this.activity('evict', `${appId} evicted (no heartbeat in ${this.appTtlMs}ms)`);
-      // Tell the bridge immediately instead of letting its own TTL backstop lapse.
-      this.bus.publish(KernelTopics.kernelBridge, { type: 'capabilities.unregister', appId, instanceId });
+      this.announceEviction(expired, `no heartbeat in ${this.appTtlMs}ms`);
     }
+  }
+
+  /**
+   * The one place an eviction becomes visible to the rest of the system — every trigger
+   * (TTL lapse, container lifecycle) routes through here so they cannot drift apart.
+   *
+   * Two destinations, one message, no new wire shape. The kernel↔bridge link drops the
+   * capabilities from the MCP surface immediately instead of waiting out the bridge's own TTL.
+   * `platform/control` is the leg that closes the crash-translation hole: the router's
+   * NativeResourceBridge learns about unregistration by snooping the app-facing control plane
+   * (that is where apps publish their graceful unregister), so without this a kernel-side
+   * eviction would leave a dead app's native PrivateChannel engaged and its stream half-alive.
+   * Publishing the SAME `capabilities.unregister` an app sends means the router needs no new
+   * handling for it.
+   *
+   * It cannot echo or recurse: every transport drops a participant's own publishes (the
+   * no-loopback rule), so this kernel's `handleControlPublish` never sees this frame — and even
+   * if it did, the instance is already out of the registry, so `unregister` returns false and
+   * nothing is republished.
+   */
+  private announceEviction(live: LiveInstance, reason: string): void {
+    const { appId, instanceId } = live.registration;
+    this.activity('evict', `${appId} evicted (${reason})`);
+    const message = { type: 'capabilities.unregister', appId, instanceId } as const;
+    this.bus.publish(KernelTopics.kernelBridge, message);
+    this.bus.publish(Topics.control, message);
   }
 
   // -------------------------------------------------------------- bridge-facing
