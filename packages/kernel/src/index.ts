@@ -13,6 +13,18 @@ export {
   type NativeResourceBridgeEvents,
 } from './nativeResourceBridge.js';
 export { createKernelInteropOverride, type KernelBrokerHooks } from './interopBroker.js';
+export {
+  ContainerLifecycleWatcher,
+  type ContainerLifecycleWatcherOptions,
+  type ContainerLifecycleEvents,
+  type ContainerEntityIdentity,
+  type CrashedEntity,
+  type DestroyEntity,
+  type LifecycleDisposition,
+  type LifecycleObservation,
+  type LifecycleSource,
+  type SystemEventSource,
+} from './lifecycleWatcher.js';
 export { AppDirectory } from './appDirectory.js';
 export { AllowAllIngressGate, type IngressGate, type IngressVerdict } from './ingressGate.js';
 export {

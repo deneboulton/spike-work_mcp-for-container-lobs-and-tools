@@ -233,8 +233,70 @@ sequenceDiagram
 Degradation is honest in both directions: a failed handover (app not native-attached, no
 `createPrivateChannel`, slow owner) leaves the bus plane serving the channel with a
 warning; and snapshots (`resources/read`) stay on the bus in every mode — they are
-request/response, not a stream. Crash translation (a killed-but-not-destroyed renderer's
-PC never fires `onDisconnect` — the spike's headline finding) is Stage 4C's job.
+request/response, not a stream. A killed-but-not-destroyed renderer's PC never fires
+`onDisconnect` — the spike's headline finding — so the demand it holds is released by the
+lifecycle path below, not by the PC itself.
+
+## Container lifecycle as liveness (kernel topology, under OpenFin — Stage 4C)
+
+What to notice: **nothing here waits for a heartbeat to lapse.** The renderer is killed
+outright — no `pagehide`, no unregister, no chance to say goodbye — and the runtime names
+the dead entity in milliseconds. Three things then have to happen, and the fan-out is the
+subtle one: the kernel's registry drops the instance (MCP surface), the **bridge link**
+drops the capabilities (so the client sees the tool vanish without waiting out the
+bridge's own TTL), and `platform/control` carries the *same* `capabilities.unregister` so
+the **router** tears down the dead app's native PrivateChannel — the router learns about
+unregistration by snooping the app-facing control plane, exactly where a healthy app
+publishes its graceful unregister. Destroying the crashed entity is what actually releases
+the container's own primitives (the spike measured ~15ms); evicting from our registry is
+what fixes the MCP surface. Identity is **attested**, not claimed: the kernel knows which
+entity an instance registered from because the IAB stamped `(uuid, name)` on the
+registration envelope — a field that exists only in process and never on the wire.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OS as Task Manager
+    participant Sys as fin.System
+    participant K as Kernel (watcher + registry)
+    participant B as Bridge (.NET)
+    participant R as Router (NativeResourceBridge)
+    participant MCP as MCP client
+
+    Note over K: at registration: envelope carried the runtime's<br/>attested {uuid, name} → bound to the instance
+    OS->>Sys: kill the app's renderer process
+    Sys-->>K: window-crashed {uuid, name}  (~100ms)
+    Note over K: classify → immediate eviction<br/>registry.evictByContainerIdentity({uuid, name})
+    Sys--)K: application-crashed, application-closed,<br/>window-closed (cascade, ~60ms later — no-ops)
+    par surface
+        K-->>B: capabilities.unregister [platform/kernel/bridge]
+        B-->>MCP: notifications/tools/list_changed
+    and native demand
+        K-->>R: capabilities.unregister [platform/control]
+        R->>R: unwatch(channelId) → listener.unsubscribe() + pc.disconnect()
+    and the corpse
+        K->>Sys: destroy the entity — best effort<br/>(View.destroy / Window.close / Application.quit)
+        Note over Sys: PrivateChannel/Channels release
+    end
+```
+
+**Which event fires depends on the entity kind, so the watcher classifies by name over a
+candidate list rather than betting on one.** Live-verified (OpenFin `stable` 44.146,
+2026-07-25): our desks are classic apps whose entity type is `window`, and killing one
+fires **`window-crashed`** — not the `view-crashed` the 4B spike saw, because that harness
+used platform *views*. One death then produces a **cascade**: `window-crashed`, then
+`application-crashed`, `application-closed` and `window-closed` within ~60ms. Only the
+first finds a registration; the rest are no-ops, which is why the watcher's feed line says
+"evict signal" and the authoritative "evicted" line comes from the control plane. Measured
+end to end: kill → eviction ~100ms, kill → the tool gone from the MCP client ~290ms,
+against a 15s TTL.
+
+A frozen window is treated differently on purpose: `window-not-responding` arms a bounded
+grace timer instead of evicting, and `window-responding` cancels it — a stall that recovers
+must not make the MCP surface flap. TTL is **demoted, not deleted**: it remains the backstop
+for everything lifecycle cannot see (dev-browser/WebSocket mode, an instance with no
+attestation, a death the runtime never reports), which is why the watcher narrates *every*
+`fin.System` event it observes — mapped or not — onto the kernel window's activity feed.
 
 ## Launch-on-intent (latent capability)
 
@@ -579,6 +641,11 @@ What to notice: `bridge.hello` heals "counterparty restarted" (session id change
 where the session id never changed and the app still believes it is registered. In
 kernel topology the resync gets cheaper: the kernel answers from its own store.
 
+This is the **backstop** path. Under OpenFin the container's own lifecycle events evict
+first and immediately (see "Container lifecycle as liveness" above); heartbeat/TTL covers
+what those cannot see — dev-browser/WebSocket mode, instances with no container attestation,
+and the frozen-tab case below.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -610,7 +677,7 @@ resumes deliberately.
 
 | Topic | Kind | Carries |
 |---|---|---|
-| `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister`, `bridge.resync`, `task.complete` (deferred terminal result) |
+| `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister` (from an app on graceful close, **and from the kernel on eviction** so the router releases native demand), `bridge.resync`, `task.complete` (deferred terminal result) |
 | `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct; owned by the kernel and forwarded to the bridge link in kernel topology |
 | `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |

@@ -1,4 +1,4 @@
-import type { Envelope } from '../protocol/envelope.js';
+import { stripAttestation, type Envelope } from '../protocol/envelope.js';
 import { ErrorCodes, PlatformError } from '../errors.js';
 import { createLogger, type Logger } from '../logger.js';
 import { withTimeout } from '../retry.js';
@@ -96,7 +96,10 @@ export class WebSocketTransport implements Transport {
   }
 
   send(env: Envelope): Promise<void> {
-    this.sendFrame({ type: 'env', envelope: env });
+    // This transport can attest nothing (a WebSocket hub sees a socket, not a container
+    // entity), and it must not RELAY an attestation an OpenFin hop attached upstream —
+    // that would launder a container fact into a forgeable wire claim.
+    this.sendFrame({ type: 'env', envelope: stripAttestation(env) });
     return Promise.resolve();
   }
 

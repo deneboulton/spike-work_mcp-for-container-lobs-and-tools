@@ -34,8 +34,10 @@ export {
   MessageKind,
   Topics,
   createEnvelope,
+  stripAttestation,
   EnvelopeSchema,
   type Envelope,
+  type AttestedIdentity,
   type Participant,
 } from './protocol/envelope.js';
 export * from './protocol/control.js';

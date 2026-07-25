@@ -1,4 +1,4 @@
-import type { Envelope } from '../protocol/envelope.js';
+import { stripAttestation, type Envelope } from '../protocol/envelope.js';
 import { ErrorCodes, PlatformError } from '../errors.js';
 import type { Transport, TransportSession } from './transport.js';
 
@@ -65,8 +65,12 @@ export class MemoryTransport implements Transport, MemoryTransportInternal {
 
   send(env: Envelope): Promise<void> {
     this.assertConnected();
+    // Strip attestation here for the same reason the real transports do — and additionally
+    // because this hub hands the SAME object to every member, so an attestation left on it
+    // would be observed by peers as if the hub had stamped it.
+    const wire = stripAttestation(env);
     // Deliver async to mimic real transports (no re-entrant handler surprises).
-    queueMicrotask(() => this.hub.route(env, this));
+    queueMicrotask(() => this.hub.route(wire, this));
     return Promise.resolve();
   }
 

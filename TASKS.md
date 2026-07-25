@@ -277,10 +277,40 @@ kernel-side attestation at handover.
   were both found and fixed by the live run); bus mode byte-identical. 121
   vitest + 132 xunit. Crash translation deferred to 4C by design (spike
   finding: PCs are blind to renderer death).
-- [ ] **4C — Lifecycle liveness + attested registration.** `view-crashed` /
-  `view-destroyed` / `window-not-responding` as eviction triggers replacing
-  heartbeat/TTL under OpenFin; registration provenance — the kernel checks a
-  registering app's claimed appId against its container-attested identity.
+- [~] **4C — Lifecycle liveness + attested registration.** Split in two; the
+  liveness half is done, the enforcement half is not.
+  - [x] **4C-1 — Container lifecycle as liveness** (done 2026-07-25). A
+    `ContainerLifecycleWatcher` in the kernel window turns `fin.System` events into
+    immediate evictions, with heartbeat/TTL **demoted to a backstop** (dev-browser
+    mode, unattested instances, deaths the runtime never reports) rather than
+    deleted. Identity is captured where it cannot be forged: the IAB stamps the
+    sender's `(uuid, name)` on every message, so `OpenFinTransport` attaches it to
+    the parsed envelope as `attested` — a field deliberately absent from
+    `EnvelopeSchema` (zod strips a forged one at the boundary) and stripped by every
+    transport on send, so it exists only in process. Crash events also best-effort
+    destroy the corpse, which the spike proved is the only thing that releases the
+    container's own channel primitives. `window-not-responding` gets a bounded grace
+    timer (cancelled by `window-responding`, uuid-tolerant so a missed cancel cannot
+    evict a relaunched app) instead of an instant eviction. Rode along: eviction now
+    fans `capabilities.unregister` out to **both** the kernel↔bridge link and
+    `platform/control`, closing the crash-translation hole 4B deferred — the router's
+    `NativeResourceBridge` snoops the control plane, so without it a dead app's native
+    PrivateChannel stayed engaged. No wire shape changed; no C# change needed.
+    Verified live under real OpenFin: a task-manager kill of a desk fires
+    **`window-crashed`** (our desks are classic apps — entity type `window`, NOT the
+    `view-crashed` the 4B spike measured on a views harness), one death arriving as a
+    cascade of four events of which only the first evicts; kill → eviction ~106ms,
+    kill → tool gone from a connected MCP client ~290ms, against the 15s TTL. With a
+    native `gallery://ticks` stream live, ticks stopped on the same edge and a fresh
+    subscription re-engaged natively afterwards, proving the router's watch was torn
+    down. The live run also caught a real bug: the IAB delivers
+    `(message, {uuid, name})`, not the positional `(message, uuid, name)` the docs
+    describe, which first recorded `[object Object]` as the attested identity.
+    156 vitest + 132 xunit. Design notes: ARCHITECTURE "Lifecycle liveness (Stage 4C)".
+  - [ ] **4C-2 — Attested registration.** Capture is built; enforcement is not. The
+    kernel should reject (or quarantine) a registration whose claimed `appId`
+    disagrees with the container-attested `uuid` on the envelope it arrived on, with
+    the dev-WebSocket path — which can attest nothing — staying permissive by design.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 

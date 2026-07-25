@@ -619,8 +619,11 @@ backstop).
   your app.
 - **Output-schema enforcement.** If you declared an `output` schema, your response is
   validated against it before the MCP client sees it.
-- **Liveness handled for you.** Heartbeats and TTL eviction keep the MCP surface honest; a
-  directed `bridge.resync` recovers you if you were evicted while alive.
+- **Liveness handled for you.** Under the OpenFin container the platform evicts you from the
+  runtime's own window/view lifecycle events the moment your window dies — so a crash never
+  leaves your tools advertised — and heartbeats + TTL eviction are the backstop everywhere
+  else. Either way a directed `bridge.resync` recovers you if you were evicted while alive.
+  Nothing here is yours to implement: you neither send nor observe any of it.
 - **Re-registration on reconnect / bridge restart / new session — handled for you.** A new
   bridge session or a transport reconnect re-sends your full capability set automatically.
 - **Idempotent bulk sync.** A burst of `register*` calls at startup collapses into one

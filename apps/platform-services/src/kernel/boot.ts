@@ -7,7 +7,12 @@ import {
   type Interop,
   type Logger,
 } from '@platform/interop';
-import { AppDirectory, KernelControlPlane, createKernelInteropOverride } from '@platform/kernel';
+import {
+  AppDirectory,
+  ContainerLifecycleWatcher,
+  KernelControlPlane,
+  createKernelInteropOverride,
+} from '@platform/kernel';
 
 /**
  * Boots the kernel window: one bus seat (`platform-kernel`), one control plane.
@@ -109,8 +114,16 @@ async function boot(): Promise<KernelBoot> {
     log.warn('app registry unavailable — launch-on-intent disabled', { err: String(err) });
   }
 
+  // Lifecycle liveness is container-only. Outside OpenFin there is no `fin.System` to listen
+  // to, so the dev-browser and app-direct paths stay byte-identical on heartbeat/TTL — the same
+  // opportunistic-attach stance the native FDC3 wiring takes. The watcher is constructed HERE,
+  // at the composition root, and handed to the control plane as a seam: `@platform/kernel`'s
+  // eviction logic stays a plain method call in tests, with no OpenFin dependency.
+  const lifecycle = isOpenFin() ? new ContainerLifecycleWatcher({ logger: log }) : undefined;
+
   kernel = new KernelControlPlane(interop.bus, {
     ...(directory ? { directory } : {}),
+    ...(lifecycle ? { lifecycle } : {}),
     logger: log,
   });
   kernel.start();

@@ -453,6 +453,40 @@ unsubscribe and the producer stops the moment the PC listener is removed. The br
 cache and `resources/updated` notifications are untouched — the MCP side cannot tell
 the native plane exists.
 
+**Container lifecycle as liveness (kernel mode, container only).** The most convincing
+thing to try, because it is the failure the heartbeat machinery could never handle well:
+**kill a desk outright.** Run `npm run openfin:kernel`, connect your MCP client, and
+subscribe to `gallery://ticks` so a producer is actually running. Then open Task Manager,
+find the app's renderer process (`OpenFin` → the desk's entry) and **End task** — no
+`pagehide`, no unregister, no goodbye.
+
+Watch the kernel window's activity feed. A `LIFECYCLE` line names the entity the runtime
+just lost (`window-crashed: evict signal for fx-trader`), immediately followed by an
+`EVICT` line (`fx-trader evicted (window-crashed)`) — measured at **~100ms** from the kill,
+with the tool gone from the MCP client ~290ms in, against the 15-second TTL. A few more
+`LIFECYCLE` lines follow (`application-crashed`, `application-closed`, `window-closed`):
+one death is a cascade of events, and only the first had anything to evict. Your MCP client's tool list loses
+the desk's tools at once, and the router window shows the stream torn down: the kernel
+publishes the same `capabilities.unregister` an app sends on graceful close onto
+`platform/control`, which is where the router's `NativeResourceBridge` is listening, so the
+dead app's PrivateChannel is disconnected instead of holding demand for a producer nobody
+is running. The kernel also asks the runtime to destroy the crashed entity — the spike
+measured that as the only thing that actually releases the container's own channel
+primitives.
+
+The event name depends on the entity kind — our desks are classic apps (entity type
+`window`), so a kill surfaces as `window-crashed`; a platform *view* would surface as
+`view-crashed`. The watcher listens for the whole family and narrates everything it sees,
+so the feed is also how you find out what your own entity mix emits.
+
+Two variations worth trying. Close the desk's window normally (`window-closed`) and the
+same immediate path runs, no destroy needed. Freeze one instead — attach a debugger and
+pause the renderer — and the feed shows `not responding — evicting in 15000ms unless it
+recovers`: a stall gets a bounded grace period, and resuming the renderer cancels it. In
+dev-browser or app-direct mode none of this exists (there is no `fin.System` to listen to);
+liveness falls back to heartbeat/TTL exactly as before, which is why the TTL sweep is still
+there.
+
 Health/introspection: `GET /healthz`, `GET /readyz` (transport, topology, registered
 apps, launchable apps, MCP sessions).
 
@@ -462,6 +496,10 @@ apps, launchable apps, MCP sessions).
   is up; a bridge restart triggers re-forwarding (kernel mode: apps never notice — the
   kernel replays from its own store); heartbeats + TTL keep the MCP surface honest,
   and a directed `bridge.resync` recovers apps evicted while alive.
+- **Liveness is the container's, not the app's** (kernel mode under OpenFin): a killed or
+  closed window is evicted from `fin.System` lifecycle events in milliseconds — bound to
+  the instance by the identity the IAB *attested* at registration, not by anything the app
+  claimed — and heartbeat/TTL demotes to the backstop for what the runtime cannot see.
 - **Validation is layered**: MCP arguments are checked against the app's registered
   JSON Schema *at the bridge* before anything fires; handler responses are checked
   against the registered `outputSchema` before the MCP client sees them; the app
