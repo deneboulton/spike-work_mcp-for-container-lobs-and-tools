@@ -16,8 +16,7 @@ public class ToolCatalogTests
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        return (registry, launchables, bus => new ToolCatalog(
-            registry, launchables, new DirectInvocationDispatcher(bus), Options, NullLogger<ToolCatalog>.Instance));
+        return (registry, launchables, bus => new ToolCatalog(new ProviderResolver(registry, launchables, Options), new DirectInvocationDispatcher(bus), Options, NullLogger<ToolCatalog>.Instance));
     }
 
     private static Dictionary<string, JsonElement> Args(string json) =>
@@ -242,7 +241,7 @@ public class ToolCatalogTests
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = ["CreateFxOrder"] }]);
 
@@ -264,7 +263,7 @@ public class ToolCatalogTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
 
@@ -331,7 +330,7 @@ public class ToolCatalogTests
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(TraderWithAnnotationsAndIcons(), "s1");
 
         var tool = catalog.List().Single(t => t.Name == "create-fx-order");
@@ -347,7 +346,7 @@ public class ToolCatalogTests
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(TraderWithAnnotationsAndIcons(), "s1");
         // fx-sales is only launchable (not running), yet its branding must still appear.
         launchables.Set([new LaunchableApp
@@ -377,7 +376,7 @@ public class ToolCatalogTests
               "resourceLinks": [{ "uri": "fx://blotter", "name": "FX trade blotter", "mimeType": "application/json" }]
             }
             """);
-        var catalog = new ToolCatalog(registry, launchables, new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration(), "s1");
 
         var outcome = await catalog.CallAsync(
@@ -420,7 +419,7 @@ public class ToolCatalogTests
             { "type": "platform.toolResult", "structured": { "status": "PENDING_APPROVAL" },
               "resourceLinks": [{ "uri": "fx://blotter", "name": "blotter" }] }
             """);
-        var catalog = new ToolCatalog(registry, launchables, new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(wrapped), Options, NullLogger<ToolCatalog>.Instance);
 
         var outcome = await catalog.CallAsync(
             "create-fx-order",
@@ -437,7 +436,7 @@ public class ToolCatalogTests
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        var catalog = new ToolCatalog(registry, launchables, new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new RecordingDispatcher(), Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
 
@@ -472,9 +471,7 @@ public class ToolCatalogTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var deferrals = new DeferredInvocationRegistry();
-        var catalog = new ToolCatalog(
-            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
-            NullLogger<ToolCatalog>.Instance, deferrals);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(DeferredPendingApproval), Options, NullLogger<ToolCatalog>.Instance, deferrals);
         registry.Register(FxTraderRegistration(), "s1");
 
         var outcome = await catalog.CallAsync(
@@ -493,9 +490,7 @@ public class ToolCatalogTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var deferrals = new DeferredInvocationRegistry();
-        var catalog = new ToolCatalog(
-            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
-            NullLogger<ToolCatalog>.Instance, deferrals);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(DeferredPendingApproval), Options, NullLogger<ToolCatalog>.Instance, deferrals);
         registry.Register(FxTraderRegistration(), "s1");
 
         var call = catalog.CallAsync(
@@ -534,9 +529,7 @@ public class ToolCatalogTests
                 registration.Tools[1],
             ],
         };
-        var catalog = new ToolCatalog(
-            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
-            NullLogger<ToolCatalog>.Instance, deferrals);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(DeferredPendingApproval), Options, NullLogger<ToolCatalog>.Instance, deferrals);
         registry.Register(registration, "s1");
 
         var call = catalog.CallAsync(
@@ -563,9 +556,7 @@ public class ToolCatalogTests
         var deferrals = new DeferredInvocationRegistry();
         // A deliberately tiny approval window: nobody approves, so the task must fail.
         var options = Options with { TaskApprovalTimeoutMs = 1_000 };
-        var catalog = new ToolCatalog(
-            registry, launchables, new CannedDispatcher(DeferredPendingApproval), options,
-            NullLogger<ToolCatalog>.Instance, deferrals);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, options), new CannedDispatcher(DeferredPendingApproval), options, NullLogger<ToolCatalog>.Instance, deferrals);
         registry.Register(FxTraderRegistration(), "s1");
 
         var outcome = await catalog.CallAsync(
@@ -584,9 +575,7 @@ public class ToolCatalogTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var deferrals = new DeferredInvocationRegistry();
-        var catalog = new ToolCatalog(
-            registry, launchables, new CannedDispatcher(DeferredPendingApproval), Options,
-            NullLogger<ToolCatalog>.Instance, deferrals);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new CannedDispatcher(DeferredPendingApproval), Options, NullLogger<ToolCatalog>.Instance, deferrals);
         registry.Register(FxTraderRegistration(), "s1");
 
         using var cts = new CancellationTokenSource();

@@ -119,7 +119,10 @@ graph TB
 ```
 
 `ProviderResolver` is the one genuine extraction: targeting, ambiguity policy and schema
-validation currently live inside `ToolCatalog`, and both projections need them. Pulling them
+validation lived inside `ToolCatalog`, and both projections need them. **This half is
+done** — `IProviderResolver` now owns them (ARCHITECTURE "The routing rules are a seam of
+their own"); what remains of batch 0 is the assembly split, which waits on the naming
+decision in the open questions. Pulling them
 into the neutral core is what makes the FDC3 surface a thin dialect adapter rather than a
 reimplementation — and it is the prerequisite batch (batch 0 below).
 

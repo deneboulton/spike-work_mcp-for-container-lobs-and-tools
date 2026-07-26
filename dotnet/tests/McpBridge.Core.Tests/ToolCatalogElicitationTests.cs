@@ -80,7 +80,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         registry.Register(FxTraderRegistration("inst-s", "fx-sales"), "s1");
 
@@ -102,7 +102,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         registry.Register(FxTraderRegistration("inst-s", "fx-sales"), "s1");
         var gate = new FakeGate { PickResponse = CandidatePick.Pick("fx-sales") };
@@ -128,7 +128,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         registry.Register(FxTraderRegistration("inst-s", "fx-sales"), "s1");
         var gate = new FakeGate { PickResponse = CandidatePick.Declined };
@@ -149,7 +149,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         // One live desk + one launchable-but-closed desk: still ambiguous when untargeted.
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
@@ -174,7 +174,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration(), "s1");
         var gate = new FakeGate { PickResponse = CandidatePick.Pick("nope") };
 
@@ -196,7 +196,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
         var gate = new FakeGate { ConfirmResponse = ConfirmResult.Confirmed };
@@ -220,7 +220,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
         var gate = new FakeGate { ConfirmResponse = ConfirmResult.Declined };
@@ -242,7 +242,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
 
@@ -264,7 +264,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
         var gate = new FakeGate
@@ -291,7 +291,7 @@ public class ToolCatalogElicitationTests
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
         var dispatcher = new RecordingDispatcher();
-        var catalog = new ToolCatalog(registry, launchables, dispatcher, Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), dispatcher, Options, NullLogger<ToolCatalog>.Instance);
         registry.Register(FxTraderRegistration("inst-t", "fx-trader"), "s1");
         launchables.Set([new LaunchableApp { AppId = "fx-sales", Intents = ["CreateFxOrder"] }]);
         var gate = new FakeGate { ConfirmResponse = ConfirmResult.Confirmed };
@@ -324,8 +324,7 @@ public class ToolCatalogElicitationTests
 
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launchables = new LaunchDirectory();
-        var catalog = new ToolCatalog(
-            registry, launchables, new DirectInvocationDispatcher(bridgeBus), Options, NullLogger<ToolCatalog>.Instance);
+        var catalog = new ToolCatalog(new ProviderResolver(registry, launchables, Options), new DirectInvocationDispatcher(bridgeBus), Options, NullLogger<ToolCatalog>.Instance);
 
         // Both desks provide create-fx-order with a deliberately tight 200ms answer budget.
         static CapabilityRegistration Tight(string inst, string app)
