@@ -1,7 +1,10 @@
 # Plan: FDC3 agent bridge — external apps at the FDC3 level
 
-**Status:** proposal for deliberation (drafted 2026-07-26). Nothing here is built. The
-go/no-go, the phasing and the protocol choice stay with Dene.
+**Status:** committed and partly built (drafted 2026-07-26). The spec is vendored, the routing
+seam and the `Platform.Core`/`Mcp.Core` split are in, and the **Bridge Connection Protocol is
+implemented** — an agent can connect, be named, be tracked and be torn down. Nothing can be
+raised yet. TASKS.md "Stage 5" is authoritative for batch status; this document is the design
+and the reasoning behind it.
 
 > ### ⚠️ Spec status — read before building anything below
 >
@@ -709,17 +712,29 @@ The one genuinely new thing is that delivery must reach a socket rather than a b
 solved by the provider-seat trick above. No new delivery topology, no change to the kernel
 or router, and the container-facing edge still sees only our envelopes.
 
-Note the departure from vanilla FDC3: we require an external handler to declare **schemas**
-when it declares its apps. Vanilla `addIntentListener` is schema-less, but "the bridge
-validates every call" is a platform guarantee we do not get to drop just because the provider
-is remote. Errors travel the other way through the same mapping table, inverted: an FDC3
-`ResultError` from a remote handler becomes our structured taxonomy before a container app or
-MCP client ever sees it.
+**Validation needs no departure from vanilla FDC3** — an earlier draft of this plan proposed
+requiring remote handlers to supply bespoke JSON Schemas, and that was unnecessary. FDC3 apps
+declare `intent` + *context type* pairs (`interop.intents.listensFor`,
+[api/spec.md:130](../../spec/fdc3/v2.2.3/website/docs/api/spec.md)), and the standard already
+publishes schemas for the standard context types — 29 of them, vendored at
+`spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/`. So a remote agent declares the
+FDC3 way and we validate against the standard's own schemas; an unrecognised context type
+degrades to the base `context.schema.json`, which still requires `type`. An agent that wants
+stricter checking may supply a schema, but nobody has to.
 
-**A consequence worth deciding deliberately:** because `ToolCatalog` projects the same
-registry, a remote app that declares intent handlers *also* becomes callable from the MCP
-surface — an agent could invoke an external desk's capability with no extra work. That may be
-exactly the point, or it may want gating. See open questions.
+This is also what the spec asks for rather than a liberty we take: a compliant Desktop Agent
+SHOULD *"enforce compliance with the expected behavior of intents (where Intents specify a
+contract that is enforceable by schema, for example, return object types) and return an error
+if the interface is not met"* (ibid, line 135). Errors travel the other way through the same
+mapping table, inverted: an FDC3 `ResultError` from a remote handler becomes our structured
+taxonomy before a container app ever sees it.
+
+**Decided (Dene, 2026-07-26): the FDC3 bridge does not extend the MCP surface.** Because
+`ToolCatalog` projects the same registry, a remote app's intent handlers would otherwise
+become MCP-callable for free — an agent invoking an external desk with no further work. That
+is out of scope for this demo, so registry entries carry provenance and `ToolCatalog` excludes
+remote-backed providers. The gate belongs in the **projection**, not the registry: one source
+of truth about who can handle what, and each front end decides what it is willing to show.
 
 ## Proposed shape of the work
 
@@ -800,39 +815,41 @@ So, as a prerequisite to batch 1:
   vendored copy records exactly which version we implement, and `docs/FDC3-COVERAGE.md`
   states it — the same discipline the repo already applies to "one MCP revision at a time".
 
+## Decisions taken (Dene, 2026-07-26)
+
+Recorded here so the questions below are only the ones still live; TASKS.md Stage 5 carries
+the same list next to the batches.
+
+- **The FDC3 bridge does not extend the MCP surface** — remote-backed providers are excluded
+  in the projection (above).
+- **Schema declaration is FDC3-native** — `intent` + context type, validated against the
+  vendored standard context schemas; no bespoke schemas demanded of remote agents (above).
+- **One shared server** — `/fdc3` co-hosted on the existing listener; the 4475–4575 scan-range
+  deviation is accepted and recorded in `docs/FDC3-COVERAGE.md`.
+- **We host the bridge**, rather than joining an existing one.
+- **Auth stays dev-open for now**; the JWT seam exists and requiring it is a config switch.
+  Production expectations are written down instead of half-built — see
+  `docs/PRODUCTION-READINESS.md` (TASKS.md).
+- **Each protocol surface becomes its own server library** (`Mcp.Server`, `Fdc3.Server`) with
+  the host reduced to composition behind one contract — sequenced *before* the intent work so
+  batch 2 is written against the contract rather than moved into it afterwards.
+
 ## Open questions for Dene
 
-1. ~~**Ambiguity policy.**~~ **Settled by the spec, not by us.** `raiseIntentRequest` MUST
-   always carry an `app: AppIdentifier`, so a bridged raise is always pre-targeted and the
-   bridge never resolves. Ambiguity is the *originating* agent's problem, resolved locally
-   before anything crosses. Our elicitation-based resolver stays an MCP-surface feature; the
-   FDC3 surface simply requires a target and errors without one. Remaining sub-question: when
-   a **container** app raises ambiguously and candidates exist behind several agents, our
-   local resolution runs first — do remote candidates participate in the container's own
-   resolver UI, or is targeting required there too?
-2. **Authentication.** The spec's optional JWT (`sub` = signing key-pair UUID, `iat` = ISO
-   8601) is the idiomatic answer, with the agent's verification of the bridge's own token
-   "optional but recommended". Since loopback admits any local process, do we require JWT
-   from the start, or ship dev-mode-open with a "do not ship" banner (the posture the
-   existing dev WebSocket hub takes) and add it in the hardening batch?
-7. **Host the bridge, or join an existing one?** See "The real fork" above — the decision
-   changes which role `Fdc3.Core` must implement first.
-3. **When does the host get renamed?** The libraries are separated — `Platform.Core` +
-   `Mcp.Core`, as drawn above — but `McpBridge.Server` still carries an MCP-only name while
-   being the composition root that will host the FDC3 surface too. Renaming it belongs with
-   the batch that actually adds that surface, not in anticipation of it. One host either
-   way — two processes would mean two bus seats and two registries, which the design should
-   not have.
-4. **Should remote apps appear on the MCP tool surface?** They will by default — `ToolCatalog`
-   projects the same registry the FDC3 side registers into, so an external desk's intent
-   handler becomes an MCP-callable tool for free. That is either a headline capability (an
-   agent driving apps that were never in the container) or an unintended widening of the MCP
-   surface to third-party code. If it should be gated, the gate belongs in the projection,
-   not in the registry.
-5. **Declared populations vs live fan-out** — the plan makes declaration primary and fan-out
-   supplementary. Do any of the intended external agents refuse to pre-declare their apps? If
-   so, inward discovery inherits their latency and the trade needs revisiting.
-6. **Trust asymmetry.** Container apps get container-attested identity (Stage 4C); remote
-   agents get only what the connection proves. Should a remote app's capabilities be visibly
-   marked as such wherever they surface (MCP tool description, `findIntent` results), so a
-   caller can tell a container-attested provider from a remote one?
+1. **Ambiguity for a container-originated raise with remote candidates.** Bridged raises are
+   settled by the spec — `raiseIntentRequest` MUST carry an `app`, so the bridge never resolves
+   and ambiguity is the originating agent's problem. The sub-question is inward: when a
+   *container* app raises ambiguously and candidates sit behind several agents, do remote
+   candidates join the container's own resolver, or is targeting required there too?
+2. **How a post-connection policy refusal is expressed.** `authenticationFailed` covers connect
+   time; bridging has no "refused by policy" member, and `AgentError` is scoped to `getAgent`
+   connectivity (a web app reaching its own agent), so it is a category error on a bridged
+   response. To be decided against the vendored schemas during batch 2 and recorded here.
+3. **Declared populations vs live fan-out.** Declaration is primary, fan-out supplementary. Do
+   any intended external agents refuse to pre-declare their apps? If so, inward discovery
+   inherits their latency and the trade needs revisiting.
+4. **Trust asymmetry, made visible.** Container apps carry container-attested identity (Stage
+   4C); remote agents carry only what the connection proves. Should remote-backed capabilities
+   be marked as such wherever they surface (`findIntent` results, logs, `/readyz`) so a caller
+   can tell the two apart? The MCP surface is already settled — remote apps do not appear there
+   at all.
