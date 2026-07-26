@@ -1,7 +1,8 @@
 using System.Text.Json;
-using McpBridge.Core.Bridge;
+using Mcp.Core.Bridge;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
+using Platform.Core.Bridge;
 
 namespace McpBridge.Server.Mcp;
 
@@ -11,7 +12,7 @@ namespace McpBridge.Server.Mcp;
 /// <c>tasks/list</c> and <c>tasks/cancel</c> against whatever <see cref="IMcpTaskStore"/>
 /// is set on <c>McpServerOptions.TaskStore</c>, and advertises the tasks capability; this
 /// adapter presents our SDK-free <see cref="ITaskStore"/> (Core) through that interface so
-/// <c>McpBridge.Core</c> keeps its zero MCP-SDK dependency.
+/// <c>Mcp.Core</c> keeps its zero MCP-SDK dependency.
 ///
 /// <para>The manual task lifecycle (create → run → store result) lives in
 /// <see cref="McpTaskExecutor"/> and drives the Core store directly; this adapter therefore

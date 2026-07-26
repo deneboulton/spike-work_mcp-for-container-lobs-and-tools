@@ -1,10 +1,10 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using McpBridge.Core.Bridge;
-using McpBridge.Core.Bus;
-using McpBridge.Core.Protocol;
 using OpenFin.Net.Adapter;
 using OpenFin.Net.Adapter.InterApplicationBus;
+using Platform.Core.Bridge;
+using Platform.Core.Bus;
+using Platform.Core.Protocol;
 
 namespace McpBridge.Server.OpenFin;
 

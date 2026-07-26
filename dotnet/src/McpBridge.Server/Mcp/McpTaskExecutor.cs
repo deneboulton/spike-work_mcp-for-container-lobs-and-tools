@@ -1,5 +1,5 @@
 using System.Text.Json;
-using McpBridge.Core.Bridge;
+using Mcp.Core.Bridge;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;

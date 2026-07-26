@@ -3,7 +3,7 @@ import { z } from 'zod';
 /**
  * Wire contracts for MCP capability registration. These are what travels over
  * `platform/control` — the ergonomic registration API lives in @platform/platform.
- * Keep in sync with dotnet/src/McpBridge.Core/Protocol/Capabilities.cs.
+ * Keep in sync with dotnet/src/Platform.Core/Protocol/Capabilities.cs.
  */
 
 /** MCP tool name rules (letters, digits, `_`, `-`; must not be empty). */

@@ -91,11 +91,12 @@ standing "the .NET side never speaks FDC3" rule structurally true rather than me
 intended. The FDC3 vocabulary lives in one assembly that the neutral core does not
 reference, so no amount of later drift can leak it into the container-facing path.
 
-Today `McpBridge.Core` holds two things that this makes worth separating: genuinely neutral
-platform machinery (bus, protocol, registry, launch directory, dispatcher) and MCP-shaped
-projections (`ToolCatalog`, task store, interaction gate, sampling broker). The FDC3 library
-wants the first and none of the second — and a library named `Fdc3.*` taking a dependency on
-one named `McpBridge.*` would be exactly the smell the split exists to remove.
+That separation already exists in the .NET tree: `Platform.Core` holds the genuinely neutral
+platform machinery (bus, protocol, registry, launch directory, dispatcher, provider
+resolution), and `Mcp.Core` holds the MCP-shaped projections (`ToolCatalog`, resource-template
+catalog, task store, interaction gate). The FDC3 library wants the first and none of the
+second — and a library named `Fdc3.*` taking a dependency on one named `McpBridge.*` is
+exactly the smell that split removed.
 
 ```mermaid
 graph TB
@@ -105,10 +106,11 @@ graph TB
         N1["Bus · Protocol · Envelope"]
         N2["CapabilityRegistry · LaunchDirectory"]
         N3["IInvocationDispatcher<br/>(Direct / KernelIngress)"]
-        N4["ProviderResolver (EXTRACTED)<br/>targeting · ambiguity · schema validation"]
+        N4["ProviderResolver<br/>targeting · ambiguity · schema validation"]
+        N5["ResourceCoordinator · SamplingCoordinator<br/>(channel demand · app→bridge legs)"]
     end
 
-    MCPLIB["Mcp.Core<br/>ToolCatalog · TaskStore ·<br/>InteractionGate · SamplingBroker"]
+    MCPLIB["Mcp.Core<br/>ToolCatalog · ResourceTemplateCatalog ·<br/>TaskStore · InteractionGate"]
     FDC3LIB["Fdc3.Core (NEW)<br/>IntentCatalog · DACP frames ·<br/>error mapping · session registry"]
 
     HOST --> MCPLIB
@@ -119,12 +121,10 @@ graph TB
 ```
 
 `ProviderResolver` is the one genuine extraction: targeting, ambiguity policy and schema
-validation lived inside `ToolCatalog`, and both projections need them. **This half is
-done** — `IProviderResolver` now owns them (ARCHITECTURE "The routing rules are a seam of
-their own"); what remains of batch 0 is the assembly split, which waits on the naming
-decision in the open questions. Pulling them
-into the neutral core is what makes the FDC3 surface a thin dialect adapter rather than a
-reimplementation — and it is the prerequisite batch (batch 0 below).
+validation lived inside `ToolCatalog`, and both projections need them. `IProviderResolver`
+now owns them (ARCHITECTURE "The routing rules are a seam of their own") and lives in the
+neutral half. That is what makes the FDC3 surface a thin dialect adapter rather than a
+reimplementation: batch 1 adds a front door onto machinery that already exists.
 
 ```mermaid
 graph TB
@@ -136,9 +136,9 @@ graph TB
     subgraph bridge["McpBridge.Server — one host, one bus seat"]
         MCP["MCP surface<br/>(streamable HTTP /mcp)"]
         FDC3["FDC3 surface (NEW)<br/>(WebSocket /fdc3)"]
-        subgraph core["McpBridge.Core — shared"]
-            CAT["ToolCatalog<br/>(MCP projection)"]
-            ICAT["IntentCatalog (NEW)<br/>(FDC3 projection)"]
+        CAT["ToolCatalog — Mcp.Core<br/>(MCP projection)"]
+        ICAT["IntentCatalog (NEW) — Fdc3.Core<br/>(FDC3 projection)"]
+        subgraph core["Platform.Core — shared, protocol-neutral"]
             RES["resolve + validate + target<br/>(shared policy)"]
             REG[("CapabilityRegistry<br/>+ LaunchDirectory")]
             DISP["IInvocationDispatcher"]
@@ -713,14 +713,13 @@ exactly the point, or it may want gating. See open questions.
 spec-fidelity rule (see "Vendoring the spec"). Cheap, and everything after it depends on
 having a citable source rather than recollection.
 
-**Batch 0 — the seam, before any FDC3 exists.** Split `McpBridge.Core` into the neutral
-platform core and the MCP projection, and extract `ProviderResolver` (targeting, ambiguity,
-schema validation) out of `ToolCatalog` into the neutral half. **Pure refactor: zero
-behaviour change, the existing 132 xunit tests are the acceptance proof**, and the MCP
-surface must be byte-identical. Doing this first means batch 1 has somewhere honest to
-stand; doing it later means retrofitting a seam around a shipped FDC3 surface. It also
-stands on its own merits even if FDC3 never happens — `ToolCatalog` is currently doing two
-jobs.
+**Batch 0 — the seam, before any FDC3 exists.** `Platform.Core` (neutral machinery) and
+`Mcp.Core` (the MCP projection), with `ProviderResolver` — targeting, ambiguity, schema
+validation — extracted out of `ToolCatalog` into the neutral half. A pure refactor with zero
+behaviour change, the xunit suites split to match, and `Platform.Core.Tests` unable to see
+`Mcp.Core` as the standing proof that the neutral half stands alone. Doing this before any
+FDC3 code means batch 1 has somewhere honest to stand rather than retrofitting a seam around
+a shipped surface.
 
 **Batch 1 — the read side.** `Fdc3.Core` with `IntentCatalog` (FDC3 projection over the
 registry: `findIntent`, `findIntentsByContext`), the `/fdc3` WebSocket endpoint and frame
@@ -804,11 +803,10 @@ So, as a prerequisite to batch 1:
    existing dev WebSocket hub takes) and add it in the hardening batch?
 7. **Host the bridge, or join an existing one?** See "The real fork" above — the decision
    changes which role `Fdc3.Core` must implement first.
-3. **How far to take the batch-0 split?** The libraries must separate (that is what keeps
-   the FDC3 rule structural), but the naming is a choice: rename `McpBridge.Core` →
-   `Platform.Core` + `Mcp.Core` as drawn above, or keep the existing assembly names and
-   introduce only the internal namespace boundary? The former is honest and the repo's
-   target-end-state rule permits the churn; the latter is a smaller diff. One host either
+3. **When does the host get renamed?** The libraries are separated — `Platform.Core` +
+   `Mcp.Core`, as drawn above — but `McpBridge.Server` still carries an MCP-only name while
+   being the composition root that will host the FDC3 surface too. Renaming it belongs with
+   the batch that actually adds that surface, not in anticipation of it. One host either
    way — two processes would mean two bus seats and two registries, which the design should
    not have.
 4. **Should remote apps appear on the MCP tool surface?** They will by default — `ToolCatalog`

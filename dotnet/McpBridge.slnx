@@ -1,9 +1,11 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/McpBridge.Core/McpBridge.Core.csproj" />
+    <Project Path="src/Platform.Core/Platform.Core.csproj" />
+    <Project Path="src/Mcp.Core/Mcp.Core.csproj" />
     <Project Path="src/McpBridge.Server/McpBridge.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/McpBridge.Core.Tests/McpBridge.Core.Tests.csproj" />
+    <Project Path="tests/Platform.Core.Tests/Platform.Core.Tests.csproj" />
+    <Project Path="tests/Mcp.Core.Tests/Mcp.Core.Tests.csproj" />
   </Folder>
 </Solution>

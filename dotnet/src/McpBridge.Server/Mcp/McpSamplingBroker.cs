@@ -1,6 +1,6 @@
-using McpBridge.Core.Bridge;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Platform.Core.Bridge;
 
 namespace McpBridge.Server.Mcp;
 
@@ -9,7 +9,7 @@ namespace McpBridge.Server.Mcp;
 /// sampling-capable MCP session and maps the catalog-neutral <see cref="SamplingRequest"/>
 /// onto the MCP sampling wire (<c>sampling/createMessage</c>) via
 /// <see cref="McpServer.SampleAsync(CreateMessageRequestParams, System.Threading.CancellationToken)"/>.
-/// This is the ONLY place SDK sampling types appear, keeping <c>McpBridge.Core</c> free of any
+/// This is the ONLY place SDK sampling types appear, keeping <c>Platform.Core</c> free of any
 /// MCP-SDK dependency (the <c>McpElicitationGate</c>/<c>McpSurfaceMap</c> discipline).
 ///
 /// <para><b>Capability gating + deterministic session choice.</b> Unlike elicitation (which is

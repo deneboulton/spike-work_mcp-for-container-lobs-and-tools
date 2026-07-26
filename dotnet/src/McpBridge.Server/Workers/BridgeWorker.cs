@@ -1,7 +1,8 @@
-using McpBridge.Core.Bridge;
-using McpBridge.Core.Bus;
-using McpBridge.Core.Registry;
+using Mcp.Core.Bridge;
 using McpBridge.Server.Mcp;
+using Platform.Core.Bridge;
+using Platform.Core.Bus;
+using Platform.Core.Registry;
 
 namespace McpBridge.Server.Workers;
 

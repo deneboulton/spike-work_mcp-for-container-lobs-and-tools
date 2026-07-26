@@ -1,6 +1,6 @@
-using McpBridge.Core.Bridge;
-using McpBridge.Core.Registry;
 using ModelContextProtocol.Protocol;
+using Platform.Core.Bridge;
+using Platform.Core.Registry;
 
 namespace McpBridge.Server.Mcp;
 

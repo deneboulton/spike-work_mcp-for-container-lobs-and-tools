@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using McpBridge.Core.Protocol;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
+using Platform.Core.Protocol;
 
 namespace McpBridge.Server.Mcp;
 

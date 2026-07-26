@@ -1,4 +1,4 @@
-using McpBridge.Core.Bridge;
+using Platform.Core.Bridge;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -10,7 +10,7 @@ namespace McpBridge.Server.Mcp;
 /// MCP elicitation wire (2025-11-25, SEP-1330 shapes) and back. Constructed per tools/call
 /// with that call's <see cref="McpServer"/>, exactly like <see cref="McpProgressRelay"/> —
 /// which keeps all SDK-facing elicitation logic in the composition-root project and
-/// <c>McpBridge.Core</c> free of any MCP-SDK dependency (the same rule as
+/// <c>Mcp.Core</c> free of any MCP-SDK dependency (the same rule as
 /// <c>McpSurfaceMap</c>).
 ///
 /// <para><b>Capability gating is the first thing every method does.</b> If the client did

@@ -3,7 +3,7 @@ import { IconSchema } from './capabilities.js';
 
 /**
  * Kernel-topology wire contracts.
- * Keep in sync with dotnet/src/McpBridge.Core/Protocol/KernelMessages.cs.
+ * Keep in sync with dotnet/src/Platform.Core/Protocol/KernelMessages.cs.
  *
  * In the kernel topology the app-facing protocol (`platform/control`,
  * `platform/intents/*`, `platform/channels/*`) is UNCHANGED — apps only ever see
