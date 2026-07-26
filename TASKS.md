@@ -334,6 +334,102 @@ kernel-side attestation at handover.
     refused, leaving the genuine registration untouched. 170 vitest + 132 xunit.
     Design notes: ARCHITECTURE "Attested registration (Stage 4C-2)".
 
+## Stage 5: FDC3 agent bridge — external apps at the FDC3 level (committed 2026-07-26)
+
+Dene's ask: apps **outside** the OpenFin container that already think in FDC3 terms should
+interact with the apps inside it, at the FDC3 level rather than through MCP. A WebSocket
+server hosted by the .NET side, speaking FDC3 **Desktop Agent Bridging**. Intent-based
+workflows only. Full design, diagrams and open questions:
+[docs/plans/fdc3-agent-bridge.md](docs/plans/fdc3-agent-bridge.md).
+
+Two facts shape everything: **one connection is one Desktop Agent fronting many apps**, and
+many agents may connect at once; and it is **bidirectional** — container apps must reach out
+as well as external apps reaching in.
+
+⚠️ **FDC3 Agent Bridging is `@experimental`** — exempt from FDC3's versioning and deprecation
+policies, optional for compliance, breaking changes permitted between versions. Same
+containment rule as the MCP RC: `Fdc3.Core` owns every spec-shaped type, nothing outside it
+depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`.
+
+### Decisions taken (Dene, 2026-07-26)
+
+- **The FDC3 bridge does NOT extend the MCP surface.** Remote agents' apps register into the
+  same `CapabilityRegistry`, but `ToolCatalog` excludes remote-backed providers — the gate
+  lives in the projection so the registry stays one source of truth.
+- **Schema declaration is FDC3-native, not ours.** Remote agents declare `intent` +
+  *context type* pairs the way `interop.intents.listensFor` does; validation runs against the
+  **standard context schemas already vendored** (`packages/fdc3-context/schemas/context/`),
+  with unknown types degrading to the base `context.schema.json`. This supersedes the earlier
+  plan to require bespoke JSON Schemas from remote handlers — the spec's own SHOULD is to
+  "enforce compliance with the expected behavior of intents… where enforceable by schema".
+- **One server, shared.** `/fdc3` is co-hosted on the bridge's existing listener rather than
+  binding in the spec's recommended 4475–4575 range; agents are pointed at a URL instead of
+  discovering by scanning. Recorded as a knowing deviation in `docs/FDC3-COVERAGE.md`.
+- **We host the bridge**, rather than joining another agent's bridge if one is running.
+- **Auth stays dev-open for now** — the seam exists and requiring JWT is a config switch;
+  production expectations get written down rather than half-built (see the readiness item).
+
+### Batches
+
+- [x] **−1 — Vendor the spec + the spec-fidelity rule** (done 2026-07-26, merged PR #18).
+  274 files from `finos/FDC3@v2.2.3`, SHA-verified, `.gitattributes` guarding byte fidelity;
+  CLAUDE.md house rule that protocol claims are quoted from `spec/` and never recalled.
+- [x] **0a — `IProviderResolver` extracted** (merged PR #19). Routing rules — targeting,
+  ambiguity, schema validation — moved out of `ToolCatalog` so both front ends share them.
+  The resolver *returns* ambiguity as a verdict rather than resolving it, so a pre-targeted
+  surface reuses the rules without inheriting MCP's elicitation.
+- [x] **0b — `Platform.Core` / `Mcp.Core` split** (merged PR #20). The arrow points one way and
+  the compiler enforces it. `IInteractionGate` sits in `Platform.Core` — review caught it on
+  the MCP side, which would have forced `Fdc3.Core → Mcp.Core` one batch later.
+- [x] **1 — The Bridge Connection Protocol** (merged PR #21). `Fdc3.Core` (references
+  `Platform.Core` only) + the `/fdc3` endpoint: `hello` → `handshake` → bridge-assigned name →
+  `connectedAgentsUpdate` fan-out on join and leave, frame codec, bounded outbound queues,
+  idle TTL, bulk teardown. Connection layer only — nothing can be raised yet. 202 xunit.
+- [ ] **1.5 — Protocol surfaces become their own server libs** (Dene, 2026-07-26). The host
+  currently owns both protocols' wiring (`McpBridge.Server/Mcp/*`, `McpBridge.Server/Fdc3/*`).
+  Extract `Mcp.Server` and `Fdc3.Server`, each owning its endpoint mapping, DI registration
+  and shutdown behaviour behind one contract the host composes (`AddXSurface()` /
+  `MapXSurface()` over an `IProtocolSurface` seam). The host reduces to: Kestrel, the bus, the
+  registry, and composition. **Sequenced before batch 2 deliberately** — batch 2 adds
+  substantial FDC3 server-side code, which would otherwise land in the host and move a batch
+  later. Pure refactor; the 202 existing tests are the acceptance proof.
+- [ ] **2 — Outside → in.** `IntentCatalog` (the FDC3 projection over the same registry),
+  declared populations registering namespaced into `CapabilityRegistry` with provenance,
+  `findIntent`/`findIntentsByContext`, `raiseIntentRequest` → `raiseIntentResponse`
+  (`IntentResolution`) → `raiseIntentResultResponse`, context validation against the vendored
+  standard context schemas, and the FDC3 error mapping. Note `raiseIntentRequest` **requires**
+  an `app` target per the schema, so the bridge never resolves ambiguity. Verified live in
+  both topologies against real container apps.
+- [ ] **3 — Inside → out.** Remote apps as providers reachable from container apps: the
+  provider seat (remote handlers registered under the bridge's own instanceId so the router
+  delivers to the existing bus seat), reverse delivery to the owning socket, the inverted
+  error mapping, and loop protection — bidirectional routing makes cycles reachable.
+- [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
+  isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
+  sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
+  *cross-agent* robustness can only be proven once several agents and both directions exist.
+
+### Open, still
+
+- [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
+  covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
+  to `getAgent` connectivity for web apps reaching their own agent (so it is a category error
+  on a bridged response). Decide against the vendored schemas during batch 2 and record it.
+- [ ] **When `McpBridge.Server` gets renamed.** It hosts two protocols; the name is now a
+  misnomer. Do it when the FDC3 surface is load-bearing rather than connection-only — likely
+  alongside batch 1.5 or 3.
+
+## Production readiness (added 2026-07-26)
+
+- [ ] **`docs/PRODUCTION-READINESS.md` — the honest inventory.** Dene's instruction: rather
+  than half-building production concerns, write down what is demo-grade and what a real
+  deployment needs, and put a matching comment at each shortcut in the code so the two cannot
+  drift. Covers the whole spike, not just FDC3. Known entries: dev-open FDC3 auth (JWT seam
+  exists, unused); in-memory task/deferral/registry state that does not survive restart; no
+  rate limiting or per-agent quotas beyond the frame/queue bounds; no TLS story (loopback
+  only); the co-hosted `/fdc3` port; single-instance assumptions throughout; secrets and the
+  placeholder OpenFin licence key; observability gaps (metrics and tracing are batch 4).
+
 ## Architecture diagrams (added 2026-07-26)
 
 Dene's observation: the repo has good *per-feature* sequence diagrams in FLOWS.md, but
