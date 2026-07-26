@@ -637,6 +637,18 @@ backstop).
 
 **Your app owns:**
 
+- **An `appId` that matches your container identity.** Under the OpenFin container *in kernel
+  topology* (the production shape — a kernel window is the registration authority) the runtime
+  stamps your app's identity on every message you send, and the platform checks your registered
+  `appId` against it — you cannot register as someone else, and there is nothing to configure to
+  make that work. In app-direct mode the bridge sits outside the container and cannot see that
+  stamp, so the check is not enforced there; write your app as though it always is. It matches automatically in both normal cases: an app launched from its own
+  manifest (whose OpenFin `uuid` is its appId), and an app the platform launched for you via
+  launch-on-intent (a window the Interop Router opens *named* your appId). Registration is
+  refused with `UNAUTHORIZED` only if the two genuinely disagree — most likely a manifest whose
+  `uuid` does not match the `appId` you pass to `connectPlatform`, which is the thing to check
+  first if you see that error. Outside the container (dev browser, the WebSocket hub) there is
+  no identity to attest, so the check is a no-op and your app behaves identically.
 - **Schema truthfulness** — the schemas you register must match what your handler actually
   accepts and returns; the whole validation story hinges on it.
 - **Handler timeouts** — set a realistic `timeoutMs`; keep handlers responsive so the

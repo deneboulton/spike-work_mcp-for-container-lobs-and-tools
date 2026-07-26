@@ -35,9 +35,21 @@ export class KernelRegistry {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  register(registration: CapabilityRegistration, attested?: AttestedIdentity): void {
+  /**
+   * Returns false when the instanceId is already held by a DIFFERENT app.
+   *
+   * Instances are keyed by instanceId, and re-registration by the same instance is an
+   * idempotent upsert — but only for the same app. An instanceId is visible to every app in
+   * the container (registrations ride the shared control plane), so without this an app could
+   * register under its own, honestly-attested appId while quoting a PEER's instanceId and take
+   * over its registry slot — including the attestation stored there, after which the peer's
+   * real crash event could no longer evict anything. Identity checks upstream cannot catch
+   * that: every field the rogue claims about ITSELF is true.
+   */
+  register(registration: CapabilityRegistration, attested?: AttestedIdentity): boolean {
     const at = this.now();
     const existing = this.instances.get(registration.instanceId);
+    if (existing && existing.registration.appId !== registration.appId) return false;
     // Absence never ERASES a previous attestation: attestation is a property of the plane a
     // message arrived on, not of the message, so a re-registration the transport could not
     // stamp must not downgrade a fact the container already gave us about this instance.
@@ -53,6 +65,7 @@ export class KernelRegistry {
       appId: registration.appId,
       instanceId: registration.instanceId,
     });
+    return true;
   }
 
   /** Returns false for unknown instances — the caller should ask them to resync. */

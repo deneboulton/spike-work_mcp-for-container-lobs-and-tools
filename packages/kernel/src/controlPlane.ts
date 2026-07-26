@@ -10,6 +10,7 @@ import {
   TypedEmitter,
   createLogger,
   newId,
+  type AttestedIdentity,
   type CapabilityRegistration,
   type ControlMessage,
   type Envelope,
@@ -27,6 +28,27 @@ import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatche
 import { KernelRegistry, type LiveInstance } from './registry.js';
 
 const ControlPayloadSchema = z.looseObject({ type: z.string() });
+
+/**
+ * Container uuids trusted to host OTHER apps' windows.
+ *
+ * Launch-on-intent is what forces this list to exist. `OpenFinWindowLauncher` opens a desk
+ * with `fin.Window.create({ name: entry.appId })` from the Interop Router's OWN application,
+ * so a launched fx-trader is a child window of the router and the runtime attests it as
+ * `{ uuid: 'interop-router', name: 'fx-trader' }` — its appId shows up in the name, not the
+ * uuid. A manifest-launched desk, by contrast, is its own application and attests
+ * `{ uuid: 'fx-trader', … }`.
+ *
+ * A window's name is chosen by whoever created the window, so believing a name is only sound
+ * when the creating application is platform code we ship. That is why this is an explicit,
+ * tiny allow-list and not "trust any name": widen it to an app and that app can mint windows
+ * claiming to be anything. The kernel is deliberately absent — it is a platform provider that
+ * creates no windows in this design, so it hosts nothing to vouch for.
+ */
+export const DEFAULT_HOSTING_UUIDS: readonly string[] = ['interop-router'];
+
+/** Whether a claimed appId survives the identity the container stamped on the message. */
+type AttestationVerdict = { ok: true } | { ok: false; reason: string };
 
 export interface KernelControlPlaneOptions {
   /** Interval apps are told to heartbeat at (via bridge.hello). */
@@ -58,6 +80,13 @@ export interface KernelControlPlaneOptions {
    * own SamplingTimeoutMs is the authoritative deadline, so it should surface first.
    */
   samplingForwardTimeoutMs?: number;
+  /**
+   * Container uuids allowed to host other apps' windows, for the attested-registration check
+   * (see {@link DEFAULT_HOSTING_UUIDS}). Configurable because the set is a property of the
+   * DEPLOYMENT's platform components, not of the kernel — but it is an allow-list, so an
+   * empty array is a meaningful (stricter) value and only `undefined` takes the default.
+   */
+  hostingUuids?: readonly string[];
   ingressGate?: IngressGate;
   /** Hosted app registry (launch metadata pushed to the bridge). Optional: the kernel works without one. */
   directory?: AppDirectory;
@@ -76,6 +105,8 @@ export interface KernelActivity {
     | 'forward'
     | 'ingress'
     | 'ingress-rejected'
+    /** A claim the container contradicted (attested registration, task.complete). */
+    | 'unauthorized'
     | 'warn';
   text: string;
 }
@@ -119,6 +150,7 @@ export class KernelControlPlane {
 
   private readonly bus: PlatformBus;
   private readonly gate: IngressGate;
+  private readonly hostingUuids: ReadonlySet<string>;
   private readonly directory: AppDirectory | undefined;
   private readonly lifecycle: LifecycleSource | undefined;
   private readonly log: Logger;
@@ -138,6 +170,7 @@ export class KernelControlPlane {
     this.bus = bus;
     this.registry = new KernelRegistry();
     this.gate = options?.ingressGate ?? new AllowAllIngressGate();
+    this.hostingUuids = new Set(options?.hostingUuids ?? DEFAULT_HOSTING_UUIDS);
     this.directory = options?.directory;
     this.lifecycle = options?.lifecycle;
     this.log = options?.logger ?? createLogger('kernel');
@@ -228,8 +261,10 @@ export class KernelControlPlane {
     }
     const registration = parsed.data.registration;
 
-    // Same anti-spoof rule the bridge applied in app-direct mode: an app may only
-    // register itself. Delegation happens on the OTHER side of the kernel.
+    // Two gates, and the difference between them is the point. First: the same anti-spoof rule
+    // the bridge applied in app-direct mode — an app may only register itself, and delegation
+    // happens on the OTHER side of the kernel. It is honour-system, because the sender wrote
+    // `env.source` too; all it really buys is internal consistency of the message.
     if (registration.instanceId !== env.source.instanceId || registration.appId !== env.source.appId) {
       throw new PlatformError(
         ErrorCodes.ValidationFailed,
@@ -237,13 +272,38 @@ export class KernelControlPlane {
       );
     }
 
-    // Bind the registration to the container entity it arrived FROM. `env.attested` is the
-    // transport's post-parse stamp of the runtime's own `(uuid, name)` — unforgeable, and
-    // absent outside the container, where liveness stays on heartbeat/TTL. Its consumer here
-    // is eviction: when the runtime reports that entity crashed or closed, we can name which
-    // registrations died with it. (Using it to CHECK the claimed appId against the attested
-    // uuid — attested registration — is Stage 4C batch 2, deliberately not this change.)
-    this.registry.register(registration, env.attested);
+    // ...and the rule the container can actually enforce. The check above compares a claim to
+    // another claim; this one compares the claim to what the runtime saw. A registration mints
+    // MCP surface an agent will trust, so it is exactly the message worth binding to a real
+    // identity.
+    const attestation = this.attestationVerdict(registration.appId, env.attested);
+    if (!attestation.ok) {
+      this.activity(
+        'unauthorized',
+        `registration of ${registration.appId} REFUSED — ${attestation.reason}`,
+      );
+      throw new PlatformError(
+        ErrorCodes.Unauthorized,
+        `registration of ${registration.appId} refused: ${attestation.reason}`,
+      );
+    }
+
+    // Bind the registration to the container entity it arrived FROM. Beyond the check above,
+    // the stored attestation is what makes eviction precise: when the runtime reports that
+    // entity crashed or closed, we can name which registrations died with it.
+    // A refused upsert means the instanceId already belongs to another app — the one identity
+    // claim attestation cannot catch, because everything the caller says about ITSELF is true.
+    if (!this.registry.register(registration, env.attested)) {
+      const holder = this.registry.get(registration.instanceId);
+      this.activity(
+        'unauthorized',
+        `registration of ${registration.appId} REFUSED — instance ${registration.instanceId.slice(0, 8)} is held by ${holder?.registration.appId}`,
+      );
+      throw new PlatformError(
+        ErrorCodes.Unauthorized,
+        `registration of ${registration.appId} refused: instanceId already belongs to another app`,
+      );
+    }
     this.activity(
       'register',
       `${registration.appId} registered ${registration.tools.length} tool(s), ${registration.resources.length} resource(s)` +
@@ -279,6 +339,26 @@ export class KernelControlPlane {
         break;
       }
       case 'capabilities.unregister': {
+        // Gated like the other two, because saying "I am gone" is an authority-bearing claim
+        // too — it destroys an app's MCP surface and, via the control-plane leg of eviction,
+        // tears down its live native streams. Registrations ride `platform/control`, which
+        // every app subscribes to, so any app in the container can SEE a peer's instanceId;
+        // without these checks knowing it would be enough to unregister the peer.
+        if (message.appId !== env.source.appId) {
+          this.activity(
+            'unauthorized',
+            `capabilities.unregister for ${message.appId} from ${env.source.appId} REFUSED — apps may only unregister themselves`,
+          );
+          break;
+        }
+        const unregisterAttestation = this.attestationVerdict(message.appId, env.attested);
+        if (!unregisterAttestation.ok) {
+          this.activity(
+            'unauthorized',
+            `capabilities.unregister for ${message.appId} REFUSED — ${unregisterAttestation.reason}`,
+          );
+          break;
+        }
         if (this.registry.unregister(message.appId, message.instanceId)) {
           this.activity('unregister', `${message.appId} unregistered`);
           this.bus.publish(KernelTopics.kernelBridge, message);
@@ -295,8 +375,19 @@ export class KernelControlPlane {
         // identity check lives here.
         if (message.appId !== env.source.appId) {
           this.activity(
-            'warn',
+            'unauthorized',
             `task.complete for ${message.appId} from ${env.source.appId} rejected — apps may only complete their own deferrals`,
+          );
+          break;
+        }
+        // And the same container-attested check registration gets — one helper, so the two
+        // authority-bearing messages cannot drift into two different rules. Rejection can only
+        // be a drop here: this is a publish, so there is no correlation to fail.
+        const attestation = this.attestationVerdict(message.appId, env.attested);
+        if (!attestation.ok) {
+          this.activity(
+            'unauthorized',
+            `task.complete for ${message.appId} REFUSED — ${attestation.reason}`,
           );
           break;
         }
@@ -312,6 +403,40 @@ export class KernelControlPlane {
       default:
         break;
     }
+  }
+
+  /**
+   * Does a claimed appId survive the identity the CONTAINER stamped on the message?
+   *
+   * Shared by the only two app→kernel messages that carry authority: registration (it mints
+   * MCP surface) and task.complete (its payload becomes the authoritative result an MCP client
+   * trusts). Both were honour-system, because `env.source` is written by the sender.
+   * `env.attested` is not — it is the runtime's own `(uuid, name)`, captured post-parse by the
+   * transport and stripped from every outbound frame — so where it exists the platform gets
+   * provenance it did not have to build.
+   *
+   * Three outcomes, and the first is a deliberate trade:
+   *
+   * - **Unattested ⇒ accept.** The dev WebSocket hub and the in-memory transport cannot attest
+   *   anything. Refusing here would not harden the container; it would outlaw dev-browser and
+   *   app-direct mode. So the property is honestly scoped: enforcement is exactly as strong as
+   *   the plane a message arrived on, and under OpenFin every app-facing frame is attested.
+   * - **uuid matches ⇒ accept.** The manifest-launched app, its own OpenFin application.
+   * - **hosting uuid + name matches ⇒ accept.** The launch-on-intent child window; see
+   *   {@link DEFAULT_HOSTING_UUIDS} for why trusting `name` is sound only for those hosts.
+   *
+   * Heartbeats are pointedly NOT run through this. They carry no authority — they only refresh
+   * `lastSeenAt` for an instance that already passed this check at registration — so gating
+   * them would put a policy decision on the hottest path in exchange for nothing.
+   */
+  private attestationVerdict(claimedAppId: string, attested: AttestedIdentity | undefined): AttestationVerdict {
+    if (!attested) return { ok: true };
+    if (attested.uuid === claimedAppId) return { ok: true };
+    if (this.hostingUuids.has(attested.uuid) && attested.name === claimedAppId) return { ok: true };
+    return {
+      ok: false,
+      reason: `claimed appId ${claimedAppId} but the container attests ${attested.uuid}/${attested.name}`,
+    };
   }
 
   /**
@@ -439,9 +564,9 @@ export class KernelControlPlane {
     const verdict = this.gate.validate(env);
     if (!verdict.ok) {
       this.activity('ingress-rejected', `ingress from ${env.source.appId} rejected: ${verdict.reason}`);
-      // The taxonomy has no UNAUTHORIZED code (nothing needed one until now);
-      // production would add one rather than overload VALIDATION_FAILED's meaning.
-      throw new PlatformError(ErrorCodes.ValidationFailed, `ingress rejected: ${verdict.reason}`);
+      // A policy refusal, not a malformed message — the satellite cannot reshape its way past
+      // this, and a client that branches on `code` should be able to tell the two apart.
+      throw new PlatformError(ErrorCodes.Unauthorized, `ingress rejected: ${verdict.reason}`);
     }
 
     const invocation = parsed.data.invocation;

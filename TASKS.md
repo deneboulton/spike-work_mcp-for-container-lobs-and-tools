@@ -277,8 +277,8 @@ kernel-side attestation at handover.
   were both found and fixed by the live run); bus mode byte-identical. 121
   vitest + 132 xunit. Crash translation deferred to 4C by design (spike
   finding: PCs are blind to renderer death).
-- [~] **4C — Lifecycle liveness + attested registration.** Split in two; the
-  liveness half is done, the enforcement half is not.
+- [x] **4C — Lifecycle liveness + attested registration** (done 2026-07-26). Split in
+  two; both halves landed.
   - [x] **4C-1 — Container lifecycle as liveness** (done 2026-07-25). A
     `ContainerLifecycleWatcher` in the kernel window turns `fin.System` events into
     immediate evictions, with heartbeat/TTL **demoted to a backstop** (dev-browser
@@ -307,10 +307,32 @@ kernel-side attestation at handover.
     `(message, {uuid, name})`, not the positional `(message, uuid, name)` the docs
     describe, which first recorded `[object Object]` as the attested identity.
     156 vitest + 132 xunit. Design notes: ARCHITECTURE "Lifecycle liveness (Stage 4C)".
-  - [ ] **4C-2 — Attested registration.** Capture is built; enforcement is not. The
-    kernel should reject (or quarantine) a registration whose claimed `appId`
-    disagrees with the container-attested `uuid` on the envelope it arrived on, with
-    the dev-WebSocket path — which can attest nothing — staying permissive by design.
+  - [x] **4C-2 — Attested registration** (done 2026-07-26). The kernel now refuses a
+    registration whose claimed `appId` the container contradicts, via one
+    `attestationVerdict` helper shared by all three authority-bearing app→kernel
+    messages: registration (mints MCP surface), `task.complete` (its payload becomes
+    the authoritative task result) and `capabilities.unregister` (destroys an app's
+    surface and tears down its native streams — reachable by any app in the container,
+    since registrations ride the shared control plane and expose peers' instanceIds).
+    Heartbeats stay ungated by design. Unattested planes stay permissive: the dev
+    WebSocket and in-memory transports can attest nothing, so enforcement is exactly as
+    strong as the plane a message arrived on — this is a **kernel-topology** property,
+    since in app-direct the bridge sits outside the container's attestation entirely.
+    The rule accepts `attested.uuid === appId` (manifest-launched app) and, from an
+    explicit allow-list of platform-shipped hosts, `attested.name === appId` — the
+    launch-on-intent case, where the router opens a desk as a child window of its OWN
+    application, so a uuid-only rule would have rejected exactly the apps the platform
+    launched itself. Registry-side companion: `register` refuses an upsert whose
+    instanceId belongs to a different app, the one claim attestation cannot catch (a
+    rogue telling the truth about itself and lying only about which instance it is).
+    New `UNAUTHORIZED` code in the taxonomy (mirrored TS + C#), also replacing the
+    overloaded `VALIDATION_FAILED` in the satellite ingress gate. Verified live in
+    kernel topology: all three manifest desks accepted on the uuid rule; a
+    launch-on-intent fx-sales accepted as `[container interop-router/fx-sales]` with
+    the order then quoted end to end; and a spoof published from the fx-trader window
+    claiming `fx-sales` — with a self-consistent `env.source` so the old check passed —
+    refused, leaving the genuine registration untouched. 170 vitest + 132 xunit.
+    Design notes: ARCHITECTURE "Attested registration (Stage 4C-2)".
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 

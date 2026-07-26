@@ -96,6 +96,16 @@ public static class ErrorCodes
     public const string HandlerError = "HANDLER_ERROR";
     public const string Aborted = "ABORTED";
     public const string ProtocolError = "PROTOCOL_ERROR";
+
+    /// <summary>
+    /// The caller is who it says it is (or cannot prove otherwise) but is not permitted to do
+    /// this. Distinct from <see cref="ValidationFailed"/> on purpose: a malformed message is the
+    /// sender's mistake and can be fixed by sending a better one, whereas this is a policy
+    /// refusal. The kernel raises it (attested registration, satellite ingress); the bridge only
+    /// ever receives it, and passes the code through untranslated.
+    /// </summary>
+    public const string Unauthorized = "UNAUTHORIZED";
+
     public const string Internal = "INTERNAL";
 }
 
