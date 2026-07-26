@@ -33,7 +33,7 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 
 - **Wire discipline**: every message shape exists twice — TS zod
   (`packages/interop/src/protocol`) and C# records
-  (`dotnet/src/McpBridge.Core/Protocol`) — with golden-JSON parity tests both
+  (`dotnet/src/Platform.Core/Protocol`) — with golden-JSON parity tests both
   ways, so the two languages never drift.
 - **Spec fidelity — compare verbatim, never from memory**: any claim about a wire
   shape, message name, enum member, field name, required-ness or timeout in an
@@ -56,6 +56,15 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   don't own; interfaces at behavioural seams (concretes only at the composition
   root); options pattern with ValidateOnStart; Core stays free of the MCP SDK —
   SDK mapping lives only in `McpSurfaceMap` (Server composition root).
+- **The core is two assemblies and the arrow points one way**: `Platform.Core` is
+  protocol-neutral (bus, protocol, registry, dispatch, provider resolution) and
+  **never references `Mcp.Core`** — the project reference is the boundary, so the
+  rule is kept by the compiler rather than by convention. `Mcp.Core` is the MCP
+  projection on top. Placement test: *would a non-MCP front end still need this?*
+  When a neutral type appears to need an MCP-shaped one, there are exactly two
+  honest moves — conclude it was neutral all along and move it down, or put a seam
+  interface in `Platform.Core` with the implementation above it (`ISamplingBroker`
+  and `IInteractionGate` are that pattern). Never add the reverse reference.
 - **Educational comments**: justify design reasoning, teach the pattern; never
   narrate the next line.
 - **Docs ship with the feature**: FLOWS.md diagram + README worked example +

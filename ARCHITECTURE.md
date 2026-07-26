@@ -447,8 +447,8 @@ recorded with the why). Nothing here is a bug.
 │  │ ├──────────────┤  ├──────────────┤  │   │  │ (streamable    │  │ │   (Claude, etc.)
 │  │ │ @platform/*  │  │ @platform/*  │  │   │  │  HTTP)         │  │ │
 │  │ └──────┬───────┘  └──────┬───────┘  │   │  └───────┬────────┘  │ │
-│  │        │    platform bus │          │   │  McpBridge.Core      │ │
-│  │        ▼                 ▼          │   │  registry · broker   │ │
+│  │        │    platform bus │          │   │  Mcp.Core: catalogs  │ │
+│  │        ▼                 ▼          │   │  Platform.Core: bus  │ │
 │  │  OpenFin InterApplicationBus ◄──────┼───┼─► OpenFin.Net.Adapter│ │
 │  └─────────────────────────────────────┘   │  (or WS hub in dev)  │ │
 │                                            └──────────────────────┘ │
@@ -462,12 +462,46 @@ recorded with the why). Nothing here is a bug.
 | `packages/interop` | TypeScript interop library: the **platform bus** (envelope protocol over pluggable transports) and an **FDC3-like router** (intents, channels, broadcast) built on top of it. |
 | `packages/platform` | The **platform API**: MCP capability registration (`registerCapabilities`), tool hosts, resource hosts, heartbeating. Apps call this at startup. |
 | `apps/fx-trader` | React 19 + Vite frontend: FX order ticket, blotter, quote panel. Registers its capabilities with the bridge on startup. |
-| `dotnet/src/McpBridge.Core` | Business logic: capability registry (with liveness/TTL), invocation broker (correlation, timeouts, retries), bus transports, wire contracts. |
+| `dotnet/src/Platform.Core` | Protocol-neutral platform machinery: capability registry (with liveness/TTL), invocation broker (correlation, timeouts, retries), provider resolution, resource/sampling coordination, bus transports, wire contracts. |
+| `dotnet/src/Mcp.Core` | The MCP projection on top of it: tool catalog, resource-template catalog, task store, elicitation seam, session log routing. References `Platform.Core`; never the reverse. |
 | `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP server (streamable HTTP via `ModelContextProtocol.AspNetCore`), WebSocket bus hub for dev mode, health endpoints. |
-| `dotnet/tests/McpBridge.Core.Tests` | xUnit tests for registry, broker, protocol. |
+| `dotnet/tests/Platform.Core.Tests` | xUnit tests for registry, broker, protocol — cannot see `Mcp.Core`, which is what proves the neutral half stands alone. |
+| `dotnet/tests/Mcp.Core.Tests` | xUnit tests for the MCP projection (catalogs, tasks, elicitation, log routing). |
 | `manifests/` | OpenFin platform/app manifests. |
 
 Libraries are build-time only (npm workspaces + TS project references) — no packaging/publishing.
+
+### The core is two assemblies, and the arrow points one way
+
+`Platform.Core` is the platform machinery a bridge would still need **if MCP did not exist**;
+`Mcp.Core` is the MCP projection layered on top. `Mcp.Core` references `Platform.Core`. There
+is no reference the other way, and there must never be — that project reference *is* the
+boundary. A rule kept by convention drifts; a rule kept by the compiler cannot.
+
+**The test for which half a type belongs in is not "does it touch the MCP SDK"** — nothing in
+either core does; SDK mapping lives only in the Server composition root (`McpSurfaceMap` and
+friends). The test is: **would a second, non-MCP front end still need this?**
+
+- Neutral, therefore `Platform.Core`: the bus and wire contracts, the capability registry and
+  launch directory, invocation dispatch, provider resolution (targeting, ambiguity, schema
+  validation), deferred-invocation correlation, and — less obviously — `ResourceCoordinator`
+  and `SamplingCoordinator`. Both look MCP-flavoured by name, but what they actually own is
+  channel demand/listener-count lifecycle and the app→bridge leg over the bus; the MCP-shaped
+  halves (`notifications/resources/updated`, `sampling/createMessage`) live in the Server.
+  `ControlPlane` depending on `IResourceCoordinator` is the proof: neutral machinery needed it.
+- MCP projection, therefore `Mcp.Core`: `ToolCatalog` and `ResourceTemplateCatalog` (which
+  project the registry into `tools/*` and `resources/templates/*` surfaces), the task store,
+  the elicitation gate, and the session log router.
+
+When a neutral type appears to need an MCP-shaped one there are exactly two honest moves:
+conclude the type was neutral all along and move it down, or put a **seam interface** in
+`Platform.Core` with the MCP implementation above it. `ISamplingBroker` and `IInteractionGate`
+are that pattern already — a neutral statement of the *need*, implemented where the vocabulary
+lives. Adding a `Platform.Core → Mcp.Core` reference is never the third option.
+
+`Platform.Core.Tests` carries a single project reference, deliberately: a suite that *cannot*
+compile against `Mcp.Core` is a standing proof that the neutral half stands alone.
+`Mcp.Core.Tests` may see both.
 
 ## The platform bus
 
@@ -780,7 +814,7 @@ Three features that enrich the MCP tool/resource surface. All build on the C# SD
 1.4.1 surfaces directly: `Tool.Annotations`/`ToolAnnotations`,
 `Tool.Icons`/`Resource.Icons`/`Icon`, and the `ResourceLinkBlock` content block all
 have full 2025-11-25 support. Our wire records map onto them in exactly one place
-(`McpSurfaceMap` in the Server composition root), so `McpBridge.Core` keeps its zero
+(`McpSurfaceMap` in the Server composition root), so the core libraries keep their zero
 dependency on the MCP SDK.
 
 - **Tool annotations** ride the *existing* registration wire as an optional field on
@@ -864,7 +898,7 @@ and their absence changes nothing.
 - **Core-vs-Server split holds.** The neutral `InvocationProgress` shape lives in Core
   and travels the seam (`IInvocationDispatcher`/`IToolCatalog` carry an optional
   `IProgress<InvocationProgress>`); the mapping onto the SDK's `notifications/progress`
-  lives only in the Server layer (`McpProgressRelay`), so `McpBridge.Core` keeps its zero
+  lives only in the Server layer (`McpProgressRelay`), so the core libraries keep their zero
   MCP-SDK dependency — the same rule as `McpSurfaceMap`.
 
 - **The logging channel forwards lifecycle, not packets (decision: scope excludes hot
@@ -879,7 +913,7 @@ and their absence changes nothing.
 
 - **Filtering is SDK-free and in Core; forwarding is in Server.** The interesting,
   testable behaviour — per-session minimum level, default-until-set, drop-on-dead-session
-  fan-out — is `SessionLogRouter` in `McpBridge.Core.Observability`, using a neutral
+  fan-out — is `SessionLogRouter` in `Mcp.Core.Observability`, using a neutral
   `BridgeLogLevel` mirror of the eight MCP severities. `McpLogForwarder` (Server) is the
   thin adapter: it maps `BridgeLogRecord`→`notifications/message`, translates
   `BridgeLogLevel`↔ SDK `LoggingLevel`, and — following the `BridgeNotifier` pattern —

@@ -1,8 +1,8 @@
 using System.Text.Json;
-using McpBridge.Core.Bridge;
-using McpBridge.Core.Observability;
-using McpBridge.Core.Registry;
+using Mcp.Core.Observability;
 using ModelContextProtocol.Protocol;
+using Platform.Core.Bridge;
+using Platform.Core.Registry;
 
 namespace McpBridge.Server.Mcp;
 

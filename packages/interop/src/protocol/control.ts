@@ -3,7 +3,7 @@ import { CapabilityRegistrationSchema } from './capabilities.js';
 
 /**
  * Messages carried on `platform/control`.
- * Keep in sync with dotnet/src/McpBridge.Core/Protocol/ControlMessages.cs.
+ * Keep in sync with dotnet/src/Platform.Core/Protocol/Messages.cs.
  */
 
 /** Published by the bridge on startup and periodically; apps re-register when `sessionId` changes. */

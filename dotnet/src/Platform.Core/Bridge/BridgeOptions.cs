@@ -1,0 +1,118 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Platform.Core.Bridge;
+
+/// <summary>
+/// Bridge tuning, bound from the "Bridge" configuration section.
+///
+/// Design notes:
+/// - This is a plain record with DataAnnotations, validated at the composition root
+///   via AddOptions().ValidateDataAnnotations().ValidateOnStart() — misconfiguration
+///   fails the process at startup, not on the first request that happens to use it.
+/// - Core services take <see cref="BridgeOptions"/> directly rather than
+///   IOptions&lt;BridgeOptions&gt;: the domain layer shouldn't depend on the options
+///   framework, and nothing here needs hot-reload semantics. The unwrap happens once
+///   in Program.cs.
+/// - All timing knobs relate to each other: heartbeat &lt; ttl (an app must get several
+///   beats in before eviction), sweep &lt; ttl (eviction latency), snapshot &lt; tool
+///   timeout (reads should fail faster than interactive calls).
+/// </summary>
+public sealed record BridgeOptions
+{
+    public const string SectionName = "Bridge";
+
+    /// <summary>"wshub" (dev, bridge hosts the fabric) or "openfin" (container mode).</summary>
+    [Required, AllowedValues("wshub", "openfin")]
+    public string Transport { get; init; } = "wshub";
+
+    /// <summary>
+    /// "app-direct": apps register with the bridge itself and the bridge raises
+    /// intents natively. "kernel": registrations aggregate through the container's
+    /// kernel window over one link, and every invocation enters via the kernel's
+    /// validated satellite ingress. Orthogonal to <see cref="Transport"/> — the
+    /// topology says who the bridge talks to, the transport says over what.
+    /// </summary>
+    [Required, AllowedValues("app-direct", "kernel")]
+    public string Topology { get; init; } = "app-direct";
+
+    /// <summary>
+    /// The bus identity trusted as the delegated registrar in kernel topology.
+    /// Registrations arriving on the kernel link from any other appId are rejected.
+    /// </summary>
+    [Required]
+    public string KernelAppId { get; init; } = "platform-kernel";
+
+    /// <summary>Cadence apps are told to heartbeat at (via bridge.hello).</summary>
+    [Range(500, 60_000)]
+    public int HeartbeatIntervalMs { get; init; } = 5_000;
+
+    /// <summary>An instance with no heartbeat for this long is evicted from the MCP surface.</summary>
+    [Range(2_000, 300_000)]
+    public int AppTtlMs { get; init; } = 15_000;
+
+    [Range(500, 60_000)]
+    public int SweepIntervalMs { get; init; } = 5_000;
+
+    [Range(1_000, 120_000)]
+    public int HelloIntervalMs { get; init; } = 10_000;
+
+    /// <summary>Default deadline for a tool invocation when the tool didn't register one.</summary>
+    [Range(1_000, 120_000)]
+    public int DefaultToolTimeoutMs { get; init; } = 10_000;
+
+    /// <summary>Deadline for channel snapshot reads (resources/read) before cache fallback.</summary>
+    [Range(250, 30_000)]
+    public int SnapshotTimeoutMs { get; init; } = 3_000;
+
+    /// <summary>
+    /// How long the bridge waits for a connected client's LLM to answer a sampling
+    /// (<c>sampling/createMessage</c>) request. Deliberately its OWN clock — a completion can
+    /// take many seconds, far longer than a tool raise, so conflating it with
+    /// <see cref="DefaultToolTimeoutMs"/> would either time out summaries or give hung intents
+    /// a model-length grace. The app's request deadline (and, in kernel topology, the kernel's
+    /// forward deadline) are the outer bounds; this is the authoritative one.
+    /// </summary>
+    [Range(1_000, 300_000)]
+    public int SamplingTimeoutMs { get; init; } = 60_000;
+
+    /// <summary>
+    /// How long a task-augmented invocation waits for its deferred terminal result — the
+    /// human approval window. Deliberately a DIFFERENT clock from
+    /// <see cref="DefaultToolTimeoutMs"/>: that budget bounds the app answering the intent
+    /// raise (populating the ticket → PENDING_APPROVAL, fast); this one bounds a person
+    /// deciding (Approve/Reject), which is minutes, not seconds. Exceeding it fails the task.
+    /// </summary>
+    [Range(1_000, 3_600_000)]
+    public int TaskApprovalTimeoutMs { get; init; } = 300_000;
+
+    /// <summary>
+    /// How long a settled task stays retrievable (tasks/get, tasks/result) after it reaches
+    /// a terminal state, before the retention sweep drops it. Caps the client-requested Ttl.
+    /// </summary>
+    [Range(1_000, 3_600_000)]
+    public int TaskRetentionMs { get; init; } = 300_000;
+
+    /// <summary>
+    /// Minimum gap between two <c>notifications/progress</c> the bridge relays to one MCP
+    /// session (latest-wins throttle). A second line of defence on top of the router's own
+    /// throttling, so a chatty upstream can never flood a session. Progress is advisory, so
+    /// frames dropped by this throttle are simply not sent — never queued.
+    /// </summary>
+    [Range(0, 10_000)]
+    public int ProgressThrottleMs { get; init; } = 100;
+
+    /// <summary>
+    /// Default minimum MCP log level a session is held to until it sends
+    /// <c>logging/setLevel</c>. "warning" keeps the channel quiet (warnings/errors only)
+    /// until a client opts into the info/debug hop story. One of the eight MCP severities.
+    /// </summary>
+    [Required, AllowedValues("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")]
+    public string McpLogLevel { get; init; } = "warning";
+
+    /// <summary>OpenFin runtime version channel used by the .NET adapter (container mode).</summary>
+    public string OpenFinRuntimeVersion { get; init; } = "stable";
+    /// <summary>Optional OpenFin RVM licence key used when starting the runtime.</summary>
+    public string? OpenFinLicenseKey { get; init; }
+    /// <summary>Optional OpenFin security realm to join.</summary>
+    public string? OpenFinSecurityRealm { get; init; }
+}

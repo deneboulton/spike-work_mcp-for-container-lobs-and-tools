@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /**
  * Sampling wire contracts (MCP 2025-11-25 `sampling/createMessage`, the arrow INVERTED).
- * Keep in sync with dotnet/src/McpBridge.Core/Protocol/SamplingMessages.cs.
+ * Keep in sync with dotnet/src/Platform.Core/Protocol/SamplingMessages.cs.
  *
  * Every other request in this repo flows toward an app (the bridge/kernel raises intents,
  * routes reads, asks the human). Sampling is the one request an APP initiates and the

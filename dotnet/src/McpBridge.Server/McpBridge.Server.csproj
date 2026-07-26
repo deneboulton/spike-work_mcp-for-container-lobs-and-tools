@@ -22,7 +22,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\McpBridge.Core\McpBridge.Core.csproj" />
+    <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
+    <ProjectReference Include="..\Mcp.Core\Mcp.Core.csproj" />
   </ItemGroup>
 
 </Project>

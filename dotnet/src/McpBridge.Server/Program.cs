@@ -1,6 +1,5 @@
-using McpBridge.Core.Bridge;
-using McpBridge.Core.Bus;
-using McpBridge.Core.Registry;
+using System.Text.Json;
+using Mcp.Core.Bridge;
 using McpBridge.Server.Mcp;
 using McpBridge.Server.OpenFin;
 using McpBridge.Server.Workers;
@@ -9,13 +8,15 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
+using Platform.Core.Bridge;
+using Platform.Core.Bus;
+using Platform.Core.Registry;
 using Serilog;
-using System.Text.Json;
 
 // ============================================================================
 // McpBridge.Server — composition root.
 //
-// The bridge is two faces glued by McpBridge.Core:
+// The bridge is two faces glued by the core libraries (Platform.Core + Mcp.Core):
 //
 //   MCP face (this file, bottom half): a streamable-HTTP MCP server built on the
 //   official Microsoft C# SDK (ModelContextProtocol.AspNetCore). All handlers are
@@ -23,7 +24,7 @@ using System.Text.Json;
 //   attribute-discovered static tools, because the tool surface is owned by
 //   frontend apps and changes at runtime (listChanged notifications close the loop).
 //
-//   Platform face (Core + transports): a peer on the container's message fabric.
+//   Platform face (Platform.Core + transports): a peer on the container's message fabric.
 //   In dev mode the bridge *hosts* the fabric (BusHub + /bus WebSocket endpoint)
 //   and takes an in-process seat on it; in container mode it joins the OpenFin
 //   InterApplicationBus via OpenFin.Net.Adapter. Same wire protocol either way —
@@ -236,7 +237,7 @@ builder.Services
         // Map a catalog outcome onto the MCP CallToolResult: text block first, then any
         // resource_link blocks the handler attached (so an agent can subscribe for the fill
         // without knowing the URI a priori).
-        static CallToolResult ToCallToolResult(McpBridge.Core.Bridge.ToolCallOutcome outcome)
+        static CallToolResult ToCallToolResult(Mcp.Core.Bridge.ToolCallOutcome outcome)
         {
             var content = new List<ContentBlock> { new TextContentBlock { Text = outcome.Text } };
             foreach (var link in outcome.ResourceLinks)
@@ -344,7 +345,7 @@ builder.Services
                 Contents = [new TextResourceContents { Uri = read.Uri, MimeType = read.MimeType, Text = read.Text }],
             };
         }
-        catch (McpBridge.Core.Protocol.PlatformBusException ex)
+        catch (Platform.Core.Protocol.PlatformBusException ex)
         {
             throw new McpException($"{ex.Code}: {ex.Message}");
         }
@@ -382,7 +383,7 @@ builder.Services
             coordinator.Subscribe(ctx.Params!.Uri!, sessionId);
             logForwarder.ResourceSubscribed(ctx.Params.Uri!, sessionId);
         }
-        catch (McpBridge.Core.Protocol.PlatformBusException ex)
+        catch (Platform.Core.Protocol.PlatformBusException ex)
         {
             throw new McpException($"{ex.Code}: {ex.Message}");
         }
@@ -470,7 +471,7 @@ finally
 public partial class Program;
 
 /// <summary>
-/// Maps our wire records (McpBridge.Core.Protocol) onto the official SDK's protocol
+/// Maps our wire records (Platform.Core.Protocol) onto the official SDK's protocol
 /// types when building the MCP surface. Kept in the composition-root project on purpose:
 /// Core stays free of any dependency on the MCP SDK, so the two contracts (our bus wire
 /// vs. the client-facing MCP wire) meet in exactly one place. All three SDK surfaces
@@ -479,7 +480,7 @@ public partial class Program;
 /// </summary>
 internal static class McpSurfaceMap
 {
-    public static List<Icon>? ToIcons(IReadOnlyList<McpBridge.Core.Protocol.IconDefinition> icons) =>
+    public static List<Icon>? ToIcons(IReadOnlyList<Platform.Core.Protocol.IconDefinition> icons) =>
         icons.Count == 0
             ? null
             : icons.Select(i => new Icon
@@ -491,7 +492,7 @@ internal static class McpSurfaceMap
                 Sizes = i.Sizes is null ? null : [i.Sizes],
             }).ToList();
 
-    public static ToolAnnotations? ToAnnotations(McpBridge.Core.Protocol.ToolAnnotations? a) =>
+    public static ToolAnnotations? ToAnnotations(Platform.Core.Protocol.ToolAnnotations? a) =>
         a is null
             ? null
             : new ToolAnnotations

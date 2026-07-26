@@ -1,8 +1,8 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using McpBridge.Core.Bus;
-using McpBridge.Core.Protocol;
+using Platform.Core.Bus;
+using Platform.Core.Protocol;
 
 namespace McpBridge.Server.WsHub;
 

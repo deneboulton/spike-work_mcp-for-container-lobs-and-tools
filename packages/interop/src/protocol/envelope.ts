@@ -4,7 +4,7 @@ import { newId } from '../ids.js';
 /**
  * The platform wire protocol. Every message on the bus — over OpenFin IAB or the
  * dev WebSocket hub — is an Envelope. The .NET bridge implements the same contract
- * (see dotnet/src/McpBridge.Core/Protocol).
+ * (see dotnet/src/Platform.Core/Protocol).
  */
 export const PROTOCOL_VERSION = 1;
 
@@ -111,7 +111,7 @@ export function createEnvelope<T>(fields: {
   };
 }
 
-/** Well-known topic space. Keep in sync with McpBridge.Core/Protocol/Topics.cs. */
+/** Well-known topic space. Keep in sync with `Topics` in Platform.Core/Protocol/Envelope.cs. */
 export const Topics = {
   control: 'platform/control',
   /**

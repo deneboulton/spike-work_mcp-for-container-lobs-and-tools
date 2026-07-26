@@ -73,7 +73,8 @@ orchestration happen.
 | `apps/fx-sales` | Second desk: same `create-fx-order` tool (auto-quotes), own `fx://sales/rfqs` resource, instrument broadcast |
 | `apps/gallery` | Capability Gallery: the platform API as a graduated ladder — one small rung module per registration method (`src/rungs/rung1…rung9`) |
 | `apps/platform-services` | Kernel + Interop Router windows (one Vite server, two pages) + `public/app-registry.json` (the hosted app registry) |
-| `dotnet/src/McpBridge.Core` | Registry, invocation dispatchers, resource coordination, bus + protocol (mirrors the TS wire contracts) |
+| `dotnet/src/Platform.Core` | Protocol-neutral core: registry, invocation dispatchers, resource/sampling coordination, bus + protocol (mirrors the TS wire contracts) |
+| `dotnet/src/Mcp.Core` | The MCP projection on top: tool + resource-template catalogs, task store, elicitation seam, log routing |
 | `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP streamable HTTP at `/mcp`, dev bus hub at `/bus`, health endpoints |
 | `dotnet/tests` | xUnit suite (TS↔C# wire parity, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
 | `manifests/` | OpenFin application manifests (fx-trader, platform-kernel, interop-router) |

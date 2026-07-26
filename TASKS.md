@@ -9,8 +9,8 @@ memory transports, FDC3-like intents/channels/broadcast router, retry/backoff/ti
 error taxonomy); `@platform/platform` (capability registration — `connectPlatform`,
 `registerIntentTool`/`registerRequestTool`/`registerResource`, idempotent sync,
 heartbeats, resource-host 0→1/→0 lifecycle); the fx-trader React app (order ticket,
-pricer, blotter); and the .NET bridge — `McpBridge.Core` (wire protocol, BusConnection,
-CapabilityRegistry with TTL/liveness, ToolCatalog, ResourceCoordinator) plus
+pricer, blotter); and the .NET bridge — `Platform.Core` (wire protocol, BusConnection,
+CapabilityRegistry with TTL/liveness, ResourceCoordinator) + `Mcp.Core` (ToolCatalog) plus
 `McpBridge.Server` (MCP streamable HTTP via `ModelContextProtocol.AspNetCore`, dev WS
 hub, OpenFin.Net.Adapter, health endpoints). OpenFin manifests + docs.
 
@@ -333,6 +333,45 @@ kernel-side attestation at handover.
     claiming `fx-sales` — with a self-consistent `env.source` so the old check passed —
     refused, leaving the genuine registration untouched. 170 vitest + 132 xunit.
     Design notes: ARCHITECTURE "Attested registration (Stage 4C-2)".
+
+## Architecture diagrams (added 2026-07-26)
+
+Dene's observation: the repo has good *per-feature* sequence diagrams in FLOWS.md, but
+nothing that shows the whole system at once — every process, every library, and which
+concern each one owns — and nothing that goes below component level into how a request is
+actually handled as it crosses the libraries.
+
+- [ ] **Diagram 1 — the whole system, all pieces.** One diagram (plus supporting prose)
+  covering: **processes** (OpenFin container — kernel provider window, Interop Router, app
+  windows; the .NET host; external MCP clients; and, once built, external FDC3 agents);
+  **libraries on both sides** — .NET `Platform.Core` / `Mcp.Core` / `McpBridge.Server`, and
+  the TypeScript packages, which no diagram currently covers at all (`@platform/interop`,
+  `@platform/platform`, `@platform/kernel`, `@demo/fx-contracts`); **the concern each owns**
+  (registry, resolution, dispatch, transports, protocol, projections, session lifecycle);
+  and **the boundary types** — what is in-process, what crosses a process, what rides the
+  IAB, what crosses a loopback socket. The boundary distinction is the part usually lost,
+  and it is what makes the trust and liveness stories legible.
+- [ ] **Diagram 2 — how FDC3/interop concerns are mapped inside the container.** The
+  container already speaks native FDC3 (Stages 4A/4B), and that mapping lives in several
+  places without ever being drawn: the kernel's `interopOverride` broker
+  (`handleFiredIntent` → `setIntentTarget`), the router's native raise binding, the platform
+  client's dual-wiring of one intent-tool spec onto both a bus listener and a real
+  `fdc3.addIntentListener`, and `NativeResourceBridge`'s PrivateChannel handover. Show which
+  components own FDC3 vocabulary versus our envelope protocol, and exactly where the
+  translation boundary sits — this is the visual answer to the standing "the satellite never
+  speaks FDC3" rule and its directionality.
+- [ ] **Diagram 3 — request/response through library internals.** FLOWS.md's sequences stop
+  at component granularity (kernel → router → app). This one goes inside: frame codec →
+  session registry → catalog/projection → `ProviderResolver` → `IInvocationDispatcher` →
+  bus → `kernel.ingress` → router → app, and the return leg including where validation and
+  error mapping happen. Both directions once the FDC3 surface is bidirectional.
+
+Constraints: diagrams are **checked against the code, not drawn from memory** — the same
+discipline as the spec-fidelity rule, since a diagram asserting a call path that does not
+exist is the same class of error. And they must not draw unbuilt things as built: the
+system diagram shows what exists (ARCHITECTURE.md/FLOWS.md), while FDC3 internals stay in
+`docs/plans/fdc3-agent-bridge.md` until that surface lands, moving into FLOWS.md as part of
+the batch that builds it.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 

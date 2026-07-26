@@ -3,7 +3,7 @@ import { EnvelopeSchema } from '../protocol/envelope.js';
 
 /**
  * Frames used by the dev-mode WebSocket hub (`/bus` on the bridge).
- * Keep in sync with dotnet/src/McpBridge.Core/Protocol/WsFrames.cs.
+ * Keep in sync with dotnet/src/Platform.Core/Protocol/WsFrame.cs.
  *
  * The hub routes `env` frames to every socket subscribed to the envelope's topic,
  * excluding the sender (no loopback — same rule as the other transports).
