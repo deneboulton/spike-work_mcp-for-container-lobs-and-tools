@@ -564,6 +564,33 @@ When **multiple apps** register the same intent (stretch), the tool gains an opt
 `targetAppId` argument; ambiguous calls fail fast with the candidate list so the agent
 can choose — a poor man's intent resolver.
 
+### The routing rules are a seam of their own (`IProviderResolver`)
+
+Deciding *who answers* is a different job from *speaking MCP*. `ProviderResolver` owns
+the first: grouping live providers and launchable latents per capability name, honouring
+a named target, borrowing the primary's contract for a launch target, and judging the
+arguments against the registered `inputSchema`. `ToolCatalog` owns the second: the
+`targetAppId` argument convention, the merged tool description, elicitation, deferred
+results, `ToolCallOutcome`.
+
+The seam's defining choice is that the resolver **returns** what it found rather than
+settling it. Ambiguity is a verdict (`ProviderResolution.Ambiguous`, carrying the live
+and latent candidates separately), not a dialog: how to break a tie is a property of the
+front end, and MCP's answer — ask the human through `IInteractionGate`, degrade to
+fail-fast — is not the only possible one. `ToolCatalog` reacts to the verdict and, when
+the user picks, simply re-resolves with that appId. A surface that always arrives
+pre-targeted reuses the identical rules without ever seeing an elicitation.
+
+`SchemaCheck` is the single JSON Schema evaluator behind both halves of the contract:
+arguments on the way in (resolver), structured results on the way out (catalog).
+
+One deliberate edge falls out of re-resolving after a pick: the second `Resolve` reads the
+live registry again, so if the chosen app exits during human think-time the call now fails
+with "no app can handle this" instead of dispatching into a bus timeout. That is the better
+error — the registry is the authority on who is alive, and think-time is exactly when it
+changes — but it does mean the round trip is a fresh decision rather than a replay of the
+first one.
+
 ## Resources (channel binding)
 
 Resources are backed by interop channels with **listener-count lifecycle**:
@@ -711,8 +738,9 @@ envelope source must be the *kernel*; the registration identity is whoever it
 aggregates for). One `if` in the ControlPlane — that inversion IS the topology
 change, control-plane-wise.
 
-**Delivery seam**: `IInvocationDispatcher`. ToolCatalog resolves the provider,
-validates arguments, computes the deadline, then hands a `ResolvedInvocation` to the
+**Delivery seam**: `IInvocationDispatcher`. `ProviderResolver` picks the provider,
+validates arguments and computes the deadline; ToolCatalog hands the resulting
+`ResolvedInvocation` to the
 dispatcher: `DirectInvocationDispatcher` is the old raise path extracted verbatim;
 `KernelIngressDispatcher` wraps it in one `kernel.ingress` request. Deadlines nest
 inward (caller > kernel −250ms > router −500ms) so the most specific timeout error

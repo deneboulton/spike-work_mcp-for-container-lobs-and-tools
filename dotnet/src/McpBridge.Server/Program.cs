@@ -96,6 +96,10 @@ builder.Services.AddSingleton<IInvocationDispatcher>(sp => sp.GetRequiredService
     "kernel" => new KernelIngressDispatcher(sp.GetRequiredService<IBusConnection>()),
     _ => new DirectInvocationDispatcher(sp.GetRequiredService<IBusConnection>()),
 });
+// Routing (which app answers a call, and does it satisfy that app's contract) is a rule
+// set in its own right, kept apart from the MCP projection that consumes it — one
+// singleton so every front end resolves identically.
+builder.Services.AddSingleton<IProviderResolver, ProviderResolver>();
 builder.Services.AddSingleton<IToolCatalog, ToolCatalog>();
 builder.Services.AddSingleton<IResourceCoordinator, ResourceCoordinator>();
 // Resource templates + completions. Reads of an expansion and completion/complete are

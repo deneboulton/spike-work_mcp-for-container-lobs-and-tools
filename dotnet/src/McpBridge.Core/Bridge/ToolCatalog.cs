@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Json.Schema;
 using McpBridge.Core.Protocol;
 using McpBridge.Core.Registry;
 using Microsoft.Extensions.Logging;
@@ -35,13 +34,16 @@ public sealed record ToolCallOutcome
 }
 
 /// <summary>
-/// Maps registered tool definitions onto the MCP tool surface and executes calls:
-/// validate against the registered JSON Schema, resolve the providing app, hand the
-/// resolved invocation to the topology's dispatcher, await the correlated reply.
+/// The MCP projection of the bridge's capabilities: it turns the groupings
+/// <see cref="IProviderResolver"/> reports into MCP tools, and turns a tools/call into a
+/// resolution, a dispatch and an MCP-shaped result. Routing rules themselves live in the
+/// resolver — this type owns only what is MCP-specific about them.
 ///
 /// When several apps register the same tool name, the exposed tool gains an optional
-/// <c>targetAppId</c> argument and ambiguous calls fail fast with the candidate list,
-/// so the MCP client (agent or human) chooses the resolver.
+/// <c>targetAppId</c> argument: that argument IS how an MCP client names a target, so
+/// the catalog strips it before handing the rest to the resolver as plain arguments.
+/// An ambiguous call is offered to the user through <see cref="IInteractionGate"/>, and
+/// falls back to failing fast with the candidate list when the client cannot elicit.
 ///
 /// Launchable (latent) candidates: in kernel topology the <see cref="LaunchDirectory"/>
 /// may declare apps that COULD handle a tool's intent but aren't running. Those appIds
@@ -81,8 +83,7 @@ public interface IToolCatalog
 }
 
 public sealed class ToolCatalog(
-    ICapabilityRegistry registry,
-    ILaunchDirectory launchables,
+    IProviderResolver resolver,
     IInvocationDispatcher dispatcher,
     BridgeOptions options,
     ILogger<ToolCatalog> log,
@@ -91,19 +92,27 @@ public sealed class ToolCatalog(
     public const string TargetAppIdArg = "targetAppId";
 
     // The deferral table is shared with the ControlPlane (which resolves entries from
-    // task.complete frames); Program.cs injects the singleton. The default keeps the many
-    // Core unit tests that never exercise deferral constructing the catalog with five args.
+    // task.complete frames); Program.cs injects the singleton. It stays optional because
+    // deferral correlation is an opt-in leaf concern — a catalog that never sees a
+    // task-augmented call needs a table only to have somewhere to look nothing up.
     private readonly IDeferredInvocationRegistry _deferrals = deferrals ?? new DeferredInvocationRegistry();
 
-    private sealed record Provider(CapabilityRegistration App, ToolDefinition Tool);
+    // Routing is a shared rule set — which app handles a name, how a named target and a
+    // launchable candidate are honoured, whether the arguments satisfy the registered schema
+    // — so it is injected rather than owned. This catalog is the MCP *projection* on top of
+    // it: everything below here is about how MCP phrases and shapes a call, never about who
+    // answers it. That split is what lets a second front end reuse the routing without
+    // inheriting MCP's vocabulary.
+    private readonly IProviderResolver _resolver = resolver;
 
     public IReadOnlyList<CatalogTool> List()
     {
-        return GroupByName().Select(group =>
+        return _resolver.Groups().Select(group =>
         {
-            var (name, providers) = group;
-            var primary = providers[0];
-            var latents = LatentsFor(providers);
+            var name = group.Name;
+            var providers = group.Providers;
+            var primary = group.Primary;
+            var latents = group.Latents;
             if (providers.Count == 1 && latents.Count == 0)
             {
                 return new CatalogTool
@@ -139,19 +148,16 @@ public sealed class ToolCatalog(
                 // point of pushing app-registry icons into the LaunchDirectory: a
                 // launchable desk's monogram appears on the shared tool before its
                 // window ever opens.
-                Icons = MergeIcons(providers, latents),
+                Icons = MergeIcons(group),
             };
         }).ToList();
     }
 
     public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false)
     {
-        var providers = GroupByName().FirstOrDefault(g => g.Name == name).Providers;
-        if (providers is null || providers.Count == 0)
-        {
-            return Error($"unknown tool '{name}' — it may have been unregistered (app closed?)");
-        }
-
+        // targetAppId is MCP's way of naming a target — an injected argument rather than a
+        // field of the call — so it is peeled off here and the remainder handed to the
+        // resolver as the arguments its schema will judge.
         var args = new JsonObject();
         string? targetAppId = null;
         if (arguments is not null)
@@ -167,87 +173,64 @@ public sealed class ToolCatalog(
             }
         }
 
-        var latents = LatentsFor(providers);
-        var candidateCount = providers.Count + latents.Count;
+        var resolution = _resolver.Resolve(name, args, targetAppId);
 
-        // (a) Ambiguity resolution. Several apps can handle this call and none was named.
-        // If the client declared the elicitation capability the gate asks the user to pick
-        // — a titled single-select of live + launchable candidates — and we proceed as if
-        // that pick had been passed as targetAppId. If it cannot elicit (headless client,
-        // or NullInteractionGate) the gate reports Unsupported and we take the EXACT
-        // historical path: fail fast with the candidate list. That capability-gated
-        // degradation is the whole design — an agent that can't show a dialog still gets a
-        // deterministic, machine-readable error telling it to retry with a target.
-        if (targetAppId is null && candidateCount > 1)
+        // (a) Ambiguity resolution — the resolver's one deliberate non-answer. Several apps
+        // can handle this call and none was named. If the client declared the elicitation
+        // capability the gate asks the user to pick — a titled single-select of live +
+        // launchable candidates — and we re-resolve as if that pick had arrived as
+        // targetAppId. If it cannot elicit (headless client, or NullInteractionGate) the
+        // gate reports Unsupported, the Ambiguous outcome stands, and the switch below
+        // turns it into the fail-fast candidate list. That capability-gated degradation is
+        // the whole design — an agent that can't show a dialog still gets a deterministic,
+        // machine-readable error telling it to retry with a target.
+        if (resolution is ProviderResolution.Ambiguous ambiguous)
         {
             var pick = await gate.PickCandidateAsync(
                 $"More than one app can handle '{name}'. Which should handle this call?",
-                BuildCandidates(providers, latents),
+                BuildCandidates(ambiguous.Group),
                 ct).ConfigureAwait(false);
             switch (pick.Result)
             {
                 case PickResult.Picked:
-                    targetAppId = pick.PickedId; // fall through to the ordinary targeted path
+                    resolution = _resolver.Resolve(name, args, pick.PickedId);
                     break;
                 case PickResult.Declined:
                     return Error($"the user declined to choose an app to handle '{name}', so the call was not made.");
-                default: // Unsupported → today's fail-fast with candidates
-                    return Error(
-                        $"multiple apps can handle '{name}': {DescribeCandidates(providers, latents)}. " +
-                        $"Call again with '{TargetAppIdArg}' set to one of them.");
             }
         }
 
-        Provider provider;
-        string? targetInstanceId;
-        if (targetAppId is not null)
+        if (resolution is not ProviderResolution.Resolved resolved)
         {
-            var match = providers.FirstOrDefault(p => p.App.AppId == targetAppId);
-            if (match is not null)
+            // Every non-answer becomes an MCP error, phrased for an agent that has to
+            // decide what to try next: name the tool, name the candidates it could have
+            // targeted, quote the schema complaint verbatim.
+            return resolution switch
             {
-                provider = match;
-                targetInstanceId = match.App.InstanceId;
-            }
-            else if (latents.Any(l => l.AppId == targetAppId))
-            {
-                // Launch target: contract (schema, binding, timeout) borrows from the
-                // live primary provider — the same merged surface the client saw in
-                // tools/list. A null instance tells the dispatcher "not running yet";
-                // only the kernel topology's Interop Router can honour that.
-                provider = providers[0];
-                targetInstanceId = null;
-            }
-            else
-            {
-                return Error(
-                    $"no app '{targetAppId}' can handle tool '{name}'; " +
-                    $"candidates: {DescribeCandidates(providers, latents)}");
-            }
-        }
-        else
-        {
-            // Unambiguous: exactly one candidate total (a single live provider, no
-            // launchable latents — anything more entered the elicitation branch above).
-            provider = providers[0];
-            targetInstanceId = provider.App.InstanceId;
+                ProviderResolution.Ambiguous a => Error(
+                    $"multiple apps can handle '{name}': {DescribeCandidates(a.Group)}. " +
+                    $"Call again with '{TargetAppIdArg}' set to one of them."),
+                ProviderResolution.TargetNotFound t => Error(
+                    $"no app '{t.TargetAppId}' can handle tool '{name}'; " +
+                    $"candidates: {DescribeCandidates(t.Group)}"),
+                ProviderResolution.ValidationFailed v => Error(
+                    $"arguments failed the tool's registered schema: {v.Detail}"),
+                _ => Error($"unknown tool '{name}' — it may have been unregistered (app closed?)"),
+            };
         }
 
-        var validationError = Validate(provider.Tool.InputSchema, args);
-        if (validationError is not null)
-        {
-            return Error($"arguments failed the tool's registered schema: {validationError}");
-        }
+        var invocation = resolved.Invocation;
 
         // (b) Launch consent. The resolved target is a launchable-but-closed app (a null
         // instance only ever comes from a latent match). With elicitation we ask before
         // opening a window; a decline is a clean structured error, not a launch. Without
         // the capability the gate reports Unsupported and we proceed to dispatch exactly
         // as before — the kernel's Interop Router launches on demand, today's behaviour.
-        // Deliberately AFTER argument validation: a call that would be rejected anyway
-        // must never cost the user a consent dialog (or an app launch).
-        if (targetInstanceId is null)
+        // Deliberately AFTER resolution (which validates the arguments): a call that would
+        // be rejected anyway must never cost the user a consent dialog, or an app launch.
+        if (invocation.TargetInstanceId is null)
         {
-            var launchAppId = targetAppId!; // guaranteed set: a null instance implies a latent match
+            var launchAppId = invocation.TargetAppId;
             var confirm = await gate.ConfirmAsync(
                 $"'{launchAppId}' isn't running. Launch it to handle '{name}'?", ct).ConfigureAwait(false);
             if (confirm == ConfirmResult.Declined)
@@ -259,33 +242,26 @@ public sealed class ToolCatalog(
         }
 
         // Timeout sequencing (the reason elicitation is awaited ABOVE this line, not
-        // below it): the invocation deadline is a budget for the APP to answer, and it
-        // only begins ticking when the dispatcher starts the bus request inside
-        // DispatchAsync. Because every gate call is awaited before we get here, arbitrary
-        // human think-time (picking a desk, confirming a launch) is spent entirely outside
-        // that budget — a person mulling a dialog can never cause the app-invocation to
-        // time out. The deadline clock effectively (re)starts here, post-elicitation.
-        var timeout = TimeSpan.FromMilliseconds(provider.Tool.TimeoutMs ?? options.DefaultToolTimeoutMs);
+        // below it): the invocation deadline the resolver computed is a budget for the APP
+        // to answer, and it only begins ticking when the dispatcher starts the bus request
+        // inside DispatchAsync. Because every gate call is awaited before we get here,
+        // arbitrary human think-time (picking a desk, confirming a launch) is spent
+        // entirely outside that budget — a person mulling a dialog can never cause the
+        // app-invocation to time out. The deadline clock effectively starts here.
+        var timeout = invocation.Timeout;
         try
         {
-            var answeredBy = targetAppId ?? provider.App.AppId;
-            var raw = await dispatcher.DispatchAsync(new ResolvedInvocation
-            {
-                Binding = provider.Tool.Binding,
-                Arguments = JsonSerializer.SerializeToElement(args, PlatformJson.Options),
-                TargetAppId = targetAppId ?? provider.App.AppId,
-                TargetInstanceId = targetInstanceId,
-                Timeout = timeout,
-            }, progress, ct).ConfigureAwait(false);
+            var answeredBy = invocation.TargetAppId;
+            var raw = await dispatcher.DispatchAsync(invocation, progress, ct).ConfigureAwait(false);
 
             // Outputs are a contract too: when the app registered an outputSchema, the
             // (structured) result must honour it — enforced here, not just in the app, so an
             // MCP client can trust structuredContent regardless of which app answered.
             ToolCallOutcome Finalize(JsonElement structured, IReadOnlyList<ResourceLink> links)
             {
-                if (provider.Tool.OutputSchema is { } outputSchema)
+                if (resolved.Tool.OutputSchema is { } outputSchema)
                 {
-                    var outputError = ValidateElement(outputSchema, structured);
+                    var outputError = SchemaCheck.Validate(outputSchema, structured);
                     if (outputError is not null)
                     {
                         log.LogWarning("tool {Tool} → {AppId} returned a result violating its outputSchema: {Error}",
@@ -365,7 +341,7 @@ public sealed class ToolCatalog(
         }
         catch (PlatformBusException ex)
         {
-            var target = targetAppId ?? provider.App.AppId;
+            var target = invocation.TargetAppId;
             log.LogWarning("tool call {Tool} → {AppId} failed: {Code} {Message}", name, target, ex.Code, ex.Message);
             return Error(ex.Code switch
             {
@@ -376,20 +352,6 @@ public sealed class ToolCatalog(
                 _ => $"{ex.Code}: {ex.Message}",
             }) with { AnsweredBy = target };
         }
-    }
-
-    /// <summary>
-    /// Launchable apps declaring this tool's intent that are NOT already live
-    /// providers. Only intent bindings can be launched into — a request binding's
-    /// topic exists solely while its owner runs. Empty in app-direct topology
-    /// (nothing populates the directory), so the merge logic is topology-blind.
-    /// </summary>
-    private List<LaunchableApp> LatentsFor(List<Provider> providers)
-    {
-        var binding = providers[0].Tool.Binding;
-        if (binding.Type != "intent") return [];
-        var liveAppIds = providers.Select(p => p.App.AppId).ToHashSet();
-        return [.. launchables.DeclaringIntent(binding.Intent!).Where(l => !liveAppIds.Contains(l.AppId))];
     }
 
     /// <summary>
@@ -418,7 +380,7 @@ public sealed class ToolCatalog(
     /// so the same desk listed twice doesn't double up. Order is providers-then-latents
     /// to match the targetAppId enum's ordering.
     /// </summary>
-    private static IReadOnlyList<IconDefinition> MergeIcons(List<Provider> providers, List<LaunchableApp> latents)
+    private static IReadOnlyList<IconDefinition> MergeIcons(ProviderGroup group)
     {
         var merged = new List<IconDefinition>();
         var seen = new HashSet<string>();
@@ -426,9 +388,9 @@ public sealed class ToolCatalog(
         {
             if (icon is not null && seen.Add(icon.Src)) merged.Add(icon);
         }
-        foreach (var p in providers)
+        foreach (var p in group.Providers)
             foreach (var icon in p.Tool.Icons ?? []) Add(icon);
-        foreach (var l in latents)
+        foreach (var l in group.Latents)
             foreach (var icon in l.Icons ?? []) Add(icon);
         return merged;
     }
@@ -439,42 +401,19 @@ public sealed class ToolCatalog(
     /// as the targetAppId enum. Id is the appId the catalog routes on; Label is the
     /// human string the client renders in its picker.
     /// </summary>
-    private static IReadOnlyList<InteractionCandidate> BuildCandidates(List<Provider> providers, List<LaunchableApp> latents)
+    private static IReadOnlyList<InteractionCandidate> BuildCandidates(ProviderGroup group)
     {
-        var candidates = new List<InteractionCandidate>(providers.Count + latents.Count);
-        foreach (var p in providers)
+        var candidates = new List<InteractionCandidate>(group.CandidateCount);
+        foreach (var p in group.Providers)
             candidates.Add(new InteractionCandidate(p.App.AppId, $"{p.App.AppId} (running)"));
-        foreach (var l in latents)
+        foreach (var l in group.Latents)
             candidates.Add(new InteractionCandidate(l.AppId, $"{l.AppId} (not running — will be launched)"));
         return candidates;
     }
 
-    private static string DescribeCandidates(List<Provider> providers, List<LaunchableApp> latents) =>
-        string.Join(", ", providers.Select(p => $"{p.App.AppId} (running)")
-            .Concat(latents.Select(l => $"{l.AppId} (launchable)")));
-
-    private static string? Validate(JsonElement schemaElement, JsonObject args) =>
-        ValidateElement(schemaElement, JsonSerializer.SerializeToElement(args, PlatformJson.Options));
-
-    private static string? ValidateElement(JsonElement schemaElement, JsonElement instance)
-    {
-        JsonSchema schema;
-        try
-        {
-            schema = JsonSchema.FromText(schemaElement.GetRawText());
-        }
-        catch (Exception ex)
-        {
-            return $"registered schema is unusable: {ex.Message}";
-        }
-        var result = schema.Evaluate(instance, new EvaluationOptions { OutputFormat = OutputFormat.List });
-        if (result.IsValid) return null;
-        var details = result.Details
-            .Where(d => d.Errors is { Count: > 0 })
-            .SelectMany(d => d.Errors!.Select(e => $"{d.InstanceLocation}: {e.Value}"))
-            .Take(5);
-        return string.Join("; ", details);
-    }
+    private static string DescribeCandidates(ProviderGroup group) =>
+        string.Join(", ", group.Providers.Select(p => $"{p.App.AppId} (running)")
+            .Concat(group.Latents.Select(l => $"{l.AppId} (launchable)")));
 
     private static JsonElement InjectTargetAppId(JsonElement schema, List<string> appIds)
     {
@@ -492,16 +431,6 @@ public sealed class ToolCatalog(
             ["description"] = "Which app should handle this call (required when several apps provide the tool).",
         };
         return JsonSerializer.SerializeToElement(node, PlatformJson.Options);
-    }
-
-    private List<(string Name, List<Provider> Providers)> GroupByName()
-    {
-        return registry.LiveByApp()
-            .SelectMany(app => app.Tools.Select(tool => new Provider(app, tool)))
-            .GroupBy(p => p.Tool.Name)
-            .Select(g => (g.Key, g.OrderBy(p => p.App.AppId).ToList()))
-            .OrderBy(g => g.Key)
-            .ToList();
     }
 
     private static ToolCallOutcome Error(string message) => new()
