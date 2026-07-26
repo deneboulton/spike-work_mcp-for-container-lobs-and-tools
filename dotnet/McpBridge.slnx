@@ -2,10 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/Platform.Core/Platform.Core.csproj" />
     <Project Path="src/Mcp.Core/Mcp.Core.csproj" />
+    <Project Path="src/Fdc3.Core/Fdc3.Core.csproj" />
     <Project Path="src/McpBridge.Server/McpBridge.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Platform.Core.Tests/Platform.Core.Tests.csproj" />
     <Project Path="tests/Mcp.Core.Tests/Mcp.Core.Tests.csproj" />
+    <Project Path="tests/Fdc3.Core.Tests/Fdc3.Core.Tests.csproj" />
   </Folder>
 </Solution>

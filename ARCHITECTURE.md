@@ -503,6 +503,57 @@ lives. Adding a `Platform.Core → Mcp.Core` reference is never the third option
 compile against `Mcp.Core` is a standing proof that the neutral half stands alone.
 `Mcp.Core.Tests` may see both.
 
+### The FDC3 surface is a second front end, not a second system (`Fdc3.Core`)
+
+`Fdc3.Core` hosts a WebSocket endpoint (`/fdc3`) that external Desktop Agents connect to and
+speak **FDC3 Desktop Agent Bridging** over. It references `Platform.Core` and *only*
+`Platform.Core` — never `Mcp.Core` — which is the whole reason the two-assembly split
+happened before any FDC3 code existed. `Mcp.Core` and `Fdc3.Core` are siblings that meet
+exactly once, in the `McpBridge.Server` composition root. `Fdc3.Core.Tests` carries a single
+project reference for the same reason `Platform.Core.Tests` does.
+
+**"The satellite never speaks FDC3" holds, unamended.** That rule is *directional*: what it
+forbids is the .NET side joining the container's interop fabric as a participant, so that the
+kernel/router stays the only translator on the container-facing edge. Nothing here touches
+that edge — inward it is still `kernel.ingress` → router → app, still our envelopes. An FDC3
+dialect spoken *outward*, to clients that were never in the fabric, is a different boundary,
+and it is enforced by the assembly graph rather than by discipline: the neutral core cannot
+acquire FDC3 vocabulary, because it cannot see the assembly that holds it.
+
+**The bridge assigns identity; a client only ever proposes it.** An agent's `handshake`
+carries a `requestedName` and the bridge answers with an *assigned* name in
+`connectedAgentsUpdate`. This is conformance, not local policy — the spec makes the bridge
+"ultimately responsible for assigning each Desktop Agent a name", and stamping
+`meta.source.desktopAgent` on everything it forwards is precisely what stops one agent
+impersonating another. It is also the outward restatement of Stage 4C-2's container rule:
+identity comes from the plane, never from the claim. Two agents cannot hold one name — the
+second claimant is derived (`acme` → `acme-2`) or refused, never merged onto the first — and
+remote app identities are namespaced structurally (`ext:<agent>/<appId>`) so a remote app can
+never collide with, target or unregister a container app.
+
+**Trust posture: an external agent is an unattested plane.** Container apps get
+container-attested identity (the OpenFin IAB stamps `(uuid, name)` on every message); none of
+that survives a WebSocket. The spec requires the socket to be bound to loopback, but loopback
+is not an authorisation boundary — every process on the desktop can reach it, which is exactly
+why the spec offers optional JWT. `IAgentAuthenticator` is the seam; the default is dev-open
+and **fails closed** if authentication is switched on without a verifier, because the
+dangerous configuration is the one that looks secure and is not.
+
+**Connection is a state machine, and its terminal states differ.** `Connecting →
+Authenticating → Active ⇄ Degraded → Draining → Closed`, with `Rejected` reachable only from
+the pre-`Active` states. `Degraded` exists to separate "slow" from "gone" — the same grace-timer
+judgement 4C-1 made for `window-not-responding`, and for the same reason: flapping a whole
+agent's population in and out of discovery is worse than being a few seconds late. `Rejected`
+is not `Closed`: an agent that never joined was never announced, so its departure must not be
+either. Per-session sends are serialized through one pump draining a **bounded** channel, so a
+peer that stops reading costs a fixed number of queued frames and never the heap.
+
+Bridging is `@experimental` — exempt from FDC3's versioning and deprecation policies, with
+breaking changes permitted between versions. Every spec-shaped type and the frame codec
+therefore live inside `Fdc3.Core` and nothing outside it may depend on a bridging message
+shape, so a wire migration stays a leaf change. Coverage, deviations and the pinned version
+are in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md).
+
 ## The platform bus
 
 Everything rides one wire protocol: a JSON **envelope** published to logical **topics**.

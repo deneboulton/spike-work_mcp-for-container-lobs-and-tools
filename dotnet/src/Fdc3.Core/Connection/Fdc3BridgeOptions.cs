@@ -1,0 +1,114 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Fdc3.Core.Connection;
+
+/// <summary>
+/// FDC3 bridge tuning, bound from the "Fdc3" configuration section and validated at the
+/// composition root with <c>ValidateDataAnnotations().ValidateOnStart()</c> — the same
+/// posture as <c>BridgeOptions</c>, and for the same reason: a nonsensical timeout should
+/// kill the process at startup, not surface as a connection that mysteriously will not form.
+///
+/// Core takes this record directly rather than <c>IOptions&lt;T&gt;</c>; the options framework
+/// stays at the composition root.
+/// </summary>
+public sealed record Fdc3BridgeOptions
+{
+    public const string SectionName = "Fdc3";
+
+    /// <summary>
+    /// Whether the <c>/fdc3</c> endpoint is mapped at all. A surface that speaks an
+    /// `@experimental` protocol to any local process deserves an off switch that removes the
+    /// route, not one that merely rejects requests on it.
+    /// </summary>
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>
+    /// <c>hello.payload.desktopAgentBridgeVersion</c> — "The version of the Bridge". Ours,
+    /// not FDC3's; agents log it.
+    /// </summary>
+    [Required]
+    public string BridgeVersion { get; init; } = "0.1.0";
+
+    /// <summary>
+    /// <c>hello.payload.supportedFDC3Versions</c> — "The FDC3 versions supported by the
+    /// Bridge". One entry, because the repo implements exactly one revision at a time and the
+    /// vendored spec is v2.2.3. An agent reads this to decide whether to proceed.
+    /// </summary>
+    [Required, MinLength(1)]
+    public IReadOnlyList<string> SupportedFdc3Versions { get; init; } = ["2.2"];
+
+    /// <summary>
+    /// <c>hello.payload.authRequired</c>, and the switch that arms
+    /// <see cref="IAgentAuthenticator"/>. Default false = dev-open, matching the existing dev
+    /// WebSocket hub's posture and **not fit for production**: loopback admits any local
+    /// process, so an open bridge trusts every process on the desktop.
+    /// </summary>
+    public bool AuthRequired { get; init; }
+
+    /// <summary>
+    /// The name reserved for the OpenFin container's own Desktop Agent. No connecting agent
+    /// may be assigned it — see <see cref="AgentNames"/>. Our process plays both spec roles
+    /// (the Bridge and one connected Desktop Agent), so this name is claimed before anyone
+    /// dials in.
+    /// </summary>
+    [Required]
+    public string ContainerAgentName { get; init; } = "openfin-container";
+
+    /// <summary>
+    /// What to do when a connecting agent requests a name another agent already holds.
+    /// "derive" follows the spec ("it should generate a new name which MAY be derived from
+    /// the requested name"); "reject" is the stricter local posture for a deployment with a
+    /// fixed agent roster, where an unexpected second claimant is a fault worth surfacing.
+    /// </summary>
+    [Required, AllowedValues("derive", "reject")]
+    public string DuplicateNamePolicy { get; init; } = "derive";
+
+    /// <summary>
+    /// How long a socket may sit between <c>hello</c> and <c>handshake</c>. The spec sets no
+    /// bound; we do, because an accepted socket that never handshakes is a free slot held by
+    /// anyone who can open a TCP connection.
+    /// </summary>
+    [Range(500, 120_000)]
+    public int HandshakeTimeoutMs { get; init; } = 10_000;
+
+    /// <summary>
+    /// Silence after which an <c>Active</c> agent is considered possibly-gone and moved to
+    /// <c>Degraded</c>. Bridging defines no heartbeat message, so this is a TTL against a
+    /// half-open socket (the case a TCP close never reports), not a missed-beat count —
+    /// hence generous by default.
+    /// </summary>
+    [Range(2_000, 600_000)]
+    public int AgentTtlMs { get; init; } = 60_000;
+
+    /// <summary>
+    /// How long an agent may stay <c>Degraded</c> before it is closed. Separating "slow" from
+    /// "gone" is the whole point of the state: flapping an agent's population in and out of
+    /// discovery is worse than being a few seconds late to notice a death.
+    /// </summary>
+    [Range(1_000, 600_000)]
+    public int DegradedGraceMs { get; init; } = 30_000;
+
+    /// <summary>How often the sweep runs. Bounds how late any of the timeouts above can fire.</summary>
+    [Range(250, 60_000)]
+    public int SweepIntervalMs { get; init; } = 5_000;
+
+    /// <summary>
+    /// Depth of one session's outbound queue. The bound is the isolation guarantee: a consumer
+    /// that stops reading its socket can cost us at most this many queued frames before it is
+    /// degraded, so one slow agent cannot grow the bridge's heap on behalf of all the others.
+    /// </summary>
+    [Range(1, 10_000)]
+    public int OutboundQueueDepth { get; init; } = 256;
+
+    /// <summary>Per-frame byte ceiling. 1 MiB matches the platform hub's existing precedent.</summary>
+    [Range(1024, 16 * 1024 * 1024)]
+    public int MaxFrameBytes { get; init; } = Protocol.BridgingFrameCodec.DefaultMaxFrameBytes;
+
+    /// <summary>
+    /// Budget for a graceful drain at host shutdown: stop accepting, let queued frames flush,
+    /// then close. Shutdown should be an event agents are told about, not one they infer from
+    /// a dead socket.
+    /// </summary>
+    [Range(0, 60_000)]
+    public int DrainTimeoutMs { get; init; } = 2_000;
+}
