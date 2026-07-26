@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
+  </ItemGroup>
+
+  <!-- The arrow points one way, and this project is the second proof of it: the FDC3
+       projection knows the neutral platform and NOTHING else. A reference to Mcp.Core
+       here would make one front end depend on another, which is exactly the coupling
+       the Platform.Core/Mcp.Core split removed. Platform.Core must stay buildable
+       without this project. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
+  </ItemGroup>
+
+</Project>

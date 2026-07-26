@@ -1,0 +1,486 @@
+using System.Collections.Concurrent;
+using Fdc3.Core.Protocol;
+using Microsoft.Extensions.Logging;
+
+namespace Fdc3.Core.Connection;
+
+/// <summary>What the registry did with one inbound frame.</summary>
+public enum AgentFrameOutcome
+{
+    /// <summary>Understood and acted on.</summary>
+    Accepted,
+    /// <summary>Well-formed but not part of the connection layer — recorded as liveness, otherwise dropped.</summary>
+    Ignored,
+    /// <summary>The session is gone. The transport loop must stop reading.</summary>
+    Closed,
+}
+
+/// <summary>A connected agent as the outside world (health endpoints, logs) sees it.</summary>
+public sealed record ConnectedAgent(string SessionId, string Name, AgentConnectionState State, DateTimeOffset LastSeen);
+
+/// <summary>
+/// The bridge role of FDC3 Desktop Agent Bridging: accept sockets, name the agents on them,
+/// tell everyone who is here, and tear it all down cleanly when one leaves.
+/// </summary>
+public interface IAgentSessionRegistry
+{
+    /// <summary>Step 2: take the socket and send <c>hello</c>. The bridge speaks first.</summary>
+    ValueTask<AgentSession> AcceptAsync(IAgentChannel channel, CancellationToken ct);
+
+    /// <summary>Feed one received frame through the state machine.</summary>
+    ValueTask<AgentFrameOutcome> DeliverAsync(AgentSession session, ReadOnlyMemory<byte> frame, CancellationToken ct);
+
+    /// <summary>Terminal teardown for one session, including the departure fan-out.</summary>
+    ValueTask RemoveAsync(AgentSession session, AgentCloseReason reason, string description, CancellationToken ct);
+
+    /// <summary>Advance every time-dependent transition. Called on a timer; deterministic under a fake clock.</summary>
+    ValueTask SweepAsync(CancellationToken ct);
+
+    /// <summary>Host shutdown: drain every agent concurrently, then close.</summary>
+    ValueTask DrainAllAsync(CancellationToken ct);
+
+    IReadOnlyList<ConnectedAgent> Connected { get; }
+}
+
+/// <summary>
+/// The Bridge Connection Protocol, implemented.
+///
+/// Three spec obligations shape this class more than anything else:
+///
+///   THE BRIDGE SPEAKS FIRST (step 2). <see cref="AcceptAsync"/> sends <c>hello</c> on
+///   accept. A client that waits to be asked is the correct client.
+///
+///   THE BRIDGE NAMES THE AGENT (step 4). "The bridge is ultimately responsible for assigning
+///   each Desktop Agent a name... Desktop Agents MUST accept the name they are assigned by
+///   the bridge." A collision is resolved by derivation, not by merging two sockets under one
+///   identity — see <see cref="AgentNames.Assign"/>.
+///
+///   DEPARTURES ARE PUBLIC (steps 6 and 7). <c>connectedAgentsUpdate</c> goes "to all
+///   connected sockets", on join and on leave alike. Agent liveness is not a private fact
+///   between one socket and the bridge.
+///
+/// And one more, about ordering: "the Desktop Agent Bridge must process steps 3-6 of the
+/// connection protocol... as a single atomic unit, allowing no overlap with the processing of
+/// other messages from connected agents (as they might modify the state information it is
+/// processing during those steps)." Hence <see cref="_connectionGate"/> — two agents dialling
+/// in simultaneously must not interleave name assignment and channel-state merging, or two
+/// sockets can be handed the same name by two racing lookups.
+/// </summary>
+public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposable
+{
+    private readonly Fdc3BridgeOptions _options;
+    private readonly IAgentAuthenticator _auth;
+    private readonly TimeProvider _time;
+    private readonly ILogger<AgentSessionRegistry> _log;
+
+    private readonly ConcurrentDictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, AgentSession> _byName = new(StringComparer.Ordinal);
+    private readonly ChannelsState.Snapshot _channels = new();
+    private readonly SemaphoreSlim _connectionGate = new(1, 1);
+
+    public AgentSessionRegistry(
+        Fdc3BridgeOptions options,
+        IAgentAuthenticator auth,
+        TimeProvider time,
+        ILogger<AgentSessionRegistry> log)
+    {
+        _options = options;
+        _auth = auth;
+        _time = time;
+        _log = log;
+    }
+
+    public IReadOnlyList<ConnectedAgent> Connected =>
+        _sessions.Values
+            .Where(s => s.AssignedName is not null)
+            .Select(s => new ConnectedAgent(s.SessionId, s.AssignedName!, s.State, s.LastSeen))
+            .OrderBy(a => a.Name, StringComparer.Ordinal)
+            .ToList();
+
+    public ValueTask<AgentSession> AcceptAsync(IAgentChannel channel, CancellationToken ct)
+    {
+        var session = new AgentSession(channel, _options, _time, _log);
+        _sessions[session.SessionId] = session;
+
+        session.TrySend(new HelloMessage
+        {
+            Payload = new HelloPayload
+            {
+                DesktopAgentBridgeVersion = _options.BridgeVersion,
+                SupportedFdc3Versions = _options.SupportedFdc3Versions,
+                AuthRequired = _auth.AuthRequired,
+                AuthToken = _auth.BridgeAuthToken,
+            },
+            Meta = new HelloMeta { Timestamp = _time.GetUtcNow() },
+        });
+
+        _log.LogInformation("fdc3 socket {Session} accepted; hello sent (authRequired={AuthRequired})",
+            session.SessionId, _auth.AuthRequired);
+        return ValueTask.FromResult(session);
+    }
+
+    public async ValueTask<AgentFrameOutcome> DeliverAsync(AgentSession session, ReadOnlyMemory<byte> frame, CancellationToken ct)
+    {
+        var decoded = BridgingFrameCodec.Decode(frame.Span, _options.MaxFrameBytes);
+        if (!decoded.IsOk)
+        {
+            // BridgingError.MalformedMessage is the spec's own member for exactly this
+            // ("unparseable frame" is protocol-level, not intent-level). We close rather than
+            // answer: before the handshake there is no correlation to answer on, and a peer
+            // that cannot frame a message is not one to keep a slot open for.
+            _log.LogWarning("fdc3 session {Session} sent an undecodable frame ({Rejection}): {Reason}",
+                session.SessionId, decoded.Rejection, decoded.Reason);
+            var reason = decoded.Rejection == FrameRejection.TooLarge
+                ? AgentCloseReason.FrameTooLarge
+                : AgentCloseReason.ProtocolError;
+            await RemoveAsync(session, reason, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            return AgentFrameOutcome.Closed;
+        }
+
+        using var bridging = decoded.Frame!;
+        session.MarkSeen();
+
+        switch (session.State)
+        {
+            case AgentConnectionState.Connecting:
+                if (bridging.Type != ConnectionStepTypes.Handshake)
+                {
+                    _log.LogWarning("fdc3 session {Session} sent `{Type}` before handshaking", session.SessionId, bridging.Type);
+                    await RemoveAsync(session, AgentCloseReason.ProtocolError, "expected handshake", ct).ConfigureAwait(false);
+                    return AgentFrameOutcome.Closed;
+                }
+                return await HandshakeAsync(session, bridging, ct).ConfigureAwait(false);
+
+            case AgentConnectionState.Active or AgentConnectionState.Degraded:
+                // The connection layer is all this batch implements. A findIntent or
+                // raiseIntent arriving now is well-formed and simply unanswered — dropping it
+                // silently is honest (we advertise no such support in docs/FDC3-COVERAGE.md)
+                // and, crucially, is not a reason to kill an otherwise healthy agent.
+                _log.LogDebug("fdc3 session {Session} sent `{Type}`, which the connection layer does not handle",
+                    session.SessionId, bridging.Type);
+                return AgentFrameOutcome.Ignored;
+
+            default:
+                await RemoveAsync(session, AgentCloseReason.ProtocolError, "frame received in a terminal state", ct)
+                    .ConfigureAwait(false);
+                return AgentFrameOutcome.Closed;
+        }
+    }
+
+    /// <summary>
+    /// Steps 3–6, run as one atomic unit under <see cref="_connectionGate"/>: judge the
+    /// credentials, decide the name, merge the channel state, announce to everyone.
+    /// </summary>
+    private async ValueTask<AgentFrameOutcome> HandshakeAsync(AgentSession session, BridgingFrame frame, CancellationToken ct)
+    {
+        var handshake = frame.Bind<HandshakeMessage>();
+        if (handshake is null)
+        {
+            _log.LogWarning("fdc3 session {Session} sent a handshake that does not match the schema", session.SessionId);
+            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            return AgentFrameOutcome.Closed;
+        }
+
+        session.Transition(AgentConnectionState.Authenticating);
+        session.Metadata = handshake.Payload.ImplementationMetadata;
+
+        var auth = await _auth.AuthenticateAsync(handshake.Payload.AuthToken, ct).ConfigureAwait(false);
+        if (!auth.Succeeded)
+        {
+            await RejectAsync(session, handshake.Meta.RequestUuid, auth.FailureMessage ?? "authentication failed", ct)
+                .ConfigureAwait(false);
+            return AgentFrameOutcome.Closed;
+        }
+
+        string? name;
+        await _connectionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            name = AgentNames.Assign(
+                handshake.Payload.RequestedName,
+                candidate => _byName.ContainsKey(candidate)
+                             || string.Equals(candidate, _options.ContainerAgentName, StringComparison.Ordinal),
+                deriveOnCollision: _options.DuplicateNamePolicy == "derive");
+
+            if (name is not null)
+            {
+                session.AssignedName = name;
+                _byName[name] = session;
+                session.Transition(AgentConnectionState.Active);
+
+                // Step 5: merge before announcing, because step 6 publishes the merged result.
+                _channels.Merge(handshake.Payload.ChannelsState);
+
+                session.WasAnnounced = true;
+                Broadcast(new ConnectedAgentsUpdateMessage
+                {
+                    Payload = new ConnectedAgentsUpdatePayload
+                    {
+                        AddAgent = name,
+                        AllAgents = AllAgentsMetadata(),
+                        // "The updated state of channels that should be adopted by the agents.
+                        //  Should only be set when an agent is connecting to the bridge."
+                        ChannelsState = _channels.IsEmpty ? null : _channels.ToPayload(),
+                    },
+                    Meta = new ConnectionResponseMeta
+                    {
+                        // "For a new connection, should be the same as the handshake requestUuid."
+                        // That is how the joining agent recognises this broadcast as the answer
+                        // to its handshake — and how it learns the name it has been given.
+                        RequestUuid = handshake.Meta.RequestUuid,
+                        ResponseUuid = Guid.NewGuid().ToString(),
+                        Timestamp = _time.GetUtcNow(),
+                    },
+                });
+            }
+        }
+        finally
+        {
+            _connectionGate.Release();
+        }
+
+        if (name is null)
+        {
+            // Refused, not merged. Handing a second claimant a live name would let any local
+            // process evict a healthy peer just by asking politely — the same reasoning that
+            // makes a reconnect a fresh session rather than a resumption.
+            //
+            // Deliberately outside the gate: RejectAsync tears the session down, and teardown
+            // takes this same gate. It happens not to deadlock today only because an
+            // unannounced session skips the departure broadcast, which is far too subtle a
+            // thing to rely on.
+            _log.LogWarning("fdc3 session {Session} refused: name `{Requested}` is already assigned",
+                session.SessionId, handshake.Payload.RequestedName);
+            await RejectAsync(session, handshake.Meta.RequestUuid, "the requested agent name is unavailable", ct)
+                .ConfigureAwait(false);
+            return AgentFrameOutcome.Closed;
+        }
+
+        _log.LogInformation("fdc3 agent `{Name}` connected on session {Session} (requested `{Requested}`, provider {Provider})",
+            name, session.SessionId, handshake.Payload.RequestedName, handshake.Payload.ImplementationMetadata.Provider);
+        return AgentFrameOutcome.Accepted;
+    }
+
+    /// <summary>
+    /// Step 4's failure branch: "the bridge should respond with the below authentication failed
+    /// message and the socket should be disconnected by the bridge". Note the ordering — the
+    /// frame is queued, then the teardown drains it, so the agent learns why before the socket
+    /// dies. A close without the message would be indistinguishable from a crash.
+    /// </summary>
+    private async ValueTask RejectAsync(AgentSession session, string requestUuid, string message, CancellationToken ct)
+    {
+        session.TrySend(new AuthenticationFailedMessage
+        {
+            Payload = new AuthenticationFailedPayload { Message = message },
+            Meta = new ConnectionResponseMeta
+            {
+                RequestUuid = requestUuid,
+                ResponseUuid = Guid.NewGuid().ToString(),
+                Timestamp = _time.GetUtcNow(),
+            },
+        });
+        session.Transition(AgentConnectionState.Rejected);
+        await RemoveAsync(session, AgentCloseReason.Unauthorized, message, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Tear a session down and, if it had joined, announce its departure to everyone else.
+    ///
+    /// Deliberately NOT cancellable, despite the parameter the interface carries for its
+    /// callers' convenience: the first act here is to remove the session from the lookups, so
+    /// every await after that point is running against state no one else can see. Abandoning
+    /// midway cannot save work — it can only strand the registry with an agent that has left
+    /// the tables but was never announced as gone, which no later event repairs. Bounds come
+    /// from timeouts instead, which fail in a direction that still finishes the teardown.
+    /// </summary>
+    public async ValueTask RemoveAsync(AgentSession session, AgentCloseReason reason, string description, CancellationToken ct)
+    {
+        _ = ct;
+        if (!_sessions.TryRemove(session.SessionId, out _)) return;
+
+        var wasRejected = session.State == AgentConnectionState.Rejected;
+        var name = session.AssignedName;
+        if (name is not null) _byName.TryRemove(name, out _);
+
+        // Flush anything already queued (an authenticationFailed, a farewell) so a graceful
+        // peer still receives it.
+        await session.DrainAsync(TimeSpan.FromMilliseconds(_options.DrainTimeoutMs), CancellationToken.None).ConfigureAwait(false);
+
+        // Rejected and Closed are both terminal but they are not the same fact: a rejected
+        // agent never joined, so it has no departure to announce. Draining must not erase that.
+        session.Transition(wasRejected ? AgentConnectionState.Rejected : AgentConnectionState.Closed);
+
+        // Stop the writer BEFORE touching the transport. A drain that timed out leaves the send
+        // pump parked inside WebSocket.SendAsync — which is exactly what a peer that has stopped
+        // reading produces — and CloseAsync queues behind that same frame-send lock, so closing
+        // first would block here indefinitely and take the departure broadcast, this request,
+        // and (through DrainAllAsync) host shutdown with it. Disposal cancels the session token,
+        // which aborts the parked send and lets the close proceed.
+        await session.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            // Bounded, because the close handshake is itself a network operation: a peer that
+            // is wedged at the TCP level (not merely slow) can leave CloseAsync waiting on an
+            // ACK that will never come. A timeout here fails in the only safe direction — we
+            // abandon the polite close and carry on to the departure broadcast, which is the
+            // part other agents actually depend on.
+            using var closeBudget = new CancellationTokenSource(TimeSpan.FromMilliseconds(_options.DrainTimeoutMs));
+            await session.CloseChannelAsync(reason, description, closeBudget.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug("fdc3 session {Session} close failed (already gone): {Error}", session.SessionId, ex.Message);
+        }
+
+        if (!session.WasAnnounced)
+        {
+            _log.LogInformation("fdc3 session {Session} ended before joining ({Reason})", session.SessionId, reason);
+            return;
+        }
+
+        // Step 7. Bulk departure: the agent and everything it fronted leave together, and
+        // every remaining agent is told in the same breath. Uncancellable for the reason in
+        // the method doc — the session is already out of the tables, so the only way to be
+        // wrong here is to skip the announcement.
+        await _connectionGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            if (_byName.IsEmpty)
+            {
+                // "if the last agent disconnects the bridge SHOULD discard its internal
+                //  `channelState`, instead of issuing the update."
+                _channels.Discard();
+                _log.LogInformation("fdc3 agent `{Name}` disconnected; no agents remain, channel state discarded", name);
+                return;
+            }
+
+            // "For a new connection, should be the same as the handshake requestUuid. Should be
+            //  the same as the responseUuid for a disconnection." — a departure answers no
+            //  request, so the two uuids are one value.
+            var uuid = Guid.NewGuid().ToString();
+            Broadcast(new ConnectedAgentsUpdateMessage
+            {
+                Payload = new ConnectedAgentsUpdatePayload
+                {
+                    RemoveAgent = name,
+                    AllAgents = AllAgentsMetadata(),
+                    // "If any agents remain connected, then the `channelState` does not change
+                    //  and can be omitted."
+                },
+                Meta = new ConnectionResponseMeta
+                {
+                    RequestUuid = uuid,
+                    ResponseUuid = uuid,
+                    Timestamp = _time.GetUtcNow(),
+                },
+            });
+            _log.LogInformation("fdc3 agent `{Name}` disconnected ({Reason}); {Remaining} remain", name, reason, _byName.Count);
+        }
+        finally
+        {
+            _connectionGate.Release();
+        }
+    }
+
+    public async ValueTask SweepAsync(CancellationToken ct)
+    {
+        var now = _time.GetUtcNow();
+        var handshakeDeadline = TimeSpan.FromMilliseconds(_options.HandshakeTimeoutMs);
+        var ttl = TimeSpan.FromMilliseconds(_options.AgentTtlMs);
+        var grace = TimeSpan.FromMilliseconds(_options.DegradedGraceMs);
+
+        foreach (var session in _sessions.Values)
+        {
+            switch (session.State)
+            {
+                case AgentConnectionState.Connecting or AgentConnectionState.Authenticating
+                    when now - session.StateEnteredAt >= handshakeDeadline:
+                    // An accepted socket that never handshakes is a slot held by anyone able to
+                    // open a TCP connection. The spec bounds neither step, so we do.
+                    _log.LogWarning("fdc3 session {Session} did not complete the handshake in time", session.SessionId);
+                    session.Transition(AgentConnectionState.Rejected);
+                    await RemoveAsync(session, AgentCloseReason.ProtocolError, "handshake timeout", ct).ConfigureAwait(false);
+                    break;
+
+                case AgentConnectionState.Active or AgentConnectionState.Degraded when !session.ChannelOpen:
+                    // A closed socket is a far stronger liveness signal than any timer, so it
+                    // short-circuits the grace period entirely.
+                    await RemoveAsync(session, AgentCloseReason.Unresponsive, "socket closed", ct).ConfigureAwait(false);
+                    break;
+
+                case AgentConnectionState.Active when now - session.LastSeen >= ttl:
+                    // Silent past its TTL: possibly a half-open socket the OS will never report.
+                    // Degraded, not closed — being a few seconds late to notice a death is
+                    // cheaper than flapping a live agent's whole population out of discovery.
+                    _log.LogInformation("fdc3 agent `{Name}` is silent past its TTL; degraded", session.AssignedName);
+                    session.Transition(AgentConnectionState.Degraded);
+                    break;
+
+                case AgentConnectionState.Degraded when session.DegradedSince is { } since && now - since >= grace:
+                    _log.LogWarning("fdc3 agent `{Name}` stayed degraded past the grace period; closing", session.AssignedName);
+                    await RemoveAsync(session, AgentCloseReason.Unresponsive, "unresponsive", ct).ConfigureAwait(false);
+                    break;
+            }
+        }
+    }
+
+    public async ValueTask DrainAllAsync(CancellationToken ct)
+    {
+        // Concurrently: shutdown's budget is per agent, not per agent times the count, or a
+        // desktop with several agents would take seconds to close.
+        await Task.WhenAll(_sessions.Values
+            .Select(s => RemoveAsync(s, AgentCloseReason.Normal, "bridge shutting down", ct).AsTask()))
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Fan-out to every session that has been named. Deliberately best-effort per recipient:
+    /// a rejected enqueue degrades THAT agent and the loop continues, because one wedged
+    /// consumer must not cost every other agent its view of the desktop.
+    /// </summary>
+    private void Broadcast(ConnectedAgentsUpdateMessage update)
+    {
+        foreach (var session in _byName.Values)
+        {
+            if (session.TrySend(update)) continue;
+
+            if (session.State == AgentConnectionState.Degraded)
+            {
+                // Already degraded and still not draining its queue: this one is gone. Close it
+                // out of band — we are inside a fan-out and must not await a teardown here.
+                _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue while degraded; closing", session.AssignedName);
+                // Observed, not abandoned: this runs after the registry may already be disposed
+                // (host shutdown racing a fan-out), and an unobserved throw there would vanish.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await RemoveAsync(session, AgentCloseReason.Unresponsive, "outbound queue overflow", CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogDebug("fdc3 out-of-band teardown of {Session} failed: {Error}", session.SessionId, ex.Message);
+                    }
+                });
+                continue;
+            }
+
+            _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue; degraded", session.AssignedName);
+            session.Transition(AgentConnectionState.Degraded);
+        }
+    }
+
+    private List<DesktopAgentImplementationMetadata> AllAgentsMetadata() =>
+        _byName.Values
+            .Where(s => s.Metadata is not null && s.AssignedName is not null)
+            .Select(s => DesktopAgentImplementationMetadata.From(s.Metadata!, s.AssignedName!))
+            .OrderBy(m => m.DesktopAgent, StringComparer.Ordinal)
+            .ToList();
+
+    public async ValueTask DisposeAsync()
+    {
+        await DrainAllAsync(CancellationToken.None).ConfigureAwait(false);
+        _connectionGate.Dispose();
+    }
+}

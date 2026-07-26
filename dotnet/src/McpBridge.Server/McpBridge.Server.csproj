@@ -24,6 +24,9 @@
   <ItemGroup>
     <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
     <ProjectReference Include="..\Mcp.Core\Mcp.Core.csproj" />
+    <!-- The host is where the two front ends meet, and the ONLY place they may: Mcp.Core
+         and Fdc3.Core are siblings that never reference each other. -->
+    <ProjectReference Include="..\Fdc3.Core\Fdc3.Core.csproj" />
   </ItemGroup>
 
 </Project>

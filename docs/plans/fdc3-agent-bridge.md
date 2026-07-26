@@ -517,12 +517,26 @@ draft used `UserCancelled` (real name: `UserCancelledResolution`), reached for
 | `VALIDATION_FAILED` | `ResolveError.MalformedContext` | the precise member — our schema rejection *is* a malformed context |
 | `TIMEOUT` (in-container hop) | `ResolveError.IntentDeliveryFailed` | delivery began and did not complete |
 | `TIMEOUT` (waiting on a peer agent) | `BridgingError.ResponseToBridgeTimedOut` | the spec's own member for exactly this |
-| `UNAUTHORIZED` | `AgentError.AccessDenied` | a policy refusal, not a delivery failure; never leak policy detail outward |
+| `UNAUTHORIZED` | **open — see below** | bridging has no "refused by policy" member |
 | `HANDLER_ERROR` | `ResultError.IntentHandlerRejected` | the handler ran and threw |
 | no result returned | `ResultError.NoResultReturned` | distinct from a rejection |
 | agent vanished mid-flight | `BridgingError.AgentDisconnected` | the bulk-eviction path's outward face |
 | unparseable frame | `BridgingError.MalformedMessage` | protocol-level, not intent-level |
 | unknown target agent | `ResolveError.DesktopAgentNotFound` | present on `ResolveError` and `OpenError` |
+
+**`AgentError` is the wrong enum for a bridged refusal, and this table used to say otherwise.**
+It does exist in v2.2.3 (`spec/fdc3/v2.2.3/website/docs/api/ref/Errors.md:10`) — an earlier
+report claiming it had been removed was wrong, because it is absent from the JSON *schemas*
+while present in the reference docs. But read what it is scoped to: "the errors that can be
+encountered when calling the `getAgent` function to establish connectivity to a Desktop Agent.
+Primarily used with web applications." That is a web app connecting to *its own* Desktop
+Agent, not one agent's request crossing a bridge to another. Using `AccessDenied` on a bridged
+response would be a category error.
+
+So **how a policy refusal is expressed on the bridge is open for batch 2**. Connection-time
+refusals already have a home (the `authenticationFailed` message). What has none is a request
+refused *after* connection — which is exactly the case attested identity creates. Resolve it
+against the vendored schemas before writing the mapping, and record the choice here.
 
 Full enums for reference: `ResolveError` (`NoAppsFound`, `ResolverUnavailable`,
 `UserCancelledResolution`, `ResolverTimeout`, `TargetAppUnavailable`,
