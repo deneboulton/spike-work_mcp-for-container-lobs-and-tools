@@ -20,6 +20,14 @@ export const ErrorCodes = {
   Aborted: 'ABORTED',
   /** A malformed or protocol-violating message was received. */
   ProtocolError: 'PROTOCOL_ERROR',
+  /**
+   * The caller is who it says it is (or cannot prove otherwise) but is not permitted to do
+   * this. Distinct from VALIDATION_FAILED on purpose: a malformed message is the sender's
+   * mistake and a client can fix it by sending a better one, whereas this is a policy refusal
+   * no amount of reshaping will get past — the kernel's attested-registration check and its
+   * satellite ingress gate both answer with it.
+   */
+  Unauthorized: 'UNAUTHORIZED',
   /** Anything that has no more specific code. */
   Internal: 'INTERNAL',
 } as const;

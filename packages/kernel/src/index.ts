@@ -1,5 +1,6 @@
 export { KernelRegistry, type LiveInstance, type KernelRegistryEvents } from './registry.js';
 export {
+  DEFAULT_HOSTING_UUIDS,
   KernelControlPlane,
   type KernelControlPlaneOptions,
   type KernelActivity,

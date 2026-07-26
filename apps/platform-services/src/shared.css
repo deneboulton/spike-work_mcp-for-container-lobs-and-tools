@@ -97,7 +97,8 @@ td.dim { color: var(--text-dim); }
   color: var(--accent); text-transform: uppercase; font-size: 9.5px;
   letter-spacing: 0.1em; padding-top: 1px;
 }
-.feed-entry.warn .kind, .feed-entry.error .kind, .feed-entry.launch-blocked .kind { color: var(--bad); }
+.feed-entry.warn .kind, .feed-entry.error .kind, .feed-entry.launch-blocked .kind,
+.feed-entry.unauthorized .kind, .feed-entry.ingress-rejected .kind { color: var(--bad); }
 .feed-entry.launch .kind, .feed-entry.lifecycle .kind, .feed-entry.evict .kind { color: var(--warn); }
 .feed-entry .text { color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
 

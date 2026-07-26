@@ -487,6 +487,29 @@ dev-browser or app-direct mode none of this exists (there is no `fin.System` to 
 liveness falls back to heartbeat/TTL exactly as before, which is why the TTL sweep is still
 there.
 
+**Attested registration (kernel mode, container only).** The companion to the above: the same
+runtime-stamped identity that names a dead window also decides whether a registration is
+believed. To see it refuse, open the DevTools console of one running desk (say fx-trader) and
+publish a registration claiming to be another:
+
+```js
+fin.InterApplicationBus.publish('platform/control', {
+  v: 1, id: 'spoof-1', kind: 'request', topic: 'platform/control', ts: Date.now(),
+  source: { appId: 'fx-sales', instanceId: 'rogue-1' },
+  payload: { type: 'capabilities.register', registration: {
+    appId: 'fx-sales', instanceId: 'rogue-1', appTitle: 'Not really sales', tools: [], resources: []
+  } }
+});
+```
+
+The envelope is internally consistent, so the old `source` check passes — and the kernel refuses
+anyway, with an `UNAUTHORIZED` line on its feed naming both sides:
+`registration of fx-sales REFUSED — claimed appId fx-sales but the container attests
+fx-trader/fx-trader`. The genuine fx-sales registration is untouched. Then try the honest path:
+close fx-sales, call `create-fx-order` with `targetAppId: fx-sales`, and watch launch-on-intent
+register it as `[container interop-router/fx-sales]` — a child window of the router, accepted on
+the name rule — before the order is quoted.
+
 Health/introspection: `GET /healthz`, `GET /readyz` (transport, topology, registered
 apps, launchable apps, MCP sessions).
 
@@ -500,6 +523,12 @@ apps, launchable apps, MCP sessions).
   closed window is evicted from `fin.System` lifecycle events in milliseconds — bound to
   the instance by the identity the IAB *attested* at registration, not by anything the app
   claimed — and heartbeat/TTL demotes to the backstop for what the runtime cannot see.
+- **Identity is the container's too** (kernel mode under OpenFin): an app registers as itself
+  or not at all. The kernel checks the claimed `appId` against the identity the runtime stamped
+  on the message, so a desk cannot register as another desk, complete another desk's task, or
+  unregister it. Apps the platform launched on demand pass on their window *name* — they are
+  child windows of the Interop Router — which is why the name rule exists and why it trusts
+  only platform-shipped hosts.
 - **Validation is layered**: MCP arguments are checked against the app's registered
   JSON Schema *at the bridge* before anything fires; handler responses are checked
   against the registered `outputSchema` before the MCP client sees them; the app

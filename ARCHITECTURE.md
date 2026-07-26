@@ -70,10 +70,10 @@ recorded with the why). Nothing here is a bug.
    (Stage 4C)" below): under the container the router delivers an intent over a real
    `fdc3.raiseIntent`, a resource's producer lifecycle is driven by a real PrivateChannel per
    consumer, and a killed or closed entity is evicted from the runtime's own lifecycle events
-   — all brokered by the kernel, dev/browser and app-direct staying byte-identical. Feedback
-   #1 stays OPEN only for what remains: **attested registration** (using the captured identity
-   to reject a registration whose claimed appId disagrees with its container uuid — capture is
-   built, enforcement is not), and the wider "reduce the API to schema registration" question.
+   — all brokered by the kernel, dev/browser and app-direct staying byte-identical. Attested
+   registration (4C-2) closed the identity half: in kernel topology the kernel refuses a
+   registration whose claimed appId the container contradicts. Feedback #1 stays OPEN only for
+   the wider "reduce the API to schema registration" question.
    The three things native interop still does not provide (schema validation, a structured
    result/error convention, the satellite staying outside the fabric) are unchanged and still
    ours.
@@ -177,8 +177,9 @@ recorded with the why). Nothing here is a bug.
   it. Live-run observation: OpenFin's
   FDC3 2.0 implementation delivers no `metadata.source.appId` to the intent listener, so
   a native call's `meta.raisedBy` is the honest fallback `'native'` rather than the
-  raiser's identity — per-edge raiser attribution on the native plane arrives with 4C's
-  attestation work, not before. Two more deliberate edges:
+  raiser's identity. 4C's attestation work did NOT deliver per-edge raiser attribution and was
+  never going to: it attests the sender of a BUS envelope, whereas this gap is inside the FDC3
+  fabric's own intent delivery. Attributing a native raise remains open. Two more deliberate edges:
   only `handler`-carrying specs are dual-wired — a DECOUPLED listener
   (`addIntentListener`) is bus-only, so an app choosing that form is unreachable on the
   native plane (every in-repo app uses the `handler` form; the canonical API is the
@@ -266,9 +267,9 @@ recorded with the why). Nothing here is a bug.
   transport can set it, post-parse, from what the runtime said. It is equally deliberately
   off-wire: every transport strips it in `send`, because relaying it would launder a
   container-enforced fact back into a forgeable claim. Transports that can attest nothing (dev
-  WebSocket, in-memory) attach nothing, and every consumer treats absence as normal. Using the
-  captured identity to *check* a claimed appId — attested registration — is the remaining open
-  item, not this decision.
+  WebSocket, in-memory) attach nothing, and every consumer treats absence as normal. The
+  captured identity has two consumers: eviction here, and the attested-registration check in
+  the note below.
 
   **TTL is demoted, not deleted.** Lifecycle events cannot cover dev-browser/WebSocket mode, an
   instance with no attestation, or a death the runtime never reports, so the heartbeat sweep
@@ -323,6 +324,70 @@ recorded with the why). Nothing here is a bug.
   (kernel boot, behind `isOpenFin()`) and handed to the control plane as a `LifecycleSource`
   seam, so `@platform/kernel` keeps zero OpenFin dependency and eviction stays a plain method
   call in tests. app-direct and dev-browser are byte-identical to before.
+
+- **Attested registration (Stage 4C-2)** (decided 2026-07-26). 4C-1 captured container identity;
+  this enforces it. Registration is the message worth binding to a real identity — it mints the
+  MCP surface an agent then trusts — so the kernel now checks the claimed `appId` against the
+  `(uuid, name)` the runtime stamped on the envelope. The pre-existing check compared
+  `registration.appId` to `env.source.appId`, but the sender writes *both*, so all it ever
+  bought was internal consistency of a message; `env.attested` is the first identity in this
+  system the sender did not author.
+
+  **Why the check lives at the kernel, and what it covers.** The kernel is the only tier that
+  still sees the true envelope source in kernel topology — the bridge sees the kernel, by design
+  (delegated trust). **This makes it a kernel-topology property, not an OpenFin one**: in
+  app-direct mode the .NET bridge is the registration authority, it sits outside the container's
+  attestation entirely (`attested` is in-process and never on the wire), and it keeps the
+  honour-system `env.source` check. Three app→kernel messages carry authority and all three now
+  run the same helper, so they cannot drift into three rules: **registration** (mints MCP
+  surface), **`task.complete`** (its payload becomes the authoritative task result), and
+  **`capabilities.unregister`** — which destroys an app's MCP surface and, through the control
+  leg of eviction, tears down its live native streams. That last one matters because
+  registrations ride the shared `platform/control` topic, so any app in the container can see a
+  peer's `instanceId`; before this, knowing it was enough to unregister the peer. Heartbeats are
+  pointedly *not* gated: they carry no authority, only refreshing `lastSeenAt` for an instance
+  that already passed at registration, so gating them would put a policy decision on the hottest
+  path in exchange for nothing.
+
+  **One claim attestation cannot catch, closed in the registry.** A rogue can tell the truth
+  about itself — its own appId, its own container identity — and lie only about which
+  *instance* it is. Since the registry keys by `instanceId` and treats re-registration as an
+  idempotent upsert, that would have handed it a peer's registry slot along with the
+  attestation stored there, after which the peer's real crash event could evict nothing.
+  `KernelRegistry.register` now refuses an upsert whose existing entry belongs to a different
+  app, and the kernel turns that into an `UNAUTHORIZED` refusal. Identity checks upstream could
+  never have caught it, because every field the rogue asserts about itself is true.
+
+  **Launch-on-intent forces a name rule, and that is the interesting part.** A naive
+  `attested.uuid === appId` would have been wrong: `OpenFinWindowLauncher` opens a desk with
+  `fin.Window.create({ name: appId })` from the *Interop Router's* application, so a
+  launch-on-intent desk is a child window of the router and attests as
+  `{ uuid: 'interop-router', name: 'fx-trader' }` — its appId is in the name, not the uuid. A
+  uuid-only rule would have rejected precisely the apps the platform launched itself. So a name
+  match is also accepted, but **only** when the hosting uuid is in an explicit allow-list
+  (`DEFAULT_HOSTING_UUIDS`, currently just the router). A window's name is chosen by whoever
+  created the window, so believing a name is sound only when the creating application is
+  platform code we ship; widen that list and the widened app can mint windows claiming to be
+  anything. The kernel is deliberately absent from it — as a platform provider it creates no
+  windows in this design, so it hosts nothing to vouch for. The set is an option rather than a
+  constant because it is a property of a deployment's platform components, and an empty array
+  is a meaningful, stricter value.
+
+  **Unattested stays permissive, and the property is honestly scoped.** The dev WebSocket hub
+  and the in-memory transport cannot attest anything; refusing there would not harden the
+  container, it would outlaw dev-browser and app-direct mode. So enforcement is exactly as
+  strong as the plane a message arrived on — under OpenFin every app-facing frame is attested,
+  and everywhere else this is a no-op. That is the same opportunistic-attach stance 4A took for
+  native delivery, applied to policy.
+
+  **A refusal is now a distinct error code.** `UNAUTHORIZED` joins the taxonomy (mirrored in the
+  C# `ErrorCodes`), and the satellite ingress gate — which carried a comment saying production
+  would add one rather than overload `VALIDATION_FAILED` — was switched to it in the same
+  change. The distinction is real for a client branching on `code`: a malformed message is the
+  sender's mistake and can be fixed by sending a better one, whereas a policy refusal cannot be
+  reshaped past. Refusals are loud by design (an `unauthorized` line on the kernel's activity
+  feed naming both the claim and the attested identity) because that is a security event a
+  reviewer will look for.
 
 - **The registration API owns the minimal author's ergonomics** (decided
   2026-07-16; was "Platform-API ergonomics for the minimal author"). All three

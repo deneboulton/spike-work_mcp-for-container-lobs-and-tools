@@ -139,9 +139,9 @@ export class OpenFinTransport implements Transport {
     // Parse FIRST, attest SECOND. The schema returns a fresh object with only the declared
     // keys, so an `attested` field a sender wrote into its own JSON is already gone by the
     // time we get here — the only attestation that survives is the one we attach from the
-    // runtime's own arguments. Consumer today: the kernel's lifecycle eviction (it binds a
-    // registration to a container entity so a crash can name it). Registration ENFORCEMENT —
-    // rejecting a claimed appId that disagrees with the attested uuid — is Stage 4C batch 2.
+    // runtime's own arguments. Two consumers, both in the kernel: lifecycle eviction binds a
+    // registration to a container entity so a crash can name it, and the attested-registration
+    // check refuses a claimed appId the container contradicts.
     const env = parsed.data as Envelope;
     if (env.source.instanceId === this.selfInstanceId) return; // no loopback
     if (env.topic !== topic) {

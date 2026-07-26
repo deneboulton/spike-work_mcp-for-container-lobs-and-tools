@@ -298,6 +298,49 @@ for everything lifecycle cannot see (dev-browser/WebSocket mode, an instance wit
 attestation, a death the runtime never reports), which is why the watcher narrates *every*
 `fin.System` event it observes — mapped or not — onto the kernel window's activity feed.
 
+## Attested registration (kernel topology, under OpenFin — Stage 4C-2)
+
+What to notice: **the two checks are not the same kind of thing.** The first compares the
+registration's `appId` to the envelope's `source.appId` — but the sender wrote *both*, so all it
+proves is that the message is internally consistent. The second compares the claim to
+`attested`, which the runtime stamped and the sender cannot author. Only the second can refuse a
+rogue. The subtle case is the launch-on-intent desk: the router opens it with
+`fin.Window.create({ name: appId })` from the router's OWN application, so it attests as
+`{ uuid: 'interop-router', name: 'fx-trader' }` — its appId is in the *name*. A uuid-only rule
+would reject exactly the apps the platform launched itself, so a name match is accepted, but
+only from an explicit allow-list of platform-shipped hosts (a window's name is chosen by
+whoever created the window).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as App window
+    participant IAB as OpenFin IAB
+    participant K as Kernel (control plane)
+    participant B as Bridge (.NET)
+
+    A->>IAB: capabilities.register { appId, instanceId, tools }
+    Note over IAB: runtime stamps the SENDER:<br/>(uuid, name) — not forgeable
+    IAB->>K: envelope + attested {uuid, name}
+    Note over K: 1. source check (claim vs claim)<br/>2. attestation (claim vs container)<br/>3. instanceId not held by another app
+    alt attested identity corroborates the claim
+        K->>K: registry.register(registration, attested)
+        K-->>A: ack { accepted: true }
+        K->>B: forward registration
+    else container contradicts the claim
+        K-->>A: PlatformError UNAUTHORIZED
+        Note over K: loud `unauthorized` line on the feed;<br/>nothing enters the registry, nothing forwarded
+    end
+```
+
+Accept paths: `attested.uuid === appId` (manifest-launched app, its own OpenFin application);
+hosting uuid + `attested.name === appId` (launch-on-intent child window); **unattested ⇒ accept**
+— the dev WebSocket and in-memory transports can attest nothing, so enforcement is exactly as
+strong as the plane a message arrived on, and refusing there would outlaw dev-browser and
+app-direct mode rather than harden the container. The same helper gates `task.complete` and
+`capabilities.unregister`, the other two app→kernel messages that carry authority; heartbeats
+are deliberately ungated, carrying none.
+
 ## Launch-on-intent (latent capability)
 
 What to notice: the app registry is a routing *hint*, never a contract — after
