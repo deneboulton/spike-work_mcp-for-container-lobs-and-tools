@@ -1,0 +1,6 @@
+# Vendored specifications are byte-for-byte copies whose integrity is verified against the
+# upstream git blob SHAs recorded in each MANIFEST.json. Git's automatic CRLF conversion
+# would rewrite those bytes on checkout — on Windows especially — and every SHA would then
+# mismatch, defeating the point of vendoring. `-text` disables eol conversion while keeping
+# the files diffable as text.
+spec/** -text

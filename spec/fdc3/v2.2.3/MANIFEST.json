@@ -1,0 +1,1379 @@
+{
+  "repo": "finos/FDC3",
+  "tag": "v2.2.3",
+  "retrievedUtc": "2026-07-26T01:54:14.086Z",
+  "source": "https://github.com/finos/FDC3/tree/v2.2.3",
+  "fileCount": 274,
+  "files": [
+    {
+      "path": "packages/fdc3-context/schemas/context/action.schema.json",
+      "bytes": 4455,
+      "sha": "4249ba88dd08f8cfb6bd8c30b97625a36a30b98b"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/chart.schema.json",
+      "bytes": 3231,
+      "sha": "af37550cc3f16c9372fa0470c827e3b19c40cd5f"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/chatInitSettings.schema.json",
+      "bytes": 3659,
+      "sha": "90220988ab9fb96c0a813b33d5af6169fd447dec"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/chatMessage.schema.json",
+      "bytes": 1470,
+      "sha": "a60e306a593dec25f128281feb96d6ab1473a1be"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/chatRoom.schema.json",
+      "bytes": 1542,
+      "sha": "8033b976b9b2ae2804401c1d4ba04ff1b70eda9d"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/chatSearchCriteria.schema.json",
+      "bytes": 2221,
+      "sha": "1318ee4c40c84067f21dafadee00aa14b012c95d"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/contact.schema.json",
+      "bytes": 1469,
+      "sha": "41b007e0e3c334d4053b69809040419663074474"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/contactList.schema.json",
+      "bytes": 1984,
+      "sha": "3c5017353edfcf99bdffdc9611900c294703a425"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/context.schema.json",
+      "bytes": 3969,
+      "sha": "6ded6f73ec4258bda4a5df3194406ba5e1c89961"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/country.schema.json",
+      "bytes": 2449,
+      "sha": "8aaf6f240f66b9c0a554a08e2afd19732b27f597"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/currency.schema.json",
+      "bytes": 1239,
+      "sha": "a58b5b75c8b82110427aadb48a128dbe26c4c301"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/email.schema.json",
+      "bytes": 1476,
+      "sha": "a54e0b8d3afcaafde713e46a2fe33e5e41a7c669"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/fileAttachment.schema.json",
+      "bytes": 1425,
+      "sha": "b049af8c38fa48a5eb506f9d863a3a6da0f001e7"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/instrument.schema.json",
+      "bytes": 4649,
+      "sha": "cffd9c4b2f0d8f81b3df137f92668e975cc0175b"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/instrumentList.schema.json",
+      "bytes": 2208,
+      "sha": "6f15daa9ade37c4398a65ba86b01076a9e319e35"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/interaction.schema.json",
+      "bytes": 4984,
+      "sha": "19127bc308ff2a8b3334ba6235a888a1d008c835"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/message.schema.json",
+      "bytes": 2976,
+      "sha": "ac4b34ba1ee29981b87ecd877db22c6b8074a7b2"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/nothing.schema.json",
+      "bytes": 1047,
+      "sha": "2b970c89547e45ae1d181077bac9d5976bb26337"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/order.schema.json",
+      "bytes": 2757,
+      "sha": "8aef9160667cc475fffe390d885f79a9c0b54373"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/orderList.schema.json",
+      "bytes": 1917,
+      "sha": "10ee4f78848a5c8905d2b5910bde98b385b5dcb3"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/organization.schema.json",
+      "bytes": 2309,
+      "sha": "b3e47110c8888dc537c388de644f5b0c75e51cc2"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/portfolio.schema.json",
+      "bytes": 2748,
+      "sha": "99feec9b34a64ba31848ef45452884d5863c167f"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/position.schema.json",
+      "bytes": 2270,
+      "sha": "5f200639718a808f3cfab425dcba94cd0bbdb583"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/product.schema.json",
+      "bytes": 1874,
+      "sha": "139fdaf303f59bc324839a2e037c2a573fd4e168"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/timeRange.schema.json",
+      "bytes": 3013,
+      "sha": "7f3e15ca97e9b57e7e4900abadd42d4fc9227a67"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/trade.schema.json",
+      "bytes": 2253,
+      "sha": "489b8b851dfb6d6a50ea92a0812e4c5fe7cbe7df"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/tradeList.schema.json",
+      "bytes": 2532,
+      "sha": "2cea41a85791c11510d50979765987c2b930636e"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/transactionresult.schema.json",
+      "bytes": 1872,
+      "sha": "4bc0a6ff049c10a0a4373c3119f39b0d299a9784"
+    },
+    {
+      "path": "packages/fdc3-context/schemas/context/valuation.schema.json",
+      "bytes": 2045,
+      "sha": "712764483b2d883e2f3a2d8d5e0ba56109968dc9"
+    },
+    {
+      "path": "packages/fdc3-schema/generated/api/BrowserTypes.ts",
+      "bytes": 284930,
+      "sha": "faadc8f2a8b85e15465fa076bcb0ddea9a65f1fe"
+    },
+    {
+      "path": "packages/fdc3-schema/generated/bridging/BridgingTypes.ts",
+      "bytes": 241950,
+      "sha": "7bbe490df5f71ed8ed2b8cdbe7368e051feda9c2"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addContextListenerRequest.schema.json",
+      "bytes": 1891,
+      "sha": "dfbc03ad5a72935f2eef4c22e901d9e4f6402600"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addContextListenerResponse.schema.json",
+      "bytes": 1759,
+      "sha": "bd70fd0665ddb25f43d956ee793b50c2e7ab5bf8"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addEventListenerRequest.schema.json",
+      "bytes": 1258,
+      "sha": "3b06bcc69dd2a961fe9bc3437581df2c457775df"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addEventListenerResponse.schema.json",
+      "bytes": 1458,
+      "sha": "f7a8536359165c6f638897bbd59c48a1426d2937"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addIntentListenerRequest.schema.json",
+      "bytes": 1095,
+      "sha": "b639d39aa16870c1b909d83749276f2a1b9c8653"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/addIntentListenerResponse.schema.json",
+      "bytes": 1438,
+      "sha": "1bc9b620351cab3913e700abead7fcd626772e87"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/agentEvent.schema.json",
+      "bytes": 1651,
+      "sha": "d64c09c5fcdedffc07f7ca86924a4de94b273cf3"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/agentResponse.schema.json",
+      "bytes": 3453,
+      "sha": "8fbf2d0e8bae7efa6f2de11e0fbc90b5660ca863"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/api.schema.json",
+      "bytes": 27075,
+      "sha": "c98abbffb32c4615387a1dbcabe24e550ce0de79"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/appRequest.schema.json",
+      "bytes": 2762,
+      "sha": "00f521c7855237f6af0445a079d5f1faf49392f6"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/broadcastEvent.schema.json",
+      "bytes": 1745,
+      "sha": "4a4d7539442c508825501706447fa4a9a16d5b3b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/broadcastRequest.schema.json",
+      "bytes": 1201,
+      "sha": "24d7a7cfd888f929a962ca896f5223b3f7554ca5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/broadcastResponse.schema.json",
+      "bytes": 650,
+      "sha": "6b6a38583279182fb0501b500ede4487cb085b29"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/channelChangedEvent.schema.json",
+      "bytes": 1922,
+      "sha": "3b7284c9521e9b6586629658d7db6918bf870d19"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/common.schema.json",
+      "bytes": 2225,
+      "sha": "6c35a4704d9ce463a5c3e46ca05bca6cf1c35e8a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/contextListenerUnsubscribeRequest.schema.json",
+      "bytes": 1110,
+      "sha": "d0f1c3abcb7b5804edbaa4e9155fd71404b9effc"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/contextListenerUnsubscribeResponse.schema.json",
+      "bytes": 745,
+      "sha": "c9bd341e10e0a0068ce407206fb9c595fe370eaf"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/createPrivateChannelRequest.schema.json",
+      "bytes": 1008,
+      "sha": "f64a9c6b573fb4e8cbf4663ed5eb6a4773f27450"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/createPrivateChannelResponse.schema.json",
+      "bytes": 1513,
+      "sha": "357538c5d4c2235d1d22e85b9fe542ad6a858d2f"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/eventListenerUnsubscribeRequest.schema.json",
+      "bytes": 1091,
+      "sha": "b3569b254633e56c673872134d832970ac008f26"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/eventListenerUnsubscribeResponse.schema.json",
+      "bytes": 732,
+      "sha": "465bf9d2ace250e9be043fce4f2c28de8924fa2f"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceChannels.schema.json",
+      "bytes": 1728,
+      "sha": "c76936f12da3b1ab6e005e63ee8ae8c237772984"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceChannelSelected.schema.json",
+      "bytes": 1416,
+      "sha": "8b1165134106f7cda75493538a5744e77c06b21a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceDrag.schema.json",
+      "bytes": 1691,
+      "sha": "390dea558fd85697d5af654be794207d192c35e1"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceHandshake.schema.json",
+      "bytes": 1452,
+      "sha": "29fa74150eaaaab9a58fbfe1f056bb6bb2dd3afb"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceHello.schema.json",
+      "bytes": 3140,
+      "sha": "a920bf800cb4e53907714be33174ff5ee68820ee"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceMessage.schema.json",
+      "bytes": 1193,
+      "sha": "a922c6c2b8fe103ec64bd277379339854b961deb"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceResolve.schema.json",
+      "bytes": 1588,
+      "sha": "1a30076b0ecb13e5f73c2eaea39470d860221f49"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceResolveAction.schema.json",
+      "bytes": 2282,
+      "sha": "781690976079a60d69524b9f0377fc615920f507"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/fdc3UserInterfaceRestyle.schema.json",
+      "bytes": 2850,
+      "sha": "16e4002d256c8ccaebd12b96c2c5ba3b883eba2a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findInstancesRequest.schema.json",
+      "bytes": 981,
+      "sha": "3876dee37dbef23cb8cc5b085adb3baac134d8c3"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findInstancesResponse.schema.json",
+      "bytes": 1925,
+      "sha": "ec387c52ada3ea44e17efbda74ee0cb45af059cc"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findIntentRequest.schema.json",
+      "bytes": 1186,
+      "sha": "3bdfc6550274b4b17ab8de59c55b20e0b351203a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findIntentResponse.schema.json",
+      "bytes": 1528,
+      "sha": "0e8d7416df4760de776c653e42a28b708f6e943c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findIntentsByContextRequest.schema.json",
+      "bytes": 1176,
+      "sha": "0b18240d288516ef0d4392b0179e48e5f2401224"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/findIntentsByContextResponse.schema.json",
+      "bytes": 1723,
+      "sha": "c74c6bda14a311d9e55a39c8b6027a2510138c0d"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getAppMetadataRequest.schema.json",
+      "bytes": 980,
+      "sha": "eb51811c705375fc3fbf076efc18643b42ae7613"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getAppMetadataResponse.schema.json",
+      "bytes": 1597,
+      "sha": "ac9d6c16edeace7acb4640d1f0f32b0232f42fe5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getCurrentChannelRequest.schema.json",
+      "bytes": 990,
+      "sha": "bf8a803d0909423ff791c3abc9f22b1c5e3f4b2a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getCurrentChannelResponse.schema.json",
+      "bytes": 1512,
+      "sha": "312f3e1745c4e1c124b5520cee2a9f36cf619416"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getCurrentContextRequest.schema.json",
+      "bytes": 1594,
+      "sha": "9c7fad39c3a9212a931826af744cfaf4c482403e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getCurrentContextResponse.schema.json",
+      "bytes": 1702,
+      "sha": "4074d0b72ebd6236e949ddd29a9901a30b5cd591"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getInfoRequest.schema.json",
+      "bytes": 918,
+      "sha": "c8158cf6fca28574003e28ed01b45ecfa3c01039"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getInfoResponse.schema.json",
+      "bytes": 1381,
+      "sha": "8c7ecc4f5b57c4f78f61f3d722b01e8d66fe8790"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getOrCreateChannelRequest.schema.json",
+      "bytes": 1154,
+      "sha": "9b6354d877ad45851eda02f9e72ed135b9a1f962"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getOrCreateChannelResponse.schema.json",
+      "bytes": 1473,
+      "sha": "d887c8277b88fe9986ef47ae8e8c8c9910bed3ce"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getUserChannelsRequest.schema.json",
+      "bytes": 917,
+      "sha": "697c49a1dd966444016b2243d31ea0d6434bd8de"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/getUserChannelsResponse.schema.json",
+      "bytes": 1490,
+      "sha": "ad352f21d12e84402f1887cbdb921c4b522bd102"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/heartbeatAcknowledgmentRequest.schema.json",
+      "bytes": 1332,
+      "sha": "b500ab1b0ca28a90c323044f5afed303b71d16a4"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/heartbeatEvent.schema.json",
+      "bytes": 971,
+      "sha": "e1bdd9704cb8cc2c8874e77ebebdee15163f2717"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/intentEvent.schema.json",
+      "bytes": 1662,
+      "sha": "31db13c9dc12fb98609f63cbf2015768f72c7c0d"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/intentListenerUnsubscribeRequest.schema.json",
+      "bytes": 1101,
+      "sha": "1de21f60191ebed541001a8feffea8907ebeffed"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/intentListenerUnsubscribeResponse.schema.json",
+      "bytes": 738,
+      "sha": "582ace79130bc57dd6a581fc4ba99b2449f132b3"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/intentResultRequest.schema.json",
+      "bytes": 1649,
+      "sha": "63cb21106930fda47e62d1837d470e5c74ff8a89"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/intentResultResponse.schema.json",
+      "bytes": 662,
+      "sha": "6475d1d696cbedbf6e0bf4bb8ae1bbf530d09c8b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/joinUserChannelRequest.schema.json",
+      "bytes": 1253,
+      "sha": "84203f3044a1d70beba6b80338a150ebd25071aa"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/joinUserChannelResponse.schema.json",
+      "bytes": 1518,
+      "sha": "fe6aeedcbb959e3a131b0d07dbca44f1f7e6ed05"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/leaveCurrentChannelRequest.schema.json",
+      "bytes": 934,
+      "sha": "d78488fc6d86cfca5686cb96244a2b2ca2f82cc0"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/leaveCurrentChannelResponse.schema.json",
+      "bytes": 1370,
+      "sha": "9dc9d0938ab67d81bed2b6d806095a7f75671803"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/openRequest.schema.json",
+      "bytes": 1252,
+      "sha": "042e786ae73c2e665f1c1760b768dc49feee29f4"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/openResponse.schema.json",
+      "bytes": 1469,
+      "sha": "c5ea42bbb5b3b07fcb5ac1b90e3b6b2e0dd2ce2e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelAddEventListenerRequest.schema.json",
+      "bytes": 1615,
+      "sha": "7cc8a3b375e07221087e7a82cf8ad2e97c9b2fc1"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelAddEventListenerResponse.schema.json",
+      "bytes": 1641,
+      "sha": "a02fc50bd6339ecf032bfa38b8225c25bd5a240e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelDisconnectRequest.schema.json",
+      "bytes": 1207,
+      "sha": "0c09867645ee5bf77d383fbf93dd718368f69e30"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelDisconnectResponse.schema.json",
+      "bytes": 1435,
+      "sha": "56eabb6e1f7ec9acf838885b462f0277d20c2f14"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelOnAddContextListenerEvent.schema.json",
+      "bytes": 1664,
+      "sha": "3b713bc9ef87f6f69d5bb488e435ab06ee6078ec"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelOnDisconnectEvent.schema.json",
+      "bytes": 1310,
+      "sha": "9a0432ad7c134e2fb59ec1a461871ee68280f19a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelOnUnsubscribeEvent.schema.json",
+      "bytes": 1630,
+      "sha": "2ae1781b7330127cee8f5a5f4a0e86ad16d61dff"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelUnsubscribeEventListenerRequest.schema.json",
+      "bytes": 1218,
+      "sha": "658ebcce879948336dde4fdfba7a0d59164693b0"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/privateChannelUnsubscribeEventListenerResponse.schema.json",
+      "bytes": 829,
+      "sha": "327a72c24cb03d71749f032a8cf014cb9fae3fa9"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/raiseIntentForContextRequest.schema.json",
+      "bytes": 1146,
+      "sha": "da56d04f4e970168a8906568bb84271db6181169"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/raiseIntentForContextResponse.schema.json",
+      "bytes": 2027,
+      "sha": "6cd74099d98b7c8de051675f5992ab6387e01bfc"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/raiseIntentRequest.schema.json",
+      "bytes": 1089,
+      "sha": "9833b2417b7705c456bf4b0452b09e3e94f486b8"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/raiseIntentResponse.schema.json",
+      "bytes": 2803,
+      "sha": "5f85fd8e0aa52d7f60fb2f305ac1fac0ef94ef07"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/raiseIntentResultResponse.schema.json",
+      "bytes": 1637,
+      "sha": "4cde499723af74f3e82c97860084ec0c538f99b6"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/README.md",
+      "bytes": 3551,
+      "sha": "950db8dc92936dbed4218592b70dc44b29ae8aff"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/t2sQuicktypeUtil.js",
+      "bytes": 1805,
+      "sha": "a00d531a606b99ac4efdf77a262d76450b73a6c5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP1Hello.schema.json",
+      "bytes": 2626,
+      "sha": "2aab16e313975c3308da901e05d83eefac2f251e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP2LoadUrl.schema.json",
+      "bytes": 1577,
+      "sha": "1ba07d4b3aedc408a5b983ce6095921bbbb4ce9d"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP3Handshake.schema.json",
+      "bytes": 3329,
+      "sha": "fee4edb1a3a56c5eb6bfb7109132a2119f1a247e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP4ValidateAppIdentity.schema.json",
+      "bytes": 2369,
+      "sha": "b2d4ace61741692b0b58eac25a7d95d5edb4d547"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP5ValidateAppIdentityFailedResponse.schema.json",
+      "bytes": 1361,
+      "sha": "6a1e1f8838ff3fb7454110af0341c2607ef21c72"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP5ValidateAppIdentityResponse.schema.json",
+      "bytes": 2373,
+      "sha": "60c1da13b6797bd905bc0d0b4717e9e27dd2b0eb"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCP6Goodbye.schema.json",
+      "bytes": 1024,
+      "sha": "89faa6611c0bdd161b0144b7190c0d5f4578a99b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/api/WCPConnectionStep.schema.json",
+      "bytes": 2082,
+      "sha": "b5b99171910c2d5f58d6da6e110e8bbdbc345335"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/agentErrorResponse.schema.json",
+      "bytes": 1474,
+      "sha": "67b22bc117a7add73a41f8f05f346dcef356d9c6"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/agentRequest.schema.json",
+      "bytes": 2620,
+      "sha": "edf763ef9de2e60cf4e9ecd5ba1d1c965b51633c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/agentResponse.schema.json",
+      "bytes": 1789,
+      "sha": "e2d1d3a7372a4f92580599827b44d07e913d9487"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/bridgeErrorResponse.schema.json",
+      "bytes": 2086,
+      "sha": "31a55eb523fc352ecf0498587c28ffb9884190b8"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/bridgeRequest.schema.json",
+      "bytes": 2237,
+      "sha": "cb4bf0e6dd25e07c09876654fc216e82b40501b2"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/bridgeResponse.schema.json",
+      "bytes": 1912,
+      "sha": "b05c84fa16b4dff60ed22c4da70ec3dce162b282"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/broadcastAgentRequest.schema.json",
+      "bytes": 1205,
+      "sha": "24aedc190f1d6f7c3a0b06140fa957bb1d72b130"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/broadcastBridgeRequest.schema.json",
+      "bytes": 373,
+      "sha": "0ef5401aa304f4fbfa6f2ff17046be8580a8ff5c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/common.schema.json",
+      "bytes": 4916,
+      "sha": "86846c717c75d61de36f846273c5b0a93546f05b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/connectionStep.schema.json",
+      "bytes": 1600,
+      "sha": "03d55857172078afd27875de5ce1c410759e439f"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/connectionStep2Hello.schema.json",
+      "bytes": 2470,
+      "sha": "82ada01e56e00da790088fa6390372970b3608bb"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/connectionStep3Handshake.schema.json",
+      "bytes": 3395,
+      "sha": "408a60f84efa87b107cf59d28558d514e1fba592"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/connectionStep4AuthenticationFailed.schema.json",
+      "bytes": 1756,
+      "sha": "20b03d0c0011275d6c54cf554faeb22993226cbe"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/connectionStep6ConnectedAgentsUpdate.schema.json",
+      "bytes": 3117,
+      "sha": "5693ec01538728a82f73eb57d792c9e5deedaa8e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesAgentErrorResponse.schema.json",
+      "bytes": 1028,
+      "sha": "b703c106b3e405eb64f87e93e8b6687a674434ef"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesAgentRequest.schema.json",
+      "bytes": 1545,
+      "sha": "4d9d1934a15a2117303f21bf6bcda192367ea762"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesAgentResponse.schema.json",
+      "bytes": 886,
+      "sha": "87518e93f872deade69f1b6288d511a6b3e35248"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesBridgeErrorResponse.schema.json",
+      "bytes": 420,
+      "sha": "705c9f62e4cdadbbee5e9a49c982c599d38eec5a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesBridgeRequest.schema.json",
+      "bytes": 389,
+      "sha": "9b27a2e193ebd16d3d03967af325bdcf5a776b1d"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findInstancesBridgeResponse.schema.json",
+      "bytes": 394,
+      "sha": "17d398845ac4b5ea3cca4a24609b0393a45c8f5e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentAgentErrorResponse.schema.json",
+      "bytes": 995,
+      "sha": "7c2e3e8957f0412f131064b921066211630ba59d"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentAgentRequest.schema.json",
+      "bytes": 1151,
+      "sha": "770b3ef718dd104417e0dd68444b6169c4ae171c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentAgentResponse.schema.json",
+      "bytes": 942,
+      "sha": "9f3b4685d332f5789ab5c69ad32ee77e8890014a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentBridgeErrorResponse.schema.json",
+      "bytes": 409,
+      "sha": "76efa543061272e574304e5c90396682b6670002"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentBridgeRequest.schema.json",
+      "bytes": 377,
+      "sha": "8903f567ff230e0ca7bbe1cf0f6487af9c29aef5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentBridgeResponse.schema.json",
+      "bytes": 383,
+      "sha": "43655a40015c23d31160838dbc36344872368f3a"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextAgentErrorResponse.schema.json",
+      "bytes": 1105,
+      "sha": "8270d03554ef7d6f42f00eec616d05d1de0bbc27"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextAgentRequest.schema.json",
+      "bytes": 1333,
+      "sha": "5dacbb41ffa0bc9289676c06c47bd9c323daddb6"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextAgentResponse.schema.json",
+      "bytes": 1052,
+      "sha": "99f5f04a1bdaf97dfaf5f475099d4b7df5381cd8"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextBridgeErrorResponse.schema.json",
+      "bytes": 448,
+      "sha": "045d2c6cce7f69de3ddd55893fb3fe56d821ffad"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextBridgeRequest.schema.json",
+      "bytes": 417,
+      "sha": "61ad738d75b77bd7e41df4e72b2aa06a75a27446"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/findIntentsByContextBridgeResponse.schema.json",
+      "bytes": 422,
+      "sha": "edb5c0683e938386df9b3213cd4d465ca4dc2124"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataAgentErrorResponse.schema.json",
+      "bytes": 1040,
+      "sha": "03cb59ab0150d475006a03cacfac565993ad0e3b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataAgentRequest.schema.json",
+      "bytes": 1612,
+      "sha": "76f2476b7912b2b95b8ca91d106a33d982c6a7df"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataAgentResponse.schema.json",
+      "bytes": 987,
+      "sha": "549b0e97d1fe08d38a52c1d6a216fc8f6fc74a1e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataBridgeErrorResponse.schema.json",
+      "bytes": 424,
+      "sha": "14c3b1e77726d8888483c3e571c071207c8019c5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataBridgeRequest.schema.json",
+      "bytes": 393,
+      "sha": "a5bccc3d8f1bd1cb4c3c81a368528dd4c281f319"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/getAppMetadataBridgeResponse.schema.json",
+      "bytes": 398,
+      "sha": "2b883d7c5c21c17852b6e3abdcb7c452444fe335"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openAgentErrorResponse.schema.json",
+      "bytes": 929,
+      "sha": "5be7ccf24140304b423560c728000aeb8bdbbf52"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openAgentRequest.schema.json",
+      "bytes": 1898,
+      "sha": "ef308dfce67f47ca6cd7bb47b53ace802bafe6a2"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openAgentResponse.schema.json",
+      "bytes": 876,
+      "sha": "c7116178d9987324c62e48eee6293aaa6bfecb57"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openBridgeErrorResponse.schema.json",
+      "bytes": 384,
+      "sha": "7668e8ceabb07855c46d37aa30a60c262cc0c255"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openBridgeRequest.schema.json",
+      "bytes": 353,
+      "sha": "55ec1515a90191c05fb38b4581a6dc0ba03b977b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/openBridgeResponse.schema.json",
+      "bytes": 358,
+      "sha": "8d69b1d50f494f6965922707f2ac6d0e5d803b6c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelBroadcastAgentRequest.schema.json",
+      "bytes": 1944,
+      "sha": "16c4ca25ea79a29533280ad56ea1db1fa451c7e5"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelBroadcastBridgeRequest.schema.json",
+      "bytes": 429,
+      "sha": "38bbd4f45620e09a8a105814f2c4d61fead71529"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelEventListenerAddedAgentRequest.schema.json",
+      "bytes": 1979,
+      "sha": "6158231e55935da03270e38dbef5f5c7568e73a6"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelEventListenerAddedBridgeRequest.schema.json",
+      "bytes": 465,
+      "sha": "31993207b7713bb2c0a901c33cc463d656f5e02f"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelEventListenerRemovedAgentRequest.schema.json",
+      "bytes": 2003,
+      "sha": "3a685401a0c6cc63200cab5d22648191a6523d5b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelEventListenerRemovedBridgeRequest.schema.json",
+      "bytes": 473,
+      "sha": "e41b1e1b56e23a15ba4204c8d9283cc0090a1a5b"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnAddContextListenerAgentRequest.schema.json",
+      "bytes": 2178,
+      "sha": "2fe47c66e01c14d43ed0c24411a988cd879573ef"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnAddContextListenerBridgeRequest.schema.json",
+      "bytes": 473,
+      "sha": "c8f0934811e883deb5e4fd74f2ff8474ce70ac5c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnDisconnectAgentRequest.schema.json",
+      "bytes": 1768,
+      "sha": "540f6ddf5cd3e5eb8d216c1245391ce3dea4a499"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnDisconnectBridgeRequest.schema.json",
+      "bytes": 441,
+      "sha": "73742515ff5dc4322c96afc7f4e4e28d90e2b6ea"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnUnsubscribeAgentRequest.schema.json",
+      "bytes": 2096,
+      "sha": "115c9f9049f901eff6da8a7f3577ef2f58010e97"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/privateChannelOnUnsubscribeBridgeRequest.schema.json",
+      "bytes": 445,
+      "sha": "5e364e3db48fc8744a01d63361edf5bda7076cdd"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentAgentErrorResponse.schema.json",
+      "bytes": 1013,
+      "sha": "9dea12a59078c9cd9a15a2566eb6089515c2e82c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentAgentRequest.schema.json",
+      "bytes": 1745,
+      "sha": "a6ceca451d334b6f00b8ecbc69f9523996cada81"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentAgentResponse.schema.json",
+      "bytes": 960,
+      "sha": "8ad8c8b230fe4ae5d0520cd4b31dad4f63862164"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentBridgeErrorResponse.schema.json",
+      "bytes": 412,
+      "sha": "e01cd3510320a86fc1d3d0e6cfae38faa82cfffd"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentBridgeRequest.schema.json",
+      "bytes": 381,
+      "sha": "6922eae4ae6af6362e7b69a8cd7723b136acd13e"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentBridgeResponse.schema.json",
+      "bytes": 386,
+      "sha": "4f21166582451731f8caa2312a4b4196c6f5d180"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentResultAgentErrorResponse.schema.json",
+      "bytes": 1519,
+      "sha": "d2ec66e4f0d9b5b35d1afe230153c9e3c50aefaf"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentResultAgentResponse.schema.json",
+      "bytes": 1065,
+      "sha": "f97331b2e3393b819fc11bae2dca9e2c1139269c"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentResultBridgeErrorResponse.schema.json",
+      "bytes": 437,
+      "sha": "280475f348707fc6b3caea32e4b8ed253598d588"
+    },
+    {
+      "path": "packages/fdc3-schema/schemas/bridging/raiseIntentResultBridgeResponse.schema.json",
+      "bytes": 411,
+      "sha": "30c0e680f6e2b136f7cb771b31e630d4cea32b8d"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/broadcast.md",
+      "bytes": 2598,
+      "sha": "1bc17c7eda8fb20d16a937eb0a740d88bf61e8fb"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/findInstances.md",
+      "bytes": 8147,
+      "sha": "0266dce8cef38229ef942a0ec9a3c5650ae895be"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/findIntent.md",
+      "bytes": 8541,
+      "sha": "17382f08228cb3a0a800327e9b6a896c146426f5"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/findIntentsByContext.md",
+      "bytes": 8083,
+      "sha": "c79995756f3715837359747f59a24345cf5551f2"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/getAppMetadata.md",
+      "bytes": 5192,
+      "sha": "720301308da5149d599374017abe92a297a90cb3"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/open.md",
+      "bytes": 5419,
+      "sha": "7243927e3939028a6450d6300ffda8f298bf48f4"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.broadcast.md",
+      "bytes": 3499,
+      "sha": "8ec4b90ad4708847079c93f352377315f87b1fd4"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.eventListenerAdded.md",
+      "bytes": 3102,
+      "sha": "e2002a5a7410cf3cead93dd5eceba9930fe677b1"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.eventListenerRemoved.md",
+      "bytes": 3397,
+      "sha": "a30a464df07353a03e819c25e3f5612e18823fc8"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.onAddContextListener.md",
+      "bytes": 2925,
+      "sha": "30469883b51fc82c88ef4f33292abf1ab408215e"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.onDisconnect.md",
+      "bytes": 3197,
+      "sha": "46b6531a25502bc73eef225ebd31c0a40185bb50"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/PrivateChannel.onUnsubscribe.md",
+      "bytes": 3104,
+      "sha": "500f4d3c483b338e174801b086dbfa79c409c28c"
+    },
+    {
+      "path": "website/docs/agent-bridging/ref/raiseIntent.md",
+      "bytes": 12075,
+      "sha": "403f948b9a51ab9df43dd1aa85597443207bfbc9"
+    },
+    {
+      "path": "website/docs/agent-bridging/spec.md",
+      "bytes": 72456,
+      "sha": "443c75ce15ac84bac3ea47f6e6c23fd6c77f61ac"
+    },
+    {
+      "path": "website/docs/api/conformance/App-Channel-Tests.md",
+      "bytes": 10583,
+      "sha": "9eb0f5049504ac292a46325254564da017ef8b06"
+    },
+    {
+      "path": "website/docs/api/conformance/Basic-Tests.md",
+      "bytes": 3696,
+      "sha": "9e66a80c3263bf00e0137903eb6765b65b17ffbd"
+    },
+    {
+      "path": "website/docs/api/conformance/Intents-Tests.md",
+      "bytes": 35137,
+      "sha": "cd34be83c02fb6e60c3928e375f1a4b2dc6d7314"
+    },
+    {
+      "path": "website/docs/api/conformance/Metadata-Tests.md",
+      "bytes": 6774,
+      "sha": "9bed3b9379c8ba8f003fff7f506c50891e1707e8"
+    },
+    {
+      "path": "website/docs/api/conformance/Open-Tests.md",
+      "bytes": 4422,
+      "sha": "c08f7153e1e57fb3e050cdb9ef26e68de2f3aa4b"
+    },
+    {
+      "path": "website/docs/api/conformance/Overview.md",
+      "bytes": 1350,
+      "sha": "78dfb4465a0893691fe8f42443b87ff549102e60"
+    },
+    {
+      "path": "website/docs/api/conformance/User-Channel-Tests.md",
+      "bytes": 8850,
+      "sha": "075b520613035e7defde9e38fd3023de9c18558a"
+    },
+    {
+      "path": "website/docs/api/ref/Channel.md",
+      "bytes": 15632,
+      "sha": "e20b4b6163b5d47b6b7b6348c4b92dcb3373aa0f"
+    },
+    {
+      "path": "website/docs/api/ref/DesktopAgent.md",
+      "bytes": 69873,
+      "sha": "0f0d0ba185272faa4ad53855b6e8e6647c544777"
+    },
+    {
+      "path": "website/docs/api/ref/Errors.md",
+      "bytes": 23619,
+      "sha": "abdc057a05af8e6bf97b9e99f20068eb47959248"
+    },
+    {
+      "path": "website/docs/api/ref/Events.md",
+      "bytes": 10578,
+      "sha": "5e08643caadc4bce385360988f42e777f828f94c"
+    },
+    {
+      "path": "website/docs/api/ref/GetAgent.md",
+      "bytes": 15929,
+      "sha": "922b8d9195289d68ce2fd6e3abbd69eec1db1b07"
+    },
+    {
+      "path": "website/docs/api/ref/Metadata.md",
+      "bytes": 27533,
+      "sha": "fd5a2fcc1ae4e353844461db36c900e0b1e7777a"
+    },
+    {
+      "path": "website/docs/api/ref/PrivateChannel.md",
+      "bytes": 15196,
+      "sha": "a642f870543da87d13c06ed16925cd570fefbb9d"
+    },
+    {
+      "path": "website/docs/api/ref/Types.md",
+      "bytes": 11345,
+      "sha": "1d2621e7109a95b8244025ba2bbda72934d05c9c"
+    },
+    {
+      "path": "website/docs/api/spec.md",
+      "bytes": 51887,
+      "sha": "b2d250a9f9576d2c27e32c808da3c8dad13acdef"
+    },
+    {
+      "path": "website/docs/api/specs/browserResidentDesktopAgents.md",
+      "bytes": 26111,
+      "sha": "5ae6e62574dc0d34a95dc26cb712fabb0dba24b4"
+    },
+    {
+      "path": "website/docs/api/specs/desktopAgentCommunicationProtocol.md",
+      "bytes": 34007,
+      "sha": "bd004772b70ad65ed82d2ba6b0633ec8e514e482"
+    },
+    {
+      "path": "website/docs/api/specs/preloadDesktopAgents.md",
+      "bytes": 1851,
+      "sha": "7d59b6b2283a6b17a92773ae087d8fda4881eee9"
+    },
+    {
+      "path": "website/docs/api/specs/webConnectionProtocol.md",
+      "bytes": 30394,
+      "sha": "f3d2dbcc42fa27a6ddc6667afca9f3f669ec856c"
+    },
+    {
+      "path": "website/docs/api/supported-platforms.md",
+      "bytes": 12425,
+      "sha": "4d04ed95437f3528bf3ba38e80bfb16c6c299b47"
+    },
+    {
+      "path": "website/docs/app-directory/overview.md",
+      "bytes": 17601,
+      "sha": "6b7bac9cb978a6b55693e2ed60e22c6b99465920"
+    },
+    {
+      "path": "website/docs/app-directory/spec.md",
+      "bytes": 2871,
+      "sha": "107244603cd4ec4297c4b4499bae8e04a24d4acc"
+    },
+    {
+      "path": "website/docs/context/ref/Action.md",
+      "bytes": 3857,
+      "sha": "4741dbb3783419b5a0561190a2fc3602f7010db9"
+    },
+    {
+      "path": "website/docs/context/ref/BaseContext.md",
+      "bytes": 436,
+      "sha": "de9dc66e8e10e611b9a9788f45bb7a368b3a0248"
+    },
+    {
+      "path": "website/docs/context/ref/Chart.md",
+      "bytes": 2821,
+      "sha": "a31f907c4a4caf8c890e8a03497d898d995d308c"
+    },
+    {
+      "path": "website/docs/context/ref/ChatInitSettings.md",
+      "bytes": 2880,
+      "sha": "5a9ca221be2ccc9a5016a122ad70e5770aafb671"
+    },
+    {
+      "path": "website/docs/context/ref/ChatMessage.md",
+      "bytes": 1408,
+      "sha": "772f34e9adebc6f5b1df6a4bf4d8f7ebeb85250f"
+    },
+    {
+      "path": "website/docs/context/ref/ChatRoom.md",
+      "bytes": 1384,
+      "sha": "574bcf8be5ada3f4a62a53334d1f2baf3828acf8"
+    },
+    {
+      "path": "website/docs/context/ref/ChatSearchCriteria.md",
+      "bytes": 1765,
+      "sha": "9010146afe4d4d1be68503f53153709dec82aa71"
+    },
+    {
+      "path": "website/docs/context/ref/Contact.md",
+      "bytes": 1137,
+      "sha": "8b638ad05be9165de33ddda96ec5ab78320ce72b"
+    },
+    {
+      "path": "website/docs/context/ref/ContactList.md",
+      "bytes": 1762,
+      "sha": "e1558d0a2eb2db16fada04427864931a1d21741c"
+    },
+    {
+      "path": "website/docs/context/ref/Context.md",
+      "bytes": 3391,
+      "sha": "47285faf508289687610e88335f19ba047257a76"
+    },
+    {
+      "path": "website/docs/context/ref/Country.md",
+      "bytes": 2022,
+      "sha": "58192da58d5dcb11b245db5bcb989f8af34170af"
+    },
+    {
+      "path": "website/docs/context/ref/Currency.md",
+      "bytes": 1013,
+      "sha": "fa618c10e06042e8144092bff3d1b2808f34f11a"
+    },
+    {
+      "path": "website/docs/context/ref/DocumentedContext.md",
+      "bytes": 1258,
+      "sha": "84f45a1ef7df262d3dfeefe2d0df82ab9b03d5ef"
+    },
+    {
+      "path": "website/docs/context/ref/Email.md",
+      "bytes": 1134,
+      "sha": "38b98d3a025b15ddde1d8091056a5650d25fd1ee"
+    },
+    {
+      "path": "website/docs/context/ref/FileAttachment.md",
+      "bytes": 1182,
+      "sha": "8e61b198b4f22584b344014ae03e0dad31d88070"
+    },
+    {
+      "path": "website/docs/context/ref/Instrument.md",
+      "bytes": 3545,
+      "sha": "e182c396cbadea51bc49bd3694f13526965a3c51"
+    },
+    {
+      "path": "website/docs/context/ref/InstrumentList.md",
+      "bytes": 1988,
+      "sha": "5756d2422f23e4a6fc534dbcb70cce1e04acc61f"
+    },
+    {
+      "path": "website/docs/context/ref/Interaction.md",
+      "bytes": 4108,
+      "sha": "4d0d98447e6981e0db81127a0b352496cac4d3a3"
+    },
+    {
+      "path": "website/docs/context/ref/Message.md",
+      "bytes": 2480,
+      "sha": "a45c4af9715348fcbdbca3e3f407fc0cb68a183c"
+    },
+    {
+      "path": "website/docs/context/ref/Nothing.md",
+      "bytes": 967,
+      "sha": "60af006a63178a3b1a75637a0934c640a44e3479"
+    },
+    {
+      "path": "website/docs/context/ref/Order.md",
+      "bytes": 2421,
+      "sha": "5f1dea94af37a92dc9d9ba3f5d7d3a3207ef3292"
+    },
+    {
+      "path": "website/docs/context/ref/OrderList.md",
+      "bytes": 1731,
+      "sha": "ebcb795a776a10ab559a56997aaccf5cdbc70d17"
+    },
+    {
+      "path": "website/docs/context/ref/Organization.md",
+      "bytes": 1917,
+      "sha": "b65fc55d2e279bdad2289e1c6265131a78e1d79a"
+    },
+    {
+      "path": "website/docs/context/ref/Portfolio.md",
+      "bytes": 2451,
+      "sha": "7edbf7842ab897a4c42f1332c0b3500f45ab8853"
+    },
+    {
+      "path": "website/docs/context/ref/Position.md",
+      "bytes": 1949,
+      "sha": "14520dbcb8c28a4b23dbd75685622716fd408ee1"
+    },
+    {
+      "path": "website/docs/context/ref/Product.md",
+      "bytes": 1807,
+      "sha": "7f952a9ac155b7202315471a9fc5cb7b313c1a26"
+    },
+    {
+      "path": "website/docs/context/ref/TimeRange.md",
+      "bytes": 2586,
+      "sha": "505e76316442be23e54cff31b665663ff5225ba6"
+    },
+    {
+      "path": "website/docs/context/ref/Trade.md",
+      "bytes": 2209,
+      "sha": "a0667b4c59ce3fb2f3c235b188ac28a9a51b5e60"
+    },
+    {
+      "path": "website/docs/context/ref/TradeList.md",
+      "bytes": 2246,
+      "sha": "9c164be47f2beed44fce88757e7b7a147b7571c0"
+    },
+    {
+      "path": "website/docs/context/ref/TransactionResult.md",
+      "bytes": 1610,
+      "sha": "30ba67e950342ddd64a08c001e0003e1e1f43182"
+    },
+    {
+      "path": "website/docs/context/ref/Valuation.md",
+      "bytes": 1661,
+      "sha": "1aa08c8ed49b92ae2cf7ccc5cdbe52a7b25805e5"
+    },
+    {
+      "path": "website/docs/context/spec.md",
+      "bytes": 18577,
+      "sha": "c4a83ec0e3dd403fb2cf4b372aeb1339ab45f5ce"
+    },
+    {
+      "path": "website/docs/fdc3-compliance.md",
+      "bytes": 8490,
+      "sha": "56e144eb8ebcfa934a9f03ccf34e8d0d59099eb7"
+    },
+    {
+      "path": "website/docs/fdc3-glossary.md",
+      "bytes": 8774,
+      "sha": "585dfaf318fcfd1687236e698755fb214bcd1312"
+    },
+    {
+      "path": "website/docs/fdc3-standard.md",
+      "bytes": 2181,
+      "sha": "95284bc4ab9a5087974131f62ee010af26b310c1"
+    },
+    {
+      "path": "website/docs/intents/ref/CreateInteraction.md",
+      "bytes": 3821,
+      "sha": "342ef9029b32282a3ed36c6f2b62f40a7b8ba98b"
+    },
+    {
+      "path": "website/docs/intents/ref/CreateOrUpdateProfile.md",
+      "bytes": 1529,
+      "sha": "a9f60f7154705901a455eebb2a3b5fe47fd6b13c"
+    },
+    {
+      "path": "website/docs/intents/ref/SendChatMessage.md",
+      "bytes": 1391,
+      "sha": "fcfd331ad3ed8ec482cefe972d81b9c01f952f16"
+    },
+    {
+      "path": "website/docs/intents/ref/StartCall.md",
+      "bytes": 668,
+      "sha": "78689b0ab06d3327441399dab2bc76ee8ca79259"
+    },
+    {
+      "path": "website/docs/intents/ref/StartChat.md",
+      "bytes": 2365,
+      "sha": "344263076cb20862c028b6ee1c2f61c577629415"
+    },
+    {
+      "path": "website/docs/intents/ref/StartEmail.md",
+      "bytes": 722,
+      "sha": "90876a92a277d62415665ef57bbf3bae7594e71d"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewAnalysis.md",
+      "bytes": 847,
+      "sha": "b39548f3091825f391022e4a3e0088e03fd8d234"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewChart.md",
+      "bytes": 1784,
+      "sha": "327c39f4532c3950fc9a43d17cd6718b412c5405"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewChat.md",
+      "bytes": 2262,
+      "sha": "b393cc664c6a4b428d91bd6cf599bd14c6dd7696"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewContact.md",
+      "bytes": 681,
+      "sha": "8ae0044f06b923199005bfa428c6af8d52b8d6f0"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewHoldings.md",
+      "bytes": 890,
+      "sha": "3cd948b54a284fa53902966e776322d8a2776b55"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewInstrument.md",
+      "bytes": 643,
+      "sha": "b7d143f6f944351ab0f95ec500f16f5f31b0e8ce"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewInteractions.md",
+      "bytes": 875,
+      "sha": "6858e35ffe7c8e33f30a5ac2ef05da2c7bc1b7e5"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewMessages.md",
+      "bytes": 2386,
+      "sha": "fa3c284598b172c117a87a4e7ba905b40c71d8cf"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewNews.md",
+      "bytes": 1024,
+      "sha": "6c0cb543b1c2385491729684b6e7bbfd2765ae53"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewOrders.md",
+      "bytes": 814,
+      "sha": "6ccdf141f2e80b974ed21fd8a4aeb09ac90dc3ba"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewProfile.md",
+      "bytes": 728,
+      "sha": "8859e1518342ea54bd94c9b7cc074d585f2a1bd8"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewQuote.md",
+      "bytes": 594,
+      "sha": "8da52d9bee1a35c66255a4fd393a6899d56ca031"
+    },
+    {
+      "path": "website/docs/intents/ref/ViewResearch.md",
+      "bytes": 787,
+      "sha": "ff816669bb4bf8c8b560440f4f790a339d01f998"
+    },
+    {
+      "path": "website/docs/intents/spec.md",
+      "bytes": 8531,
+      "sha": "f2979778a57de6c45fdc193d3bd4bef9b5b92d93"
+    }
+  ]
+}
