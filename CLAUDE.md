@@ -35,6 +35,15 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   (`packages/interop/src/protocol`) and C# records
   (`dotnet/src/McpBridge.Core/Protocol`) — with golden-JSON parity tests both
   ways, so the two languages never drift.
+- **Spec fidelity — compare verbatim, never from memory**: any claim about a wire
+  shape, message name, enum member, field name, required-ness or timeout in an
+  external spec (MCP, FDC3) must be checked against the vendored copy in `spec/`,
+  and quoted, BEFORE it is written into code, tests or docs. If it is not in
+  `spec/`, vendor it first (verbatim files + a MANIFEST with source, tag, date and
+  git blob SHAs — see `spec/README.md`). *"I recall the field is called X"* is not a
+  source. This binds agents and the orchestrator equally, and reviewers should treat
+  an unsourced protocol claim as a finding. Prefer generating or validating types
+  from the vendored machine-readable schemas over transcribing them by hand.
 - **Target end state discipline**: the repo presents one coherent current design.
   Breaking wire changes are fine — update every in-repo app/test in the same commit.
   Optional fields are API design, not versioning. Milestone states are preserved by
