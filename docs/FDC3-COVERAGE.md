@@ -61,10 +61,29 @@ and channels (out of scope).
 | **`IntentResult`: `Context` and `void`** | ✅ | The two arms we support. A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
 | **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. |
 | **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused); revisit in batch 3 where attested-registration refusals make it reachable. |
-| **Registering a connected agent's apps** | 🔜 | Batch 3. `AgentNames.QualifyRemoteAppId` (`ext:<agent>/<appId>`) is the namespacing rule those registrations will use; nothing registers into `CapabilityRegistry` yet. |
+| **`findIntent` fan-out to connected agents** | ✅ | Batch 3. `IntentRequestRouter.FanOutAsync` asks the container's local catalog AND every other connected agent in parallel, each within `Fdc3:PeerRequestTimeoutMs` (default 1500ms, the spec's recommended max for a DA to answer the bridge). Tests: `IntentFanoutTests`. |
+| **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. |
+| **Forwarded `raiseIntent` to a remote agent** | ✅ | Batch 3. `IntentRequestRouter.ForwardRaiseAsync`: a raise pre-targeted at `{appId, desktopAgent}` of another connected agent is forwarded down its socket and its two-phase `IntentResolution`/`IntentResult` relayed back; a dropped target fails the origin fast with `AgentDisconnected`, an unconnected one with `DesktopAgentNotFound`. |
+| **Registering a connected agent's apps into `CapabilityRegistry`** | ❌ | **Not done, and deliberately so — see the loud note below.** Remote apps are discovered by fan-out, never registered, so they never reach the MCP surface (the "FDC3 bridge doesn't extend MCP" decision holds structurally). |
+| **Container app *initiating* a raise at a remote app** | 🔜 | The bridge-side forwarding above is built and tested agent-to-agent; a real *container* app reaching out additionally needs the kernel's interop broker to merge bridge fan-out into its native `fdc3.findIntent`. That kernel-side piece is the remaining batch-3 work. |
 | **Channels: `broadcast`, `PrivateChannel.*`** | ❌ | Out of scope for this surface. Note the distinction: channel *state* is synchronised at connect (step 5, required to connect at all), but no channel *messaging* is implemented. An agent that broadcasts will not reach container apps. |
 | **`open`, `findInstances`, `getAppMetadata`** | ❌ | Out of scope — the plan's remit is intent-based workflows and what directly supports them. |
-| **Bridge collation of multi-agent responses** | 🔜 | The wire fields exist (`meta.sources` / `errorSources` / `errorDetails` in `BridgingEnvelopes.cs`) and are the spec's own partial-result disclosure; nothing collates yet because nothing fans out yet. |
+
+> ### ⚠️ FDC3 Desktop Agent Bridging has **no `addIntentListener` message**
+>
+> An agent **never declares its apps to the bridge**. `addIntentListenerRequest` exists only in
+> the *api* schemas (an app talking to its OWN local agent); there is **no bridging variant**. The
+> only discovery mechanism the bridging spec defines is **`findIntent` fan-out**, collated by the
+> bridge. So this bridge does exactly that — it does **not** register remote apps into
+> `CapabilityRegistry` (which would be a non-standard extension against the "stay idiomatic to
+> FDC3" rule, and would leak remote apps onto the MCP surface).
+>
+> **This may be worth revisiting on performance.** Fan-out means a caller's discovery inherits
+> remote-agent latency — which is exactly why the spec bakes in per-agent timeouts. If that
+> becomes a problem, the fix is a **bridge-side cache** populated from fan-out results and
+> invalidated on `connectedAgentsUpdate` (every join/leave is already broadcast) — an
+> implementation detail **behind the same wire, NOT a protocol extension**. The fan-out seam is
+> deliberately swappable. Tracked in [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
 
 ## Why raising at a container app needs no app-side change
 

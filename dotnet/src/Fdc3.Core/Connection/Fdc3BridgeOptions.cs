@@ -111,4 +111,23 @@ public sealed record Fdc3BridgeOptions
     /// </summary>
     [Range(0, 60_000)]
     public int DrainTimeoutMs { get; init; } = 2_000;
+
+    /// <summary>
+    /// How long the bridge waits for ONE peer agent to answer a fanned-out <c>findIntent</c> or a
+    /// forwarded <c>raiseIntent</c>. The spec RECOMMENDS a maximum of 1500ms for a Desktop Agent to
+    /// respond to the bridge, so a non-answering peer becomes an <c>errorSource</c> at that bound —
+    /// discovery is never blocked on the slowest peer, and this budget must stay strictly inside
+    /// the asking client's own wait (the spec's recommended 3000ms).
+    /// </summary>
+    [Range(100, 30_000)]
+    public int PeerRequestTimeoutMs { get; init; } = 1_500;
+
+    /// <summary>
+    /// How long the bridge relays a forwarded <c>raiseIntent</c> before giving up. Much longer
+    /// than <see cref="PeerRequestTimeoutMs"/> because a raise's result can wait on a human (an
+    /// approval), unlike discovery which must be snappy. A dropped target socket fails it sooner
+    /// (bulk eviction), so this only bounds a silently-stuck peer.
+    /// </summary>
+    [Range(1_000, 600_000)]
+    public int ForwardRaiseTimeoutMs { get; init; } = 60_000;
 }

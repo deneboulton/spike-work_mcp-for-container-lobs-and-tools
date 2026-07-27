@@ -1,0 +1,174 @@
+using System.Text.Json;
+using Fdc3.Core.Connection;
+using Fdc3.Core.Intents;
+using Fdc3.Core.Protocol;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Fdc3.Core.Tests;
+
+/// <summary>
+/// The inside → out direction: the bridge as a real multi-agent hub. Two agents connect; one
+/// asks/​raises and the bridge fans discovery out to the other and forwards a targeted raise to
+/// it, relaying the two-phase answer back. The container's own catalog is stubbed empty here so
+/// the test isolates the peer machinery (fan-out correlation, collation, forwarding) — the
+/// container-local path is covered by <see cref="IntentCatalogTests"/>.
+/// </summary>
+public sealed class IntentFanoutTests
+{
+    /// <summary>A container with no apps of its own — so only peers can answer.</summary>
+    private sealed class EmptyCatalog : IIntentCatalog
+    {
+        public AppIntent? FindIntent(string intent, JsonElement? context, string? resultType) => null;
+        public IReadOnlyList<AppIntent> FindIntentsByContext(JsonElement context, string? resultType) => [];
+        public Task<RaiseOutcome> RaiseAsync(string intent, JsonElement context, AppIdentifier app, CancellationToken ct) =>
+            Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.NoAppsFound, "no local apps"));
+    }
+
+    private static AgentSessionRegistry Build(int peerTimeoutMs = 5000)
+    {
+        var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs };
+        var router = new IntentRequestRouter(new EmptyCatalog(), options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
+    }
+
+    private static ReadOnlyMemory<byte> FindIntentReq(string intent, string uuid) => Frames.Utf8($$"""
+        { "type": "findIntentRequest", "payload": { "intent": "{{intent}}" },
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+        """);
+
+    private static ReadOnlyMemory<byte> FindIntentResp(string uuid, string appId, string agent, string intent) => Frames.Utf8($$"""
+        { "type": "findIntentResponse",
+          "payload": { "appIntent": { "intent": { "name": "{{intent}}" }, "apps": [ { "appId": "{{appId}}", "instanceId": "i-1", "desktopAgent": "{{agent}}" } ] } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseReq(string intent, string appId, string agent, string uuid) => Frames.Utf8($$"""
+        { "type": "raiseIntentRequest",
+          "payload": { "intent": "{{intent}}", "context": { "type": "fdc3.instrument", "ticker": "AAPL" }, "app": { "appId": "{{appId}}", "desktopAgent": "{{agent}}" } },
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseResolution(string uuid, string appId, string agent) => Frames.Utf8($$"""
+        { "type": "raiseIntentResponse",
+          "payload": { "intentResolution": { "intent": "ViewChart", "source": { "appId": "{{appId}}", "instanceId": "i-1", "desktopAgent": "{{agent}}" } } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-a", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseResult(string uuid) => Frames.Utf8($$"""
+        { "type": "raiseIntentResultResponse",
+          "payload": { "intentResult": { "context": { "type": "fdc3.chart", "status": "shown" } } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    /// <summary>Poll a channel until a frame of <paramref name="type"/> arrives (sends are async).</summary>
+    private static async Task<JsonElement> WaitForFrame(FakeAgentChannel channel, string type)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            var match = channel.SentOfType(type);
+            if (match.Count > 0) return match[^1];
+            await Task.Delay(20);
+        }
+        throw new Xunit.Sdk.XunitException($"no `{type}` frame arrived; saw: {string.Join(", ", channel.Sent.Select(e => e.GetProperty("type").GetString()))}");
+    }
+
+    private static string RequestUuid(JsonElement frame) => frame.GetProperty("meta").GetProperty("requestUuid").GetString()!;
+
+    [Fact]
+    public async Task FindIntent_fans_out_to_a_peer_and_collates_it_as_a_source()
+    {
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(asker, FindIntentReq("ViewChart", "find-1"), CancellationToken.None);
+
+        // The bridge fans the request out to the peer, stamping the ASKER as the source.
+        var forwarded = await WaitForFrame(peerCh, "findIntentRequest");
+        Assert.Equal("acme", forwarded.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+
+        // The peer answers; the bridge collates and replies to the asker.
+        await registry.DeliverAsync(peer, FindIntentResp(RequestUuid(forwarded), "blotter", "zenith", "ViewChart"), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        Assert.Equal("find-1", RequestUuid(response)); // the asker's own uuid, quoted back
+        var apps = response.GetProperty("payload").GetProperty("appIntent").GetProperty("apps");
+        Assert.Equal("blotter", apps[0].GetProperty("appId").GetString());
+        var sources = response.GetProperty("meta").GetProperty("sources");
+        Assert.Equal("zenith", sources[0].GetProperty("desktopAgent").GetString());
+    }
+
+    [Fact]
+    public async Task FindIntent_records_a_silent_peer_as_an_errorSource_not_a_stall()
+    {
+        await using var registry = Build(peerTimeoutMs: 150); // short so the test is fast
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        await Frames.ConnectAsync(registry, "zenith", "req-b"); // connected but will never answer
+
+        await registry.DeliverAsync(asker, FindIntentReq("ViewChart", "find-2"), CancellationToken.None);
+
+        // No app answered, but we could not ask everyone → NoAppsFound is NOT sent; instead the
+        // asker gets a response carrying the peer in errorSources (partial-result disclosure).
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        var errorSources = response.GetProperty("meta").GetProperty("errorSources");
+        Assert.Equal("zenith", errorSources[0].GetProperty("desktopAgent").GetString());
+    }
+
+    [Fact]
+    public async Task RaiseIntent_at_a_remote_agent_forwards_and_relays_the_two_phase()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "zenith", "raise-1"), CancellationToken.None);
+
+        // The bridge forwards the raise to the target agent's socket.
+        var forwarded = await WaitForFrame(targetCh, "raiseIntentRequest");
+        var fwdUuid = RequestUuid(forwarded);
+        Assert.Equal("acme", forwarded.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+
+        // Phase 1: the target names the instance that took it → relayed to the origin.
+        await registry.DeliverAsync(target, RaiseResolution(fwdUuid, "blotter", "zenith"), CancellationToken.None);
+        var resolution = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("raise-1", RequestUuid(resolution)); // origin's own uuid
+        Assert.Equal("i-1", resolution.GetProperty("payload").GetProperty("intentResolution").GetProperty("source").GetProperty("instanceId").GetString());
+        Assert.Equal("zenith", resolution.GetProperty("meta").GetProperty("sources")[0].GetProperty("desktopAgent").GetString());
+
+        // Phase 2: the result → relayed to the origin.
+        await registry.DeliverAsync(target, RaiseResult(fwdUuid), CancellationToken.None);
+        var result = await WaitForFrame(originCh, "raiseIntentResultResponse");
+        Assert.Equal("fdc3.chart", result.GetProperty("payload").GetProperty("intentResult").GetProperty("context").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task RaiseIntent_at_an_unconnected_agent_is_DesktopAgentNotFound()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "ghost", "raise-1"), CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("DesktopAgentNotFound", response.GetProperty("payload").GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_forwarded_raise_fails_fast_when_the_target_disconnects_mid_flight()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "zenith", "raise-1"), CancellationToken.None);
+        // Ensure the raise has been forwarded (the waiter is registered on the target) before it drops.
+        await WaitForFrame(targetCh, "raiseIntentRequest");
+
+        // The target drops before answering → the origin fails fast with AgentDisconnected rather
+        // than waiting out the forward budget.
+        await registry.RemoveAsync(target, AgentCloseReason.Unresponsive, "gone", CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("AgentDisconnected", response.GetProperty("payload").GetProperty("error").GetString());
+    }
+}

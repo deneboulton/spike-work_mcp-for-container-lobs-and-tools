@@ -425,10 +425,33 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   intent surface is a projection"). **Still open:** live run in both topologies under real OpenFin;
   the earlier "declared populations with provenance" clause belongs to batch 3 (inside → out) and
   is not needed for outside → in.
-- [ ] **3 — Inside → out.** Remote apps as providers reachable from container apps: the
-  provider seat (remote handlers registered under the bridge's own instanceId so the router
-  delivers to the existing bus seat), reverse delivery to the owning socket, the inverted
-  error mapping, and loop protection — bidirectional routing makes cycles reachable.
+- [ ] **3 — Inside → out** (discovery model revised — Dene, 2026-07-27). **Spec finding:** FDC3
+  bridging has **no `addIntentListener` message** — the plan's declared-populations model (remote
+  apps registering into `CapabilityRegistry` under the bridge's instanceId) relied on a message
+  that does not exist in v2.2.3. The bridging spec's only discovery mechanism is **`findIntent`
+  fan-out** (the bridge asks every connected agent and collates via `meta.sources`/`errorSources`).
+  **Decision: go spec-idiomatic — fan-out, not declared populations.** So batch 3 becomes: a
+  container app's discovery consults the bridge, which fans `findIntent`/`findIntentsByContext` out
+  to connected agents (per-agent deadlines strictly inside the caller's, partial-result disclosure,
+  a slow agent recorded against its own health — never blocking the container on the slowest peer);
+  a pre-targeted raise at a remote `{appId, desktopAgent}` is forwarded as a `raiseIntentBridgeRequest`
+  over the owning socket, with the two-phase result collated back; the inverted error mapping
+  (remote `ResultError` → our taxonomy); and loop protection (bidirectional routing makes cycles
+  reachable — hop count / route history). Remote apps are therefore **not** in `CapabilityRegistry`
+  and never reach the MCP surface — which satisfies the "FDC3 bridge doesn't extend MCP" decision
+  structurally rather than by an exclusion filter. Verified live with a second reference agent.
+  - [x] **3a — the bridge as a multi-agent hub** (done 2026-07-27). The bridge can now INITIATE
+    requests to agents (batch 2 only had agents initiating): `AgentSession.AwaitResponses`/
+    `TryRouteResponse`/`FailAllPending`, the registry routing response-type frames to waiters and
+    implementing `IAgentPeers`. On it: `findIntent`/`findIntentsByContext` **fan-out** (container-local
+    + every peer in parallel, per-agent `PeerRequestTimeoutMs`, collated `meta.sources`/`errorSources`,
+    a silent peer an errorSource not a stall) and **forwarded `raiseIntent`** (pre-targeted remote →
+    down the socket → two-phase relayed back; `DesktopAgentNotFound` / `AgentDisconnected` / self-target
+    guard). 81 xunit (+5 `IntentFanoutTests`). Docs: FDC3-COVERAGE (loud "no `addIntentListener`" note
+    + cache-not-wire framing), PRODUCTION-READINESS.
+  - [ ] **3b — container app initiates** — a real container app reaching out needs the kernel's
+    interop broker to merge bridge fan-out into its native `fdc3.findIntent`; plus a headless two-agent
+    e2e (extend `packages/fdc3-agent` with a provider mode) and live verification.
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
@@ -457,7 +480,11 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
 
 ## Production readiness (added 2026-07-26)
 
-- [ ] **`docs/PRODUCTION-READINESS.md` — the honest inventory.** Dene's instruction: rather
+- [x] **`docs/PRODUCTION-READINESS.md` — the honest inventory** (created 2026-07-27; grows with the
+  spike). Covers the known shortcuts (dev-open FDC3 auth, in-memory state, no rate limits, no TLS,
+  co-hosted port, single-instance, observability gaps) plus the loud **fan-out vs. `addIntentListener`**
+  entry (fix is a bridge-side cache, not a wire extension). Living doc — extend as new shortcuts land.
+  Original instruction: rather
   than half-building production concerns, write down what is demo-grade and what a real
   deployment needs, and put a matching comment at each shortcut in the code so the two cannot
   drift. Covers the whole spike, not just FDC3. Known entries: dev-open FDC3 auth (JWT seam
