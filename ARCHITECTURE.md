@@ -609,6 +609,55 @@ is a **bridge-side cache invalidated on `connectedAgentsUpdate`, behind the same
 protocol extension**. That seam is deliberately swappable; the reasoning is loud in
 `IntentRequestRouter`'s header and in [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
+### The container as an asker, and the seam that made it possible (Stage 5 batch 3c)
+
+Batch 3 made the bridge a hub that can *initiate* requests to agents; 3c makes the **container**
+one of the things that can ask. The design turns on four decisions.
+
+**A dedicated bus topic, owned by the FDC3 surface.** The container's Desktop Agent is the kernel's
+interop broker, and it has no socket to the bridge — it is the bridge's process-local twin, so it
+asks over the platform bus. Not on `platform/kernel/bridge`, though: that link belongs to the
+neutral `ControlPlane`, and `Platform.Core` must never learn FDC3 vocabulary. `platform/fdc3/remote`
+is served by `RemoteIntentCoordinator` — the FDC3 sibling of `SamplingCoordinator`, attach-at-start,
+`IgnoreRequest` for anything that is not ours — and both the topic constant and the records live in
+`Fdc3.Core/Protocol`, so the FDC3 dialect stays inside the assembly that owns it.
+
+**One fan-out, two origins.** `IntentRequestRouter` keyed every entry point on an `AgentSession` as
+the asker, which is precisely why the container could not be one. The peer machinery moved behind
+`IPeerIntentBroker`: a fan-out takes a `PeerAsk` (whose name to stamp on `meta.source`, which
+session — if any — to skip) and a forwarded raise takes an `IRaiseRelay` (where the two phases go).
+The socket-origin relay writes both spec frames back down the origin's socket, byte-identical to
+before; the container-origin relay accumulates them. A second copy of the fan-out would have been
+the easy path and would have guaranteed the two directions drifted.
+
+**The two-phase raise collapses to one bus response, and that is a knowing deviation.** The bus
+settles a request once, and `invocation.progress` — its only non-terminal frame — is documented as
+advisory and *dropped* under back-pressure. `IntentResolution.source.instanceId` MUST be set, so it
+is load-bearing; riding an advisory frame would make phase 1 silently loss-prone. Both phases
+therefore arrive together, and the FDC3 wire is untouched — the peer still sends both messages.
+Recorded in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md).
+
+**Loop protection lives on our messages and in bridge state — never on FDC3 frames.** Bridging
+frame shapes are spec-fixed; a hop counter stamped onto one would break every agent that validates
+them, including our own reference agent. So: a self-target refusal (the mirror of the agent-path
+guard), a bounded `route` on our bus message (`Fdc3:MaxRemoteHops`, with a target already on the
+route refused outright), and `IRaiseLoopGuard` for the cycle a route cannot see — agent *A* raises
+at container app *X*, and *X*'s handler raises back at *A*. That one crosses a socket that cannot
+carry a route, so the state is bridge-internal: the inbound leg is registered for as long as the
+container is handling it, and the outbound leg is refused while it overlaps. The key is the *pair*
+(app, agent), not the agent alone, or every unrelated raise at a busy agent would be refused too.
+
+Two consequences worth stating. The kernel merges rather than delegates: `handleInfoForIntent`
+answers from its own registry **and** the bridge's fan-out, and the bridge is deliberately asked
+about *peers only*, because the kernel already holds the container's half — asking twice would list
+every desk twice. And degradation is one-directional: a bridge that is down or slow costs the desk
+the remote half of discovery and never the answer, because narrowing discovery is not worth failing
+a call over. What is NOT proven is the live leg — the OpenFin broker's overridden methods are all
+declared `Promise<unknown>`, so the shapes we return are argued from the adapter's own type
+declarations plus an assumption about OpenFin's FDC3 mapping, and a remote raise has no local intent
+listener for `getResult()` to resolve against. Headless proof exists on both wire halves; the
+container run is outstanding, as it is for batch 2.
+
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
 The `Core` split above is about *vocabulary* — which assembly may name an MCP or FDC3 type.

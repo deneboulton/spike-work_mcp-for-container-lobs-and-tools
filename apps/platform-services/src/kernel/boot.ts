@@ -1,15 +1,23 @@
 import {
+  Fdc3RemoteTopics,
+  RemoteFindIntentResponseSchema,
+  RemoteFindIntentsByContextResponseSchema,
+  RemoteRaiseIntentResponseSchema,
   connectInterop,
   createLogger,
   getOpenFin,
   isOpenFin,
   resourceStreamChannelId,
+  type Fdc3AppIntent,
+  type Fdc3AppMetadata,
   type Interop,
   type Logger,
+  type PlatformBus,
 } from '@platform/interop';
 import {
   AppDirectory,
   ContainerLifecycleWatcher,
+  DEFAULT_CONTAINER_AGENT_NAME,
   KernelControlPlane,
   createKernelInteropOverride,
 } from '@platform/kernel';
@@ -59,10 +67,7 @@ interface FinPlatform {
  * a platform provider (dev browser, a classic-app manifest), which we catch and log — the
  * kernel's bus-plane duties are unaffected, and apps simply stay on the bus delivery path.
  */
-async function installInteropBroker(
-  logger: Logger,
-  resolveIntentTarget: (intent: string) => { appId: string } | undefined,
-): Promise<void> {
+async function installInteropBroker(logger: Logger, hooks: BrokerWiring): Promise<void> {
   if (!isOpenFin()) return;
   const fin = getOpenFin() as unknown as Partial<FinPlatform>;
   if (!fin.Platform || typeof fin.Platform.init !== 'function') {
@@ -73,10 +78,7 @@ async function installInteropBroker(
     await fin.Platform.init({
       interopOverride: createKernelInteropOverride({
         onActivity: (text) => logger.info(text),
-        // Resolve a targetless resource-stream raise (`platform.GetResourceStream:<channelId>`) to
-        // the app that registered that channel. The kernel owns the live registry, so ownership is
-        // an in-process lookup — no wire shape. Explicit-target intent raises never reach here.
-        resolveIntentTarget,
+        ...hooks,
       }),
     });
     logger.info('kernel interop broker installed — native intent ingress active');
@@ -87,11 +89,42 @@ async function installInteropBroker(
   }
 }
 
+/** The broker hooks this composition root supplies (everything but `onActivity`). */
+type BrokerWiring = Omit<Parameters<typeof createKernelInteropOverride>[0] & object, 'onActivity'>;
+
+/**
+ * How long the kernel waits for the bridge to collate a fan-out.
+ *
+ * Strictly OUTSIDE the bridge's own per-peer budget (`Fdc3:PeerRequestTimeoutMs`, 1500ms) and
+ * matching the spec's recommended maximum for an agent awaiting a bridge response, so the
+ * bridge's partial-result answer — which names the slow peer — surfaces instead of this
+ * timeout, which names nobody.
+ */
+const REMOTE_DISCOVERY_TIMEOUT_MS = 3_000;
+
+/**
+ * The outer bound on a remote raise. Generous for the same reason sampling's is: a raise's
+ * result can wait on a human at the far end. The bridge's `Fdc3:ForwardRaiseTimeoutMs` (60s) is
+ * the authoritative deadline, so its more specific error should always surface first.
+ */
+const REMOTE_RAISE_TIMEOUT_MS = 65_000;
+
+/** FDC3 AppMetadata for a container app, stamped with the container's own agent name. */
+const containerApp = (app: { appId: string; instanceId: string; title?: string }): Fdc3AppMetadata => ({
+  appId: app.appId,
+  instanceId: app.instanceId,
+  desktopAgent: DEFAULT_CONTAINER_AGENT_NAME,
+  ...(app.title ? { title: app.title } : {}),
+});
+
 async function boot(): Promise<KernelBoot> {
-  // The broker is installed before the control plane exists (it must be in place before any app
-  // raises an intent), yet its resolver must consult the LIVE registry. Bridge the two with a
-  // holder the closure reads at raise time — well after boot, so `kernel` is set by then.
+  // The broker is installed before the control plane and the bus seat exist (it must be in place
+  // before any app raises an intent), yet its lookups need the LIVE registry and its remote calls
+  // need the bus. Bridge the two with holders the closures read at call time — well after boot,
+  // so both are set by then.
   let kernel: KernelControlPlane | undefined;
+  let bus: PlatformBus | undefined;
+
   const resolveIntentTarget = (intent: string): { appId: string } | undefined => {
     const channelId = resourceStreamChannelId(intent);
     if (!channelId || !kernel) return undefined;
@@ -99,12 +132,44 @@ async function boot(): Promise<KernelBoot> {
     return owner ? { appId: owner.appId } : undefined;
   };
 
+  /**
+   * One remote call to the bridge's FDC3 surface. The response is schema-checked before it is
+   * handed back: this is the one leg of the container's FDC3 answer that comes from OUTSIDE the
+   * container, and a malformed one should fail as a validation error rather than as an undefined
+   * property three frames later.
+   */
+  const askBridge = async <T>(payload: object, schema: { parse: (v: unknown) => T }, timeoutMs: number): Promise<T> => {
+    if (!bus) throw new Error('the kernel bus seat is not up yet');
+    return schema.parse(await bus.request(Fdc3RemoteTopics.remote, payload, { timeoutMs }));
+  };
+
+  const brokerWiring: BrokerWiring = {
+    // Resolve a targetless resource-stream raise (`platform.GetResourceStream:<channelId>`) to
+    // the app that registered that channel. The kernel owns the live registry, so ownership is
+    // an in-process lookup — no wire shape. Explicit-target intent raises never reach here.
+    resolveIntentTarget,
+    // The container's own half of FDC3 discovery: an in-process registry read, merged by the
+    // broker with the bridge's fan-out so an app sees one desktop rather than two halves.
+    localAppsForIntent: (intent, contextType) =>
+      (kernel?.registry.liveHandlersOf(intent, contextType) ?? []).map(containerApp),
+    localIntentsForContext: (contextType): Fdc3AppIntent[] =>
+      (kernel?.registry.liveIntentsForContextType(contextType) ?? []).map((entry) => ({
+        intent: { name: entry.intent },
+        apps: entry.apps.map(containerApp),
+      })),
+    findRemoteIntent: (request) => askBridge(request, RemoteFindIntentResponseSchema, REMOTE_DISCOVERY_TIMEOUT_MS),
+    findRemoteIntentsByContext: (request) =>
+      askBridge(request, RemoteFindIntentsByContextResponseSchema, REMOTE_DISCOVERY_TIMEOUT_MS),
+    raiseRemoteIntent: (request) => askBridge(request, RemoteRaiseIntentResponseSchema, REMOTE_RAISE_TIMEOUT_MS),
+  };
+
   // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
   // a bare platform's handleFiredIntent is unimplemented, so this is the prerequisite for the
   // native path, but its absence just leaves the bus plane in charge.
-  await installInteropBroker(log, resolveIntentTarget);
+  await installInteropBroker(log, brokerWiring);
 
   const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
+  bus = interop.bus;
 
   let directory: AppDirectory | undefined;
   try {

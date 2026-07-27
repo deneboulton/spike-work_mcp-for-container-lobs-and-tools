@@ -13,7 +13,11 @@ export {
   type NativeResourceBridgeActivity,
   type NativeResourceBridgeEvents,
 } from './nativeResourceBridge.js';
-export { createKernelInteropOverride, type KernelBrokerHooks } from './interopBroker.js';
+export {
+  DEFAULT_CONTAINER_AGENT_NAME,
+  createKernelInteropOverride,
+  type KernelBrokerHooks,
+} from './interopBroker.js';
 export {
   ContainerLifecycleWatcher,
   type ContainerLifecycleWatcherOptions,

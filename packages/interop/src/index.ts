@@ -44,6 +44,7 @@ export * from './protocol/control.js';
 export * from './protocol/capabilities.js';
 export * from './protocol/messages.js';
 export * from './protocol/kernel.js';
+export * from './protocol/fdc3Remote.js';
 export * from './protocol/sampling.js';
 export { WsFrameSchema, type WsFrame } from './transport/wsFrames.js';
 

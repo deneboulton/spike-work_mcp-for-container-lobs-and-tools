@@ -457,10 +457,32 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     `IntentHandlerRejected`, `DesktopAgentNotFound`, and `findIntentsByContext`. 5 live tests; 15
     vitest total in the package. This is the conformance proof for 3a's hub machinery over real
     sockets, with no code shared with the bridge.
-  - [ ] **3c — container app initiates** — the remaining direction: a *container* app raising at a
-    remote app. Needs a kernel↔bridge bus message pair for remote discovery/raise (new wire shape,
-    TS zod + C# records + golden parity) and the kernel's interop broker merging bridge fan-out into
-    its native `fdc3.findIntent`, then live verification under OpenFin.
+  - [~] **3c — container app initiates** (code-complete + headless/live-bus verified 2026-07-27;
+    the OpenFin container run is the one thing outstanding, shared with batch 2). The container is
+    now a first-class asker: a new bus link `platform/fdc3/remote` (`fdc3.remote.findIntent` /
+    `…findIntentsByContext` / `…raiseIntent`), TS zod (`packages/interop/src/protocol/fdc3Remote.ts`)
+    ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways, served by
+    `RemoteIntentCoordinator` (the FDC3 sibling of `SamplingCoordinator`). The fan-out and forwarded
+    raise moved behind `IPeerIntentBroker` so **one implementation serves two origins** — a socket
+    asker and the container — with the agent-origin bytes unchanged. Kernel: `handleInfoForIntent` /
+    `handleInfoForIntentsByContext` **merge** its own registry with the bridge's peer fan-out, and
+    `handleFiredIntent` routes a target naming another `desktopAgent` out instead of calling
+    `setIntentTarget`; the bus plumbing lives in the composition root, so the kernel package stays
+    clean. Loop protection is deliberately **never a field on an FDC3 frame** (spec-fixed shapes):
+    a self-target refusal, a bounded `route` on our own message (`Fdc3:MaxRemoteHops`), and
+    `IRaiseLoopGuard` for the cycle a route cannot see (keyed on the (app, agent) *pair*, so an
+    unrelated raise at a busy agent is not refused). **Review caught a real spec gap** that predates
+    this batch: the bridge collated peers' `AppMetadata` without adding `desktopAgent`, which
+    `agent-bridging/ref/findIntent.md` assigns to the bridge — our reference agent self-stamps, which
+    had masked it, so an unstamped-peer fixture now covers both origins. The two-phase raise
+    collapses to one bus response (the bus settles once and `invocation.progress` is advisory —
+    recorded as a knowing deviation in FDC3-COVERAGE). 246 xunit (+22) + 196 vitest, incl. a new
+    live `packages/kernel/test/remoteIntents.live.test.ts` proving the leg against a real bridge and
+    a real independent agent. Docs: FLOWS ("Container app raises at a remote agent"), README worked
+    example, ARCHITECTURE ("The container as an asker"), FDC3-COVERAGE, PRODUCTION-READINESS (two
+    new entries). **Still open:** the live OpenFin run — the broker overrides answer methods the
+    adapter declares `Promise<unknown>`, so the return shapes are argued, not proven, and a remote
+    raise has no local listener for `getResult()` to resolve against.
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because

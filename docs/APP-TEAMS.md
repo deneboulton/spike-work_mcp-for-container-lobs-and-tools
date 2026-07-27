@@ -213,6 +213,18 @@ client.registerIntentTool({
 > returns the identical result; you can't tell which plane delivered it, and that's the
 > point — you write the handler once and the platform picks the best available transport.
 
+> **The same is true outbound: `fdc3.findIntent` and `fdc3.raiseIntent` reach the whole
+> desktop, not just this container.** In kernel topology under OpenFin the kernel *is* the
+> interop broker, so `findIntent` comes back with the container's apps **and** apps fronted
+> by any external Desktop Agent connected to the bridge (each carrying its own
+> `desktopAgent`). Raise at one by naming it —
+> `fdc3.raiseIntent(intent, context, { appId, desktopAgent })` — and the platform routes it
+> out for you. There is no platform API for this and nothing to register: it is plain FDC3,
+> and an app written against any Desktop Agent behaves the same here. Two things to know:
+> a rejection carries the ordinary FDC3 error literal (`NoAppsFound`,
+> `IntentHandlerRejected`, …), and if the external link is down you still get the
+> container's own apps rather than a failed call.
+
 **Stop here** if the agent's call needs to act on screen but you don't yet need to hand
 structured data back for it to reason over. The desks' `create-fx-order` is this method at
 full scale (it also declares an output schema, returns a deferred result, and attaches a

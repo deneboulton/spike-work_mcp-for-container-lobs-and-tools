@@ -157,13 +157,51 @@ export class KernelRegistry {
     return undefined;
   }
 
-  /** Live instances with a registered tool bound to the given named intent. */
-  liveHandlersOf(intent: string): Array<{ appId: string; instanceId: string }> {
+  /**
+   * Live instances with a registered tool bound to the given named intent, optionally narrowed
+   * to those whose binding declares `contextType`.
+   *
+   * The narrowing serves FDC3 discovery, where `findIntent(intent, context)` means "who handles
+   * this intent FOR this kind of thing". It is a filter, not a requirement: an unnarrowed call
+   * (the router's liveness query) is unaffected.
+   */
+  liveHandlersOf(intent: string, contextType?: string): Array<{ appId: string; instanceId: string; title?: string }> {
     return this.all()
       .filter((reg) =>
-        reg.tools.some((tool) => tool.binding.type === 'intent' && tool.binding.intent === intent),
+        reg.tools.some(
+          (tool) =>
+            tool.binding.type === 'intent' &&
+            tool.binding.intent === intent &&
+            (contextType === undefined || tool.binding.contextType === contextType),
+        ),
       )
-      .map((reg) => ({ appId: reg.appId, instanceId: reg.instanceId }));
+      .map((reg) => ({ appId: reg.appId, instanceId: reg.instanceId, ...(reg.appTitle ? { title: reg.appTitle } : {}) }));
+  }
+
+  /**
+   * Every named intent some live instance handles for `contextType`, with its handlers — the
+   * context-first shape of the query above, and the container's own half of
+   * `fdc3.findIntentsByContext`.
+   */
+  liveIntentsForContextType(
+    contextType?: string,
+  ): Array<{ intent: string; apps: Array<{ appId: string; instanceId: string; title?: string }> }> {
+    const byIntent = new Map<string, Array<{ appId: string; instanceId: string; title?: string }>>();
+    for (const reg of this.all()) {
+      for (const tool of reg.tools) {
+        if (tool.binding.type !== 'intent' || !tool.binding.intent) continue;
+        if (contextType !== undefined && tool.binding.contextType !== contextType) continue;
+        const apps = byIntent.get(tool.binding.intent) ?? [];
+        // One app may register several tools on one intent; it is still one candidate.
+        if (!apps.some((a) => a.instanceId === reg.instanceId)) {
+          apps.push({ appId: reg.appId, instanceId: reg.instanceId, ...(reg.appTitle ? { title: reg.appTitle } : {}) });
+        }
+        byIntent.set(tool.binding.intent, apps);
+      }
+    }
+    return [...byIntent.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([intent, apps]) => ({ intent, apps }));
   }
 
   get size(): number {

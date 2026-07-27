@@ -235,6 +235,36 @@ identical bytes — the desks needed no change. Prove it headlessly with the bri
 raises over `/fdc3`). Details in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) and FLOWS
 "FDC3 raiseIntent from outside".
 
+#### Worked example: a container desk raises at a remote agent's app
+
+The other direction. Under OpenFin in kernel topology a desk calls plain FDC3 — no platform
+API, no bus, nothing it would not write against any Desktop Agent:
+
+```ts
+// Who can chart an instrument? The answer spans the whole desktop.
+const appIntent = await fdc3.findIntent('ViewChart', { type: 'fdc3.instrument', ticker: 'AAPL' });
+//   → apps: [ { appId: 'fx-trader',  instanceId, desktopAgent: 'openfin-container' },   // a container desk
+//             { appId: 'blotter',    instanceId, desktopAgent: 'zenith'            } ]  // an app another agent fronts
+
+// Pick the remote one and raise at it — the `desktopAgent` is the whole difference.
+const resolution = await fdc3.raiseIntent('ViewChart', context, { appId: 'blotter', desktopAgent: 'zenith' });
+```
+
+What makes that one list rather than two: the kernel **is** the container's interop broker, so
+`findIntent` lands in its `handleInfoForIntent`, which merges its own registry with a
+`findIntent` **fan-out** the bridge performs across every connected Desktop Agent (bridging has
+no `addIntentListener`, so fan-out is the only discovery the spec defines). A raise naming
+another agent never touches a container window: the kernel hands it to the bridge on
+`platform/fdc3/remote`, the bridge forwards it down that agent's socket, and the two-phase
+answer comes back as one bus response. A peer that does not answer in time is disclosed as an
+`errorSource` — narrated on the kernel's activity feed — and never blocks the desk. The
+remote app is never registered anywhere: it stays invisible to the MCP surface, structurally.
+
+Verified headlessly (`dotnet test dotnet` + `npm test`); the live OpenFin run is outstanding.
+FLOWS "Container app raises at a remote agent" and
+[docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) have the detail, including the one knowing
+deviation (both raise phases arrive together on this leg).
+
 #### Reading tool annotations (permission hints)
 
 `tools/list` carries MCP **annotations** the client uses to decide how much
