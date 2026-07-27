@@ -49,6 +49,12 @@ internal sealed class FakeAgentChannel : IAgentChannel
     /// Await the pump having written <paramref name="count"/> frames. Sends are asynchronous by
     /// design (one writer draining a queue), so an assertion that read <see cref="Sent"/>
     /// immediately would be racing the pump rather than testing it.
+    ///
+    /// Note the semantics: this CONSUMES <paramref name="count"/> send-signals, which may already
+    /// have accumulated from earlier frames. So it means "at least this many sends have happened by
+    /// now", NOT "the next frame I care about has arrived". When an assertion targets a specific
+    /// frame, use <see cref="WaitForFrameAsync"/> instead — waiting for a count that earlier frames
+    /// already satisfy returns immediately and races the pump.
     /// </summary>
     public async Task WaitForSendsAsync(int count)
     {
@@ -57,6 +63,30 @@ internal sealed class FakeAgentChannel : IAgentChannel
             Assert.True(await _sendCount.WaitAsync(TimeSpan.FromSeconds(5)), $"only {Sent.Count} of {count} frames were sent");
         }
     }
+
+    /// <summary>
+    /// Await a frame of <paramref name="type"/> that satisfies <paramref name="where"/>, and return
+    /// it. Deterministic regardless of how many frames preceded it — which is what makes it the
+    /// right tool for "the departure was announced" style assertions, where counting sends is
+    /// fragile because joins and hellos have already banked signals.
+    /// </summary>
+    public async Task<JsonElement> WaitForFrameAsync(string type, Func<JsonElement, bool>? where = null)
+    {
+        for (var i = 0; i < 250; i++)
+        {
+            var match = SentOfType(type).Where(f => where is null || where(f)).ToList();
+            if (match.Count > 0) return match[^1];
+            await Task.Delay(20);
+        }
+        var seen = string.Join(", ", Sent.Select(e => e.GetProperty("type").GetString()));
+        throw new Xunit.Sdk.XunitException($"no matching `{type}` frame arrived; saw: {seen}");
+    }
+
+    /// <summary>Await a <c>connectedAgentsUpdate</c> carrying the given payload key (addAgent / removeAgent).</summary>
+    public Task<JsonElement> WaitForAgentUpdateAsync(string key, string agentName) =>
+        WaitForFrameAsync(
+            Fdc3.Core.Protocol.ConnectionStepTypes.ConnectedAgentsUpdate,
+            f => f.GetProperty("payload").TryGetProperty(key, out var v) && v.GetString() == agentName);
 
     public void Release() => _released.TrySetResult();
 

@@ -13,6 +13,21 @@ namespace Platform.Core.Tests;
 /// </summary>
 public class InvocationDispatcherTests
 {
+    /// <summary>
+    /// A synchronous <see cref="IProgress{T}"/>: the handler runs inline on the reporting thread.
+    ///
+    /// Deliberately NOT <see cref="Progress{T}"/>, which marshals each report via
+    /// <c>SynchronizationContext.Post</c> (or the thread pool when there is none) and therefore
+    /// gives **no ordering guarantee** between reports — two frames can surface reversed. The
+    /// ordering under test here belongs to the BUS's delivery of progress frames, so the sink must
+    /// not introduce reordering of its own; using Progress&lt;T&gt; made this suite intermittently
+    /// fail with the frames swapped.
+    /// </summary>
+    private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
+    {
+        public void Report(T value) => onReport(value);
+    }
+
     private static ResolvedInvocation Intent(string appId = "fx-sales", string? instanceId = "sales-1") => new()
     {
         Binding = new ToolBinding { Type = "intent", Intent = "CreateFxOrder", ContextType = "demo.fx.order" },
@@ -38,12 +53,13 @@ public class InvocationDispatcherTests
 
         var dispatcher = new KernelIngressDispatcher(bridgeBus);
         var frames = new List<InvocationProgress>();
-        var progress = new Progress<InvocationProgress>(f => { lock (frames) frames.Add(f); });
+        var progress = new SyncProgress<InvocationProgress>(f => { lock (frames) frames.Add(f); });
 
         var result = await dispatcher.DispatchAsync(Intent(), progress, CancellationToken.None);
 
         Assert.Equal("QUOTED", result.GetProperty("status").GetString());
-        // Progress<T> marshals to the captured context; give it a beat to flush.
+        // The sink is synchronous, but the bus delivers progress frames on its own reader loop, so
+        // the last one can still land just after the response — wait for both rather than assuming.
         await Eventually(() => frames.Count == 2);
         Assert.Equal(["launching fx-sales…", "raising intent"], frames.Select(f => f.Message));
         Assert.Equal([1d, 2d], frames.Select(f => f.Progress));
@@ -77,7 +93,7 @@ public class InvocationDispatcherTests
 
         var dispatcher = new DirectInvocationDispatcher(bridgeBus);
         var frames = new List<InvocationProgress>();
-        var progress = new Progress<InvocationProgress>(f => { lock (frames) frames.Add(f); });
+        var progress = new SyncProgress<InvocationProgress>(f => { lock (frames) frames.Add(f); });
 
         var result = await dispatcher.DispatchAsync(Intent(instanceId: "sales-1"), progress, CancellationToken.None);
 
