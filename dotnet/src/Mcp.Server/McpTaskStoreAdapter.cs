@@ -4,7 +4,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// The ONLY place SDK task types touch our durable task state — the McpSurfaceMap

@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- MCPEXP002: HttpServerTransportOptions.RunSessionHandler is experimental; it is
+         the supported hook for per-session tracking (resource subscriptions must be
+         cleaned up when a session dies), so we opt in knowingly.
+         MCPEXP001: the experimental MCP tasks surface (McpServerOptions.TaskStore,
+         IMcpTaskStore, McpTask*, CallToolRequestParams.Task, CallToolResult.Task). Tasks
+         are experimental in 2025-11-25 and move to an official extension in 2026-07-28;
+         we contain the churn behind ITaskStore + McpTaskStoreAdapter and opt in knowingly.
+         The suppressions live with the MCP surface now, not the host. -->
+    <NoWarn>$(NoWarn);MCPEXP002;MCPEXP001</NoWarn>
+  </PropertyGroup>
+
+  <!-- An ASP.NET library: it maps /mcp onto the host's listener and builds the dynamic
+       MCP server, so it needs the framework's hosting/routing/websocket types. -->
+  <!-- The moved files leaned on the Web SDK's implicit usings; a class library's are
+       leaner, so restore the one they assume (ILogger&lt;T&gt;) as a global using rather
+       than editing each moved file. -->
+  <ItemGroup>
+    <Using Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="1.4.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
+    <ProjectReference Include="..\Mcp.Core\Mcp.Core.csproj" />
+    <ProjectReference Include="..\Platform.Hosting\Platform.Hosting.csproj" />
+    <!-- No reference to Fdc3.* — the two surface libraries are siblings, exactly as
+         Mcp.Core and Fdc3.Core are. -->
+  </ItemGroup>
+
+</Project>

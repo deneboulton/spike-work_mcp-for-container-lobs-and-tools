@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using ModelContextProtocol.Server;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// Tracks live MCP sessions so bridge-side events (registry changes, resource data)

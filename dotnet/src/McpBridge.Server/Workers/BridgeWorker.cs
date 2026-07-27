@@ -1,5 +1,3 @@
-using Mcp.Core.Bridge;
-using McpBridge.Server.Mcp;
 using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Registry;
@@ -7,27 +5,22 @@ using Platform.Core.Registry;
 namespace McpBridge.Server.Workers;
 
 /// <summary>
-/// Owns the bridge's runtime loops: connect the bus (retrying forever), attach the
-/// control plane, announce bridge.hello periodically, and sweep stale registrations.
+/// Owns the bridge's neutral runtime loops: connect the bus (retrying forever), attach
+/// the control plane and sampling coordinator, announce bridge.hello periodically, and
+/// sweep stale registrations. Surface-specific lifecycle (the MCP listChanged/logging
+/// forwarders, the task-store sweep) belongs to each surface's own worker, not here — the
+/// host worker only touches the protocol-neutral core.
 /// </summary>
 public sealed class BridgeWorker(
     IBusConnection bus,
     IControlPlane controlPlane,
     ISamplingCoordinator samplingCoordinator,
     ICapabilityRegistry registry,
-    ITaskStore tasks,
-    BridgeNotifier notifier,
-    McpLogForwarder logForwarder,
     BridgeOptions options,
     ILogger<BridgeWorker> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        notifier.Attach();
-        // Subscribe the MCP logging channel to the same lifecycle seams (registry +
-        // control-plane resync) before the control plane starts producing events. The
-        // forwarder is a singleton; the container disposes it (detaching) on shutdown.
-        logForwarder.Attach();
         controlPlane.Attach();
         // Listen for app-initiated sampling requests (topology picks the topic).
         samplingCoordinator.Attach();
@@ -43,14 +36,7 @@ public sealed class BridgeWorker(
         using var sweepTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.SweepIntervalMs));
 
         var helloLoop = LoopAsync(helloTimer, () => controlPlane.PublishHello(), stoppingToken);
-        // The same sweep tick that evicts stale registrations also drops task records past
-        // their retention window — one owned timer, both housekeeping jobs (the store's
-        // sweep is a pure function of the clock, so it needs no timer of its own to dispose).
-        var sweepLoop = LoopAsync(sweepTimer, () =>
-        {
-            registry.Sweep(TimeSpan.FromMilliseconds(options.AppTtlMs));
-            tasks.SweepExpired();
-        }, stoppingToken);
+        var sweepLoop = LoopAsync(sweepTimer, () => registry.Sweep(TimeSpan.FromMilliseconds(options.AppTtlMs)), stoppingToken);
 
         await Task.WhenAll(helloLoop, sweepLoop).ConfigureAwait(false);
     }

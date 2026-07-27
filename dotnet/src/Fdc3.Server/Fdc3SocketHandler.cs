@@ -1,7 +1,7 @@
 using System.Net.WebSockets;
 using Fdc3.Core.Connection;
 
-namespace McpBridge.Server.Fdc3;
+namespace Fdc3.Server;
 
 /// <summary>
 /// Adapts one accepted <c>/fdc3</c> WebSocket to an <see cref="IAgentSessionRegistry"/>

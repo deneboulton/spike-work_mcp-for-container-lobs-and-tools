@@ -1,6 +1,6 @@
 using Fdc3.Core.Connection;
 
-namespace McpBridge.Server.Fdc3;
+namespace Fdc3.Server;
 
 /// <summary>
 /// Drives the FDC3 session registry's time-dependent transitions — handshake deadlines, TTL

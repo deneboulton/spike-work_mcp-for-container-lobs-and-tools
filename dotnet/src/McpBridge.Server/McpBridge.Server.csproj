@@ -4,29 +4,25 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- MCPEXP002: HttpServerTransportOptions.RunSessionHandler is experimental; it is
-         the supported hook for per-session tracking (resource subscriptions must be
-         cleaned up when a session dies), so we opt in knowingly.
-         MCPEXP001: the experimental MCP tasks surface (McpServerOptions.TaskStore,
-         IMcpTaskStore, McpTask*, CallToolRequestParams.Task, CallToolResult.Task). Tasks
-         are experimental in 2025-11-25 and move to an official extension in 2026-07-28;
-         we contain the churn behind ITaskStore + McpTaskStoreAdapter and opt in knowingly. -->
-    <NoWarn>$(NoWarn);MCPEXP002;MCPEXP001</NoWarn>
   </PropertyGroup>
 
+  <!-- The host owns the platform bus (the OpenFin transport) and process logging; the MCP
+       SDK dependency and its experimental-API suppressions now live in Mcp.Server. -->
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="1.4.1" />
     <PackageReference Include="OpenFin.Net.Adapter" Version="44.146.0" />
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
   </ItemGroup>
 
+  <!-- The host is composition only: the neutral core it wires (Platform.Core), the seam it
+       composes through (Platform.Hosting), and the two protocol surfaces it mounts — the ONLY
+       place both front ends meet. Mcp.Server and Fdc3.Server are siblings that never reference
+       each other; Mcp.Core/Fdc3.Core come in transitively through them. -->
   <ItemGroup>
     <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
-    <ProjectReference Include="..\Mcp.Core\Mcp.Core.csproj" />
-    <!-- The host is where the two front ends meet, and the ONLY place they may: Mcp.Core
-         and Fdc3.Core are siblings that never reference each other. -->
-    <ProjectReference Include="..\Fdc3.Core\Fdc3.Core.csproj" />
+    <ProjectReference Include="..\Platform.Hosting\Platform.Hosting.csproj" />
+    <ProjectReference Include="..\Mcp.Server\Mcp.Server.csproj" />
+    <ProjectReference Include="..\Fdc3.Server\Fdc3.Server.csproj" />
   </ItemGroup>
 
 </Project>

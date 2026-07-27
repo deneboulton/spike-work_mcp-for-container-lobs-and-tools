@@ -4,7 +4,7 @@ using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
 using Platform.Core.Registry;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// Forwards the bridge's registration/invocation lifecycle to MCP clients as
