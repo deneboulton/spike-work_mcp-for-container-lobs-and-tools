@@ -283,10 +283,18 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
           throw new Error(answer.error);
         }
         // `source` follows the shape the local branch returns, so a caller that only reads
-        // `source.appId` cannot tell the two planes apart. `result` is the extra: a remote raise
-        // has no local intent listener for the fabric to resolve `getResult()` against, so the
-        // result rides this return value instead. What OpenFin surfaces to the raising app is the
-        // one part of this that only a live container run can confirm.
+        // `source.appId` cannot tell the two planes apart — and the live container run confirmed
+        // OpenFin builds a correct IntentResolution from it (right appId, instanceId and
+        // desktopAgent), with the remote handler reached.
+        //
+        // `result` is the extra, and it is where this is INCOMPLETE under OpenFin. The runtime
+        // settles `IntentResolution.getResult()` from intent-result plumbing keyed on a LOCAL
+        // intent listener; this branch returns before `setIntentTarget` is reached, so nothing
+        // ever settles it and a desk that awaits `getResult()` hangs. The value below is reachable
+        // as `resolution.result`, but that is not where FDC3 says to look. Confirmed live
+        // 2026-07-27; the fix is a kernel-owned proxy listener that fronts the remote app for the
+        // duration of the raise, so the runtime has something local to settle against — never a
+        // private accessor taught to desks. See docs/PRODUCTION-READINESS.md.
         return {
           source: answer.resolution?.source ?? { appId, desktopAgent: targetAgent },
           intent: intent?.name,

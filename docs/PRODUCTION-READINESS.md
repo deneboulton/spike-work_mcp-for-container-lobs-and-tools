@@ -44,6 +44,23 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   to `ResolveError.IntentDeliveryFailed` (least-wrong). Revisit when attested-registration refusals
   become reachable for remote agents. Comment: `dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`.
 
+### A remote raise's `getResult()` never settles under OpenFin
+
+- **Confirmed live, 2026-07-27**, in the real container: a desk's `fdc3.raiseIntent` at a remote
+  app resolves correctly (right `source`, right `instanceId`, right `desktopAgent`) and the remote
+  handler runs and answers — but `IntentResolution.getResult()` hangs. OpenFin settles that promise
+  from intent-result plumbing keyed on a **local intent listener**, and the remote branch of
+  `handleFiredIntent` deliberately returns before `setIntentTarget` is reached, so there is nothing
+  to settle it. The result is not lost: it rides the broker's return value and is reachable as
+  `resolution.result`.
+- **Why it is not a bridge bug:** the identical raise over `platform/fdc3/remote` returns both
+  phases correctly (`packages/kernel/test/remoteIntents.live.test.ts`). The gap is entirely in how
+  a broker answer maps onto the runtime's FDC3 result path.
+- **Production:** give the runtime something local to settle against — a kernel-owned proxy
+  listener that fronts the remote app for the duration of the raise — rather than teaching desks a
+  private accessor, which would make container apps non-portable FDC3 clients. Comment:
+  `KernelInteropBroker.raiseRemote` in `packages/kernel/src/interopBroker.ts`.
+
 ### The container's agent name is configured in two places
 
 - **Demo-grade:** the bridge owns it (`Fdc3:ContainerAgentName`) and the kernel's broker holds its

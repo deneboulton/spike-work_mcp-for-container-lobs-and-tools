@@ -120,14 +120,31 @@ therefore ride the single settled response, and the container app learns who too
 same moment it learns the answer. Nothing on the FDC3 wire changes: the peer agent still sees, and
 still sends, both spec messages.
 
-**What only a live OpenFin run can confirm.** The broker's overridden methods are declared
-`Promise<unknown>` by the adapter (`node_modules/openfin-adapter/src/api/interop/InteropBroker.d.ts`),
-so the *return* shapes we answer with — an `AppIntent` for `handleInfoForIntent`, an `AppIntent[]`
-for the by-context variant, and a `{ source, intent, result }` object for a remote
-`handleFiredIntent` — are assumptions about how OpenFin's FDC3 layer maps a broker answer onto
-`fdc3.findIntent` / `fdc3.raiseIntent`. In particular a remote raise has **no local intent
-listener** for the fabric to resolve `getResult()` against, so the result rides the broker's return
-value; what the raising app actually receives is the open question of the live run.
+**What the live OpenFin run found (2026-07-27).** Run under the real container (kernel topology,
+bridge on the IAB, a real `fx-trader` desk, an independent agent `zenith` on `/fdc3`), driving the
+desk's own FDC3 2.0 handle:
+
+- **Discovery merges correctly.** `fdc3.findIntent('ViewChart', …)` from the desk returns
+  `apps: [{ appId: "zenith-charts", instanceId: "chart-1", desktopAgent: "zenith", title: "Zenith
+  Charts" }]` — nothing before the agent connects, the remote app the moment it does. The
+  `AppIntent` shape we answer `handleInfoForIntent` with is the one OpenFin's FDC3 layer expects.
+- **The raise resolves correctly.** `fdc3.raiseIntent(…, { appId: 'zenith-charts', desktopAgent:
+  'zenith' })` returns an `IntentResolution` whose `source` is
+  `{ appId: "zenith-charts", instanceId: "chart-1", desktopAgent: "zenith" }` with `intent:
+  "ViewChart"`, and the remote handler runs — the external agent logs the raise and answers.
+- **`getResult()` does NOT settle.** This is the gap the assumption warned about, now confirmed
+  rather than suspected. OpenFin builds the resolution's `getResult()` from its own intent-result
+  plumbing, which is keyed on a **local intent listener**; a remote raise deliberately returns
+  before `setIntentTarget` is reached, so nothing ever settles that promise and an awaiting desk
+  hangs. The remote result IS present — it rides the broker's return value and appears as
+  `resolution.result` — but reaching it requires knowing to look there, which is not FDC3.
+
+So the direction works end to end for discovery and delivery, and the **result leg is incomplete
+under OpenFin specifically**. The honest fix is to give the runtime something local to settle
+against rather than to teach desks a non-standard accessor; tracked in
+[PRODUCTION-READINESS.md](PRODUCTION-READINESS.md). Nothing about the bridge, the wire or the
+peer's behaviour is implicated — the same raise over the bus link returns both phases correctly
+(`packages/kernel/test/remoteIntents.live.test.ts`).
 
 ## Why raising at a container app needs no app-side change
 
