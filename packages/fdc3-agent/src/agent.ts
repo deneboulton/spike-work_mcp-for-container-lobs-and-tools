@@ -4,10 +4,16 @@ import {
   BridgeErrorResponseMessageSchema,
   BridgeResponseMessageSchema,
   ConnectedAgentsUpdateMessageSchema,
+  FindIntentRequestPayloadSchema,
   FindIntentSuccessResponsePayloadSchema,
+  FindIntentsByContextRequestPayloadSchema,
   FindIntentsByContextSuccessResponsePayloadSchema,
   HelloMessageSchema,
   IntentMessageTypes,
+  RaiseIntentRequestPayloadSchema,
+  ResolveError,
+  ResultError,
+  type AppMetadata,
   RaiseIntentSuccessResponsePayloadSchema,
   RaiseIntentResultSuccessResponsePayloadSchema,
   type AppIdentifier,
@@ -38,6 +44,38 @@ export interface Fdc3AgentOptions {
   /** Per-request deadline. The bridge spec recommends a 3000ms client wait; default matches. */
   requestTimeoutMs?: number;
   authToken?: string;
+  /**
+   * What this agent FRONTS. Supplying it turns the agent into a provider: it answers the
+   * `findIntent` / `raiseIntent` requests the bridge forwards to it, which is what makes it a
+   * peer other agents (and the container) can discover and raise at.
+   *
+   * Note this is a purely LOCAL declaration — the agent tells nobody. FDC3 bridging has no
+   * `addIntentListener` message: an agent never declares its apps to the bridge, so a peer's
+   * apps are only ever learned by the bridge fanning a `findIntent` out and this handler
+   * answering it.
+   */
+  provides?: ProviderSpec;
+}
+
+/** One app this agent fronts, and the intents it handles. */
+export interface ProvidedApp {
+  appId: string;
+  instanceId?: string;
+  title?: string;
+  /** `intent` + *context type* pairs — how an FDC3 app declares itself (`interop.intents.listensFor`). */
+  intents: { intent: string; contextType?: string; resultType?: string }[];
+}
+
+export interface ProviderSpec {
+  apps: ProvidedApp[];
+  /**
+   * Handle a forwarded raise at one of our apps. Return a context object for a Context result,
+   * or undefined/void for the void arm. Throw to answer `ResultError.IntentHandlerRejected`.
+   */
+  onRaise?: (req: { intent: string; context: Context; app: AppIdentifier }) =>
+    | Promise<Record<string, unknown> | undefined>
+    | Record<string, unknown>
+    | undefined;
 }
 
 /** An FDC3 error string (ResolveError | ResultError | BridgingError) returned by the bridge. */
@@ -56,7 +94,8 @@ interface Pending {
 export class Fdc3Agent {
   private socket?: WebSocket;
   private readonly pending = new Map<string, Pending>();
-  private readonly opts: Required<Omit<Fdc3AgentOptions, 'authToken'>> & { authToken?: string };
+  /** Options with only the genuinely defaulted field made required. */
+  private readonly opts: Fdc3AgentOptions & { requestTimeoutMs: number };
   /** The name the bridge ASSIGNED (never the one we proposed — those can differ). */
   assignedName?: string;
 
@@ -106,8 +145,14 @@ export class Fdc3Agent {
           return;
         }
 
-        // Request/response phase: route by requestUuid to the waiting caller.
-        if (type && this.isResponse(type)) this.dispatchResponse(frame);
+        // Request/response phase.
+        if (type && this.isResponse(type)) {
+          // A reply to something WE asked the bridge.
+          this.dispatchResponse(frame);
+        } else if (type && this.opts.provides) {
+          // A request the BRIDGE forwarded to us (another agent, or the container, asking).
+          void this.serveRequest(type, frame);
+        }
       });
 
       socket.addEventListener('error', () => {
@@ -221,6 +266,122 @@ export class Fdc3Agent {
       const p = this.pending.get(ok.data.meta.requestUuid);
       p?.onResponse(ok.data.type, ok.data.payload);
     }
+  }
+
+  // --- provider mode: answering what the bridge forwards to us ---------------
+
+  /**
+   * Answer a request the bridge forwarded (a fan-out `findIntent`, or a raise targeted at one of
+   * our apps). Every reply quotes the BRIDGE's requestUuid — that correlation is what lets the
+   * bridge match our answer to the fan-out or relay it to the originating agent.
+   */
+  private async serveRequest(type: string, frame: unknown): Promise<void> {
+    const meta = (frame as { meta?: { requestUuid?: string } }).meta;
+    const payload = (frame as { payload?: unknown }).payload;
+    const requestUuid = meta?.requestUuid;
+    if (!requestUuid) return;
+    const provides = this.opts.provides!;
+
+    if (type === IntentMessageTypes.findIntentRequest) {
+      const req = FindIntentRequestPayloadSchema.safeParse(payload);
+      if (!req.success) return;
+      const apps = this.appsFor(req.data.intent, req.data.context?.type);
+      if (apps.length === 0) {
+        this.respondError(IntentMessageTypes.findIntentResponse, requestUuid, ResolveError.NoAppsFound, `no app handles '${req.data.intent}'`);
+        return;
+      }
+      this.respond(IntentMessageTypes.findIntentResponse, requestUuid, {
+        appIntent: { intent: { name: req.data.intent }, apps },
+      });
+      return;
+    }
+
+    if (type === IntentMessageTypes.findIntentsByContextRequest) {
+      const req = FindIntentsByContextRequestPayloadSchema.safeParse(payload);
+      if (!req.success) return;
+      const byIntent = new Map<string, AppMetadata[]>();
+      for (const app of provides.apps) {
+        for (const decl of app.intents) {
+          if (decl.contextType && decl.contextType !== req.data.context.type) continue;
+          const list = byIntent.get(decl.intent) ?? [];
+          list.push(this.metadataOf(app, decl.resultType));
+          byIntent.set(decl.intent, list);
+        }
+      }
+      this.respond(IntentMessageTypes.findIntentsByContextResponse, requestUuid, {
+        appIntents: [...byIntent].map(([name, apps]) => ({ intent: { name }, apps })),
+      });
+      return;
+    }
+
+    if (type === IntentMessageTypes.raiseIntentRequest) {
+      const req = RaiseIntentRequestPayloadSchema.safeParse(payload);
+      if (!req.success) return;
+      const app = provides.apps.find((a) => a.appId === req.data.app.appId);
+      if (!app) {
+        this.respondError(IntentMessageTypes.raiseIntentResponse, requestUuid, ResolveError.TargetAppUnavailable, `no app '${req.data.app.appId}'`);
+        return;
+      }
+      // Phase 1: name the instance that took it (`source.instanceId` MUST be set).
+      this.respond(IntentMessageTypes.raiseIntentResponse, requestUuid, {
+        intentResolution: {
+          intent: req.data.intent,
+          source: { appId: app.appId, instanceId: app.instanceId ?? `${app.appId}-1`, desktopAgent: this.assignedName },
+        },
+      });
+      // Phase 2: the answer.
+      try {
+        const context = await provides.onRaise?.({ intent: req.data.intent, context: req.data.context, app: req.data.app });
+        this.respond(IntentMessageTypes.raiseIntentResultResponse, requestUuid, {
+          intentResult: context ? { context } : {},
+        });
+      } catch (err) {
+        this.respondError(
+          IntentMessageTypes.raiseIntentResultResponse,
+          requestUuid,
+          ResultError.IntentHandlerRejected,
+          err instanceof Error ? err.message : 'handler rejected',
+        );
+      }
+    }
+  }
+
+  /** Our apps that handle `intent`, optionally narrowed to a context type. */
+  private appsFor(intent: string, contextType?: string): AppMetadata[] {
+    const out: AppMetadata[] = [];
+    for (const app of this.opts.provides!.apps) {
+      const decl = app.intents.find((i) => i.intent === intent && (!contextType || !i.contextType || i.contextType === contextType));
+      if (decl) out.push(this.metadataOf(app, decl.resultType));
+    }
+    return out;
+  }
+
+  private metadataOf(app: ProvidedApp, resultType?: string): AppMetadata {
+    return {
+      appId: app.appId,
+      instanceId: app.instanceId ?? `${app.appId}-1`,
+      desktopAgent: this.assignedName,
+      title: app.title,
+      resultType,
+    };
+  }
+
+  /** An agentResponse: `{ type, payload, meta{requestUuid, responseUuid, timestamp} }`. */
+  private respond(type: string, requestUuid: string, payload: Record<string, unknown>): void {
+    this.socket?.send(JSON.stringify({
+      type,
+      payload: JSON.parse(JSON.stringify(payload)),
+      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString() },
+    }));
+  }
+
+  /** An agentErrorResponse: the FDC3 error literal in `payload.error`. */
+  private respondError(type: string, requestUuid: string, error: string, detail: string): void {
+    this.socket?.send(JSON.stringify({
+      type,
+      payload: { error },
+      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString(), errorDetails: [detail] },
+    }));
   }
 
   private isResponse(type: string): boolean {

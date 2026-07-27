@@ -449,9 +449,18 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     down the socket → two-phase relayed back; `DesktopAgentNotFound` / `AgentDisconnected` / self-target
     guard). 81 xunit (+5 `IntentFanoutTests`). Docs: FDC3-COVERAGE (loud "no `addIntentListener`" note
     + cache-not-wire framing), PRODUCTION-READINESS.
-  - [ ] **3b — container app initiates** — a real container app reaching out needs the kernel's
-    interop broker to merge bridge fan-out into its native `fdc3.findIntent`; plus a headless two-agent
-    e2e (extend `packages/fdc3-agent` with a provider mode) and live verification.
+  - [x] **3b — agent-to-agent proven live** (done 2026-07-27). `packages/fdc3-agent` gained a
+    **provider mode** (`provides: { apps, onRaise }`) that answers what the bridge forwards, making a
+    true two-agent test possible: `two-agent.live.test.ts` connects TWO independent agents to the real
+    bridge and one discovers + raises at an app the other fronts — fan-out discovery (with the peer's
+    `desktopAgent`/`instanceId` stamped), the two-phase forwarded raise, a relayed
+    `IntentHandlerRejected`, `DesktopAgentNotFound`, and `findIntentsByContext`. 5 live tests; 15
+    vitest total in the package. This is the conformance proof for 3a's hub machinery over real
+    sockets, with no code shared with the bridge.
+  - [ ] **3c — container app initiates** — the remaining direction: a *container* app raising at a
+    remote app. Needs a kernel↔bridge bus message pair for remote discovery/raise (new wire shape,
+    TS zod + C# records + golden parity) and the kernel's interop broker merging bridge fan-out into
+    its native `fdc3.findIntent`, then live verification under OpenFin.
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because

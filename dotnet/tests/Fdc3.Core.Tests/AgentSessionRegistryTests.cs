@@ -148,12 +148,12 @@ public class AgentSessionRegistryTests
         Assert.Equal(2, beta.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate).Count);
 
         await registry.RemoveAsync(gamma, AgentCloseReason.Normal, "bye", CancellationToken.None);
-        await alpha.WaitForSendsAsync(1);
-        await beta.WaitForSendsAsync(1);
 
         // "the `connectedAgentsUpdate` message sent in step 6 should also be sent whenever an
-        //  agent disconnects from the bridge to update other agents".
-        var departure = alpha.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1];
+        //  agent disconnects from the bridge to update other agents". Wait for the DEPARTURE
+        // specifically: counting sends would be satisfied by the joins already banked.
+        var departure = await alpha.WaitForAgentUpdateAsync("removeAgent", "gamma");
+        await beta.WaitForAgentUpdateAsync("removeAgent", "gamma");
         Assert.Equal("gamma", departure.GetProperty("payload").GetProperty("removeAgent").GetString());
         Assert.Equal(2, departure.GetProperty("payload").GetProperty("allAgents").GetArrayLength());
         // A departure answers no request, so "should be the same as the responseUuid for a
@@ -189,8 +189,7 @@ public class AgentSessionRegistryTests
         await removal;
 
         // And the surviving agent was actually told, which is the point of not hanging.
-        await healthy.WaitForSendsAsync(1);
-        var departure = healthy.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1];
+        var departure = await healthy.WaitForAgentUpdateAsync("removeAgent", "wedged");
         Assert.Equal("wedged", departure.GetProperty("payload").GetProperty("removeAgent").GetString());
     }
 
@@ -208,8 +207,7 @@ public class AgentSessionRegistryTests
         await cancelled.CancelAsync();
         await registry.RemoveAsync(leaving, AgentCloseReason.Normal, "bye", cancelled.Token);
 
-        await healthy.WaitForSendsAsync(1);
-        var departure = healthy.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1];
+        var departure = await healthy.WaitForAgentUpdateAsync("removeAgent", "leaving");
         Assert.Equal("leaving", departure.GetProperty("payload").GetProperty("removeAgent").GetString());
     }
 
@@ -409,9 +407,8 @@ public class AgentSessionRegistryTests
 
         Assert.Equal(AgentConnectionState.Closed, session.State);
         Assert.Equal(AgentCloseReason.Unresponsive, channel.ClosedWith);
-        await witness.WaitForSendsAsync(1);
-        Assert.Equal("acme", witness.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1]
-            .GetProperty("payload").GetProperty("removeAgent").GetString());
+        var eviction = await witness.WaitForAgentUpdateAsync("removeAgent", "acme");
+        Assert.Equal("acme", eviction.GetProperty("payload").GetProperty("removeAgent").GetString());
     }
 
     [Fact]
