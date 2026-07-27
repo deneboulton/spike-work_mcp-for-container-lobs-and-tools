@@ -29,19 +29,28 @@ const BRIDGE_HTTP = 'http://localhost:7346';
 const BUS_URL = 'ws://localhost:7346/bus';
 const FDC3_URL = 'ws://localhost:7346/fdc3';
 
-async function bridgeUp(): Promise<boolean> {
+/**
+ * Reachable AND on the dev ws hub. The transport check is not paranoia: `npm run up:openfin` runs
+ * the bridge on the OpenFin IAB, where `/healthz` answers exactly as it does here but `/bus` does
+ * not exist — this test's kernel stand-in would then hang on a fabric it can never join. A skip
+ * says "wrong topology for this test"; a failure would say "the feature is broken", and only one
+ * of those is true.
+ */
+async function busBridgeUp(): Promise<boolean> {
   try {
-    return (await fetch(`${BRIDGE_HTTP}/healthz`, { signal: AbortSignal.timeout(1000) })).ok;
+    const res = await fetch(`${BRIDGE_HTTP}/readyz`, { signal: AbortSignal.timeout(1000) });
+    if (!res.ok) return false;
+    return ((await res.json()) as { transport?: string }).transport === 'wshub';
   } catch {
     return false;
   }
 }
 
-const online = await bridgeUp();
+const online = await busBridgeUp();
 const suite = online ? describe : describe.skip;
 if (!online) {
   // eslint-disable-next-line no-console
-  console.warn('[kernel remote intents] no bridge on :7346 — skipping (npm run bridge to enable)');
+  console.warn('[kernel remote intents] no ws-hub bridge on :7346 — skipping (npm run bridge to enable)');
 }
 
 suite('the container asks the bridge about apps it cannot see', () => {

@@ -652,11 +652,17 @@ answers from its own registry **and** the bridge's fan-out, and the bridge is de
 about *peers only*, because the kernel already holds the container's half — asking twice would list
 every desk twice. And degradation is one-directional: a bridge that is down or slow costs the desk
 the remote half of discovery and never the answer, because narrowing discovery is not worth failing
-a call over. What is NOT proven is the live leg — the OpenFin broker's overridden methods are all
-declared `Promise<unknown>`, so the shapes we return are argued from the adapter's own type
-declarations plus an assumption about OpenFin's FDC3 mapping, and a remote raise has no local intent
-listener for `getResult()` to resolve against. Headless proof exists on both wire halves; the
-container run is outstanding, as it is for batch 2.
+a call over. The live container run (2026-07-27) settled what the type declarations could not: the
+`AppIntent` and `IntentResolution` shapes we answer with are the ones OpenFin's FDC3 layer expects —
+a real desk's `findIntent` lists the remote app stamped `desktopAgent`, and its `raiseIntent`
+resolves against the remote instance and reaches the remote handler. **`getResult()` is the one
+thing that does not work**: OpenFin settles it from intent-result plumbing keyed on a local
+listener, and a remote raise returns before `setIntentTarget` is reached, so the promise never
+settles. The result exists (it rides the broker's return value) but not where FDC3 says to look.
+That is a container-integration gap, not a bridge or wire one — the identical raise over the bus
+link returns both phases — and the fix belongs on the side that owns the seam: give the runtime
+something local to settle against rather than teach desks a private accessor. Tracked in
+[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 

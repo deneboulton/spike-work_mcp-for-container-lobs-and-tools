@@ -479,10 +479,23 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     recorded as a knowing deviation in FDC3-COVERAGE). 246 xunit (+22) + 196 vitest, incl. a new
     live `packages/kernel/test/remoteIntents.live.test.ts` proving the leg against a real bridge and
     a real independent agent. Docs: FLOWS ("Container app raises at a remote agent"), README worked
-    example, ARCHITECTURE ("The container as an asker"), FDC3-COVERAGE, PRODUCTION-READINESS (two
-    new entries). **Still open:** the live OpenFin run — the broker overrides answer methods the
-    adapter declares `Promise<unknown>`, so the return shapes are argued, not proven, and a remote
-    raise has no local listener for `getResult()` to resolve against.
+    example, ARCHITECTURE ("The container as an asker"), FDC3-COVERAGE, PRODUCTION-READINESS.
+    **Live OpenFin run done 2026-07-27** (kernel topology, bridge on the IAB, real `fx-trader` desk
+    driven through its own FDC3 2.0 handle, independent `zenith` agent on `/fdc3`): discovery merges
+    correctly — the desk's `fdc3.findIntent` returns nothing before the agent connects and
+    `{ appId: zenith-charts, instanceId: chart-1, desktopAgent: zenith }` the moment it does — and
+    the raise resolves correctly against the remote instance with the handler reached. **The one
+    thing that does NOT work: `IntentResolution.getResult()` never settles.** OpenFin settles it
+    from intent-result plumbing keyed on a LOCAL intent listener, and the remote branch returns
+    before `setIntentTarget`; the result exists on `resolution.result` but not where FDC3 says to
+    look. Not a bridge or wire fault — the same raise over the bus link returns both phases. Fix
+    (its own item below): a kernel-owned proxy listener fronting the remote app for the duration of
+    the raise, never a private accessor taught to desks.
+  - [ ] **3d — settle `getResult()` for a remote raise under OpenFin.** The one gap the live run
+    found. A kernel-owned transient intent listener stands in for the remote app so
+    `setIntentTarget` has something local to resolve against, and the relayed remote result settles
+    it — making a remote raise indistinguishable from a local one to the raising desk, which is the
+    whole promise of the projection. Needs a live container run to close, same as 3c.
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
