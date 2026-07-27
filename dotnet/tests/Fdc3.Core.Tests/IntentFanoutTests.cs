@@ -27,13 +27,21 @@ public sealed class IntentFanoutTests
     private static AgentSessionRegistry Build(int peerTimeoutMs = 5000)
     {
         var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs };
-        var router = new IntentRequestRouter(new EmptyCatalog(), options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
     }
 
     private static ReadOnlyMemory<byte> FindIntentReq(string intent, string uuid) => Frames.Utf8($$"""
         { "type": "findIntentRequest", "payload": { "intent": "{{intent}}" },
           "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+        """);
+
+    /// <summary>A spec-legal answer from an agent that leaves <c>desktopAgent</c> for the bridge to add.</summary>
+    private static ReadOnlyMemory<byte> UnstampedFindIntentResp(string uuid, string appId, string intent) => Frames.Utf8($$"""
+        { "type": "findIntentResponse",
+          "payload": { "appIntent": { "intent": { "name": "{{intent}}" }, "apps": [ { "appId": "{{appId}}", "instanceId": "i-1" } ] } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
         """);
 
     private static ReadOnlyMemory<byte> FindIntentResp(string uuid, string appId, string agent, string intent) => Frames.Utf8($$"""
@@ -96,6 +104,27 @@ public sealed class IntentFanoutTests
         Assert.Equal("blotter", apps[0].GetProperty("appId").GetString());
         var sources = response.GetProperty("meta").GetProperty("sources");
         Assert.Equal("zenith", sources[0].GetProperty("desktopAgent").GetString());
+    }
+
+    [Fact]
+    public async Task The_bridge_adds_desktopAgent_to_a_peers_apps_before_collating_them()
+    {
+        // The spec assigns this to the bridge, not the answering agent: "the AppMetadata elements
+        // in the AppIntent do not have a desktopAgent field yet, and the meta element does not
+        // contain a sources element, both of which the bridge will add"
+        // (spec/fdc3/v2.2.3/website/docs/agent-bridging/ref/findIntent.md). Without it the asking
+        // agent cannot address a follow-up raise at the app it just discovered.
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(asker, FindIntentReq("ViewChart", "find-3"), CancellationToken.None);
+        var forwarded = await WaitForFrame(peerCh, "findIntentRequest");
+        await registry.DeliverAsync(peer, UnstampedFindIntentResp(RequestUuid(forwarded), "blotter", "ViewChart"), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        var apps = response.GetProperty("payload").GetProperty("appIntent").GetProperty("apps");
+        Assert.Equal("zenith", apps[0].GetProperty("desktopAgent").GetString());
     }
 
     [Fact]

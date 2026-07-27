@@ -44,6 +44,29 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   to `ResolveError.IntentDeliveryFailed` (least-wrong). Revisit when attested-registration refusals
   become reachable for remote agents. Comment: `dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`.
 
+### The container's agent name is configured in two places
+
+- **Demo-grade:** the bridge owns it (`Fdc3:ContainerAgentName`) and the kernel's broker holds its
+  own default (`DEFAULT_CONTAINER_AGENT_NAME`) to decide whether a target's `desktopAgent` is
+  "us". Rename the container agent on one side only and the two disagree.
+- **Why it is safe today:** the failure is a refusal, not a loop — a raise the kernel wrongly
+  believes is remote is refused by the bridge's self-target guard, and one it wrongly believes is
+  local fails to find a window. Comment: `KernelBrokerHooks.containerAgentName`.
+- **Production:** the bridge should tell the kernel its assigned name on the kernel↔bridge link
+  (an additive field on the hello it already sends), so the name has one source.
+
+### Remote-raise loop protection cannot span a peer agent
+
+- **Demo-grade:** the `route` hop history rides OUR bus message only. FDC3 bridging frames are
+  spec-fixed, so a route cannot be carried across a socket to a peer agent — a cycle that leaves
+  through agent *A*, is re-emitted by *A* as a fresh raise, and returns is bounded by
+  `Fdc3:MaxRemoteHops` only for the hops this bridge can see. The in-process guard
+  (`IRaiseLoopGuard`) catches the immediate app↔agent re-entry, and nothing catches a longer cycle
+  through two cooperating agents.
+- **Production:** the honest fix is a standards-track one (a bridging-level correlation or hop
+  field), not a private extension — a non-spec field on a conformant frame would break every agent
+  that validates it. Until then, per-agent in-flight caps and rate limits (below) are the mitigation.
+
 ### Co-hosted `/fdc3` port, not the scan range
 
 - **Demo-grade:** `/fdc3` shares the bridge's existing listener; agents are pointed at the URL.

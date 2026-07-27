@@ -45,10 +45,24 @@ public static class Fdc3SurfaceExtensions
         // resolution policy, one dispatcher, shared with the MCP surface. The registry picks the
         // router up through its optional ctor param, so Active agents' intent frames are answered.
         services.AddSingleton<IIntentCatalog, IntentCatalog>();
+        // The outbound half, shared by both origins: the peer machinery (fan-out, forwarded raise)
+        // and the cycle guard that spans them. IntentRequestRouter answers socket-origin requests;
+        // RemoteIntentGateway answers container-origin ones off the bus — same broker underneath,
+        // so neither direction carries a private copy of the fan-out.
+        services.AddSingleton<IPeerIntentBroker, PeerIntentBroker>();
+        services.AddSingleton<IRaiseLoopGuard, RaiseLoopGuard>();
         services.AddSingleton<IIntentRequestRouter, IntentRequestRouter>();
-        services.AddSingleton<IAgentSessionRegistry, AgentSessionRegistry>();
+        // One registry instance behind two seams: the connection layer's (IAgentSessionRegistry)
+        // and the peer set the outbound direction resolves against (IAgentPeers). Naming the
+        // concrete here is exactly what a composition root is for.
+        services.AddSingleton<AgentSessionRegistry>();
+        services.AddSingleton<IAgentSessionRegistry>(sp => sp.GetRequiredService<AgentSessionRegistry>());
+        services.AddSingleton<IAgentPeers>(sp => sp.GetRequiredService<AgentSessionRegistry>());
+        services.AddSingleton<IRemoteIntentGateway, RemoteIntentGateway>();
+        services.AddSingleton<IRemoteIntentCoordinator, RemoteIntentCoordinator>();
         services.AddSingleton<Fdc3SocketHandler>();
         services.AddHostedService<Fdc3SweepWorker>();
+        services.AddHostedService<Fdc3RemoteIntentWorker>();
 
         services.AddSingleton<IProtocolSurface, Fdc3ProtocolSurface>();
         return services;

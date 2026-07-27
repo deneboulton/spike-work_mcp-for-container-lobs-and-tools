@@ -1,0 +1,369 @@
+using System.Text.Json;
+using Fdc3.Core.Connection;
+using Fdc3.Core.Intents;
+using Fdc3.Core.Protocol;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Fdc3.Core.Tests;
+
+/// <summary>
+/// The CONTAINER as the asker: a container app discovering and raising at an app another Desktop
+/// Agent fronts, over the kernel↔bridge remote-intent link. The mirror of
+/// <see cref="IntentFanoutTests"/>, which drives the same peer machinery from a socket instead.
+///
+/// The kernel is stubbed out entirely — these tests call <see cref="RemoteIntentGateway"/>
+/// directly, because what is under test is the bridge's half: who gets asked, what the collation
+/// says, and which raises are refused before anything leaves the process.
+/// </summary>
+public sealed class RemoteIntentTests
+{
+    /// <summary>A container with no apps of its own: the gateway must not consult it either way.</summary>
+    private sealed class EmptyCatalog : IIntentCatalog
+    {
+        public AppIntent? FindIntent(string intent, JsonElement? context, string? resultType) => null;
+        public IReadOnlyList<AppIntent> FindIntentsByContext(JsonElement context, string? resultType) => [];
+        public Task<RaiseOutcome> RaiseAsync(string intent, JsonElement context, AppIdentifier app, CancellationToken ct) =>
+            Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.NoAppsFound, "no local apps"));
+    }
+
+    private sealed record Harness(AgentSessionRegistry Registry, RemoteIntentGateway Gateway, IRaiseLoopGuard Guard);
+
+    private static Harness Build(int peerTimeoutMs = 5000, int maxHops = 4)
+    {
+        var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs, MaxRemoteHops = maxHops };
+        var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
+        var guard = new RaiseLoopGuard();
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
+        var gateway = new RemoteIntentGateway(broker, registry, guard, options, NullLogger<RemoteIntentGateway>.Instance);
+        return new Harness(registry, gateway, guard);
+    }
+
+    private static JsonElement Context(string type) =>
+        JsonDocument.Parse($$"""{ "type": "{{type}}", "ticker": "AAPL" }""").RootElement.Clone();
+
+    private static ReadOnlyMemory<byte> FindIntentResp(string uuid, string appId, string agent, string intent) => Frames.Utf8($$"""
+        { "type": "findIntentResponse",
+          "payload": { "appIntent": { "intent": { "name": "{{intent}}" }, "apps": [ { "appId": "{{appId}}", "instanceId": "i-1", "desktopAgent": "{{agent}}" } ] } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    /// <summary>A spec-legal answer from an agent that leaves <c>desktopAgent</c> for the bridge to add.</summary>
+    private static ReadOnlyMemory<byte> UnstampedFindIntentResp(string uuid, string appId, string intent) => Frames.Utf8($$"""
+        { "type": "findIntentResponse",
+          "payload": { "appIntent": { "intent": { "name": "{{intent}}" }, "apps": [ { "appId": "{{appId}}", "instanceId": "i-1" } ] } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> FindByContextResp(string uuid, string intent, string appId, string agent) => Frames.Utf8($$"""
+        { "type": "findIntentsByContextResponse",
+          "payload": { "appIntents": [ { "intent": { "name": "{{intent}}" }, "apps": [ { "appId": "{{appId}}", "instanceId": "i-1", "desktopAgent": "{{agent}}" } ] } ] },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseResolution(string uuid, string appId, string agent) => Frames.Utf8($$"""
+        { "type": "raiseIntentResponse",
+          "payload": { "intentResolution": { "intent": "ViewChart", "source": { "appId": "{{appId}}", "instanceId": "i-1", "desktopAgent": "{{agent}}" } } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-a", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseResult(string uuid) => Frames.Utf8($$"""
+        { "type": "raiseIntentResultResponse",
+          "payload": { "intentResult": { "context": { "type": "fdc3.chart", "status": "shown" } } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseError(string uuid, string error, string detail) => Frames.Utf8($$"""
+        { "type": "raiseIntentResponse", "payload": { "error": "{{error}}" },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-e", "timestamp": "2026-07-27T10:00:00.000Z", "errorDetails": [ "{{detail}}" ] } }
+        """);
+
+    private static string RequestUuid(JsonElement frame) => frame.GetProperty("meta").GetProperty("requestUuid").GetString()!;
+
+    [Fact]
+    public async Task FindIntent_asks_every_connected_agent_and_returns_them_as_sources()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.FindIntentAsync(
+            new RemoteFindIntentRequest { Intent = "ViewChart", Context = Context("fdc3.instrument") },
+            CancellationToken.None);
+
+        // The container is the asker, so the bridge stamps ITS name as the request source — the
+        // same anti-impersonation rule an agent-origin fan-out follows.
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentRequest);
+        Assert.Equal(TestOptions.Default.ContainerAgentName, forwarded.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+
+        await registry.DeliverAsync(peer, FindIntentResp(RequestUuid(forwarded), "blotter", "zenith", "ViewChart"), CancellationToken.None);
+
+        var response = await pending;
+        Assert.Equal("blotter", Assert.Single(response.AppIntent.Apps).AppId);
+        Assert.Equal("zenith", Assert.Single(response.Sources!).DesktopAgent);
+        Assert.Null(response.ErrorSources);
+    }
+
+    [Fact]
+    public async Task The_bridge_stamps_desktopAgent_onto_a_peers_apps_because_the_peer_need_not()
+    {
+        // A conforming agent answers with NO desktopAgent — the spec's own worked example does
+        // exactly this ("the AppMetadata elements in the AppIntent do not have a desktopAgent field
+        // yet… both of which the bridge will add", agent-bridging/ref/findIntent.md). Without the
+        // stamp the candidate is indistinguishable from a container app, and the caller's follow-up
+        // raise resolves locally instead of going back out. Our own reference agent self-stamps,
+        // which is precisely why this case needs a fixture of its own.
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.FindIntentAsync(
+            new RemoteFindIntentRequest { Intent = "ViewChart", Context = Context("fdc3.instrument") },
+            CancellationToken.None);
+
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentRequest);
+        await registry.DeliverAsync(peer, UnstampedFindIntentResp(RequestUuid(forwarded), "blotter", "ViewChart"), CancellationToken.None);
+
+        var response = await pending;
+        Assert.Equal("zenith", Assert.Single(response.AppIntent.Apps).DesktopAgent);
+    }
+
+    [Fact]
+    public async Task A_desktopAgent_the_peer_did_set_survives_the_stamp()
+    {
+        // An agent fronting apps on behalf of a further agent knows an origin the bridge cannot
+        // see; overwriting it would flatten that chain into a hop that never happened.
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.FindIntentAsync(
+            new RemoteFindIntentRequest { Intent = "ViewChart", Context = Context("fdc3.instrument") },
+            CancellationToken.None);
+
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentRequest);
+        await registry.DeliverAsync(peer, FindIntentResp(RequestUuid(forwarded), "blotter", "downstream-agent", "ViewChart"), CancellationToken.None);
+
+        var response = await pending;
+        Assert.Equal("downstream-agent", Assert.Single(response.AppIntent.Apps).DesktopAgent);
+    }
+
+    [Fact]
+    public async Task FindIntent_with_no_peers_answers_empty_rather_than_NoAppsFound()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+
+        var response = await h.Gateway.FindIntentAsync(
+            new RemoteFindIntentRequest { Intent = "ViewChart" }, CancellationToken.None);
+
+        // "No PEER has one" is a normal intermediate answer: the kernel merges this with the
+        // container's own hits, so failing here would hide the container's own apps.
+        Assert.Empty(response.AppIntent.Apps);
+        Assert.Equal("ViewChart", response.AppIntent.Intent.Name);
+        Assert.Null(response.ErrorSources);
+    }
+
+    [Fact]
+    public async Task A_silent_peer_becomes_an_errorSource_not_a_stall()
+    {
+        var h = Build(peerTimeoutMs: 150);
+        await using var registry = h.Registry;
+        await Frames.ConnectAsync(registry, "zenith", "req-b"); // connected, never answers
+
+        var response = await h.Gateway.FindIntentAsync(
+            new RemoteFindIntentRequest { Intent = "ViewChart" }, CancellationToken.None);
+
+        Assert.Equal("zenith", Assert.Single(response.ErrorSources!).DesktopAgent);
+        Assert.NotEmpty(response.ErrorDetails!);
+    }
+
+    [Fact]
+    public async Task FindIntentsByContext_merges_peers_by_intent_name()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.FindIntentsByContextAsync(
+            new RemoteFindIntentsByContextRequest { Context = Context("fdc3.instrument") }, CancellationToken.None);
+
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentsByContextRequest);
+        await registry.DeliverAsync(peer, FindByContextResp(RequestUuid(forwarded), "ViewChart", "blotter", "zenith"), CancellationToken.None);
+
+        var response = await pending;
+        var appIntent = Assert.Single(response.AppIntents);
+        Assert.Equal("ViewChart", appIntent.Intent.Name);
+        Assert.Equal("blotter", Assert.Single(appIntent.Apps).AppId);
+    }
+
+    [Fact]
+    public async Task A_remote_raise_returns_BOTH_phases_in_one_response()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader" },
+        }, CancellationToken.None);
+
+        var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        var uuid = RequestUuid(forwarded);
+        await registry.DeliverAsync(target, RaiseResolution(uuid, "blotter", "zenith"), CancellationToken.None);
+        await registry.DeliverAsync(target, RaiseResult(uuid), CancellationToken.None);
+
+        var response = await pending;
+        // The bus settles once, so the resolution cannot arrive on a frame of its own — both
+        // phases ride this answer (see RemoteRaiseIntentResponse).
+        Assert.Equal("i-1", response.Resolution!.Source.InstanceId);
+        Assert.Equal("fdc3.chart", response.Result!.Context!.Value.GetProperty("type").GetString());
+        Assert.Null(response.Error);
+        Assert.Equal("zenith", response.Source!.DesktopAgent);
+    }
+
+    [Fact]
+    public async Task A_remote_handler_failure_keeps_the_FDC3_error_literal()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+        }, CancellationToken.None);
+
+        var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        await registry.DeliverAsync(target, RaiseError(RequestUuid(forwarded), ResolveError.TargetAppUnavailable, "gone"), CancellationToken.None);
+
+        var response = await pending;
+        Assert.Equal(ResolveError.TargetAppUnavailable, response.Error);
+        Assert.Equal(RemoteRaisePhase.Resolution, response.ErrorPhase);
+        Assert.Null(response.Result);
+    }
+
+    [Fact]
+    public async Task A_raise_at_an_unconnected_agent_is_DesktopAgentNotFound()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+
+        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "ghost" },
+        }, CancellationToken.None);
+
+        Assert.Equal(ResolveError.DesktopAgentNotFound, response.Error);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("openfin-container")]
+    public async Task A_raise_targeting_the_container_itself_is_refused(string? agent)
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+
+        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "fx-trader", DesktopAgent = agent },
+        }, CancellationToken.None);
+
+        // The container's own apps are reachable natively; a round trip through the bridge back
+        // to where it started would be latency and nothing else.
+        Assert.Equal(ResolveError.TargetAppUnavailable, response.Error);
+    }
+
+    [Fact]
+    public async Task A_raise_is_refused_once_the_route_reaches_the_hop_limit()
+    {
+        var h = Build(maxHops: 2);
+        await using var registry = h.Registry;
+        await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Route = ["acme", "openfin-container"],
+        }, CancellationToken.None);
+
+        Assert.Equal(ResolveError.IntentDeliveryFailed, response.Error);
+        Assert.Contains("hop limit", response.ErrorDetail);
+    }
+
+    [Fact]
+    public async Task A_raise_at_an_agent_already_on_the_route_is_refused()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Route = ["zenith"],
+        }, CancellationToken.None);
+
+        Assert.Equal(ResolveError.IntentDeliveryFailed, response.Error);
+    }
+
+    [Fact]
+    public async Task An_app_cannot_raise_back_at_the_agent_whose_raise_it_is_handling()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        // zenith's raise is in flight at fx-trader — the state IntentRequestRouter registers
+        // around a local raise. fx-trader raising back at zenith right now closes the cycle.
+        using (h.Guard.EnterInboundRaise("zenith", "fx-trader"))
+        {
+            var refused = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+            {
+                Intent = "ViewChart",
+                Context = Context("fdc3.instrument"),
+                App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+                Source = new AppIdentifier { AppId = "fx-trader" },
+            }, CancellationToken.None);
+            Assert.Equal(ResolveError.IntentDeliveryFailed, refused.Error);
+
+            // Narrow on purpose: another container app raising at zenith is ordinary traffic, so
+            // it must NOT be caught — it reaches the forwarding path (and fails only for want of
+            // an answer within the test's budget, which is a different error).
+            var other = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+            {
+                Intent = "ViewChart",
+                Context = Context("fdc3.instrument"),
+                App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+                Source = new AppIdentifier { AppId = "fx-sales" },
+                Route = ["zenith"], // refused for a DIFFERENT reason, so the call returns promptly
+            }, CancellationToken.None);
+            Assert.DoesNotContain("already handling", other.ErrorDetail);
+        }
+
+        // …and once the inbound raise settles, the guard lifts.
+        var afterwards = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "ghost" },
+            Source = new AppIdentifier { AppId = "fx-trader" },
+        }, CancellationToken.None);
+        Assert.Equal(ResolveError.DesktopAgentNotFound, afterwards.Error);
+    }
+}

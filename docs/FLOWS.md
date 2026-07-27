@@ -805,6 +805,65 @@ the origin fast with `AgentDisconnected` (bulk eviction's outward face) rather t
 forward budget. If fan-out latency ever matters, the fix is a bridge-side cache keyed on
 `connectedAgentsUpdate` — behind this same wire, not a new message (docs/PRODUCTION-READINESS.md).
 
+## Container app raises at a remote agent (Stage 5 batch 3c — inside → out)
+
+What to notice: **the desk calls plain FDC3 and never learns any of this exists.** The kernel is
+the container's interop broker, so `fdc3.findIntent` lands in *its* `handleInfoForIntent`, which
+merges two answers — its own registry (in-process, no wire) and a bridge fan-out across every
+connected Desktop Agent — into one `AppIntent`. The bridge is asked **only about peers**: the
+kernel already holds the container's half, and asking twice would list every desk twice. A raise
+naming another `desktopAgent` never touches a container window; the kernel hands it to the bridge
+on `platform/fdc3/remote` and the bridge forwards it down that agent's socket, reusing the same
+`IPeerIntentBroker` the agent-origin direction uses — one fan-out implementation, two origins.
+
+The deliberate deviation is in the last frame: the platform bus settles a request **once**, and its
+only non-terminal frame (`invocation.progress`) is advisory and dropped under back-pressure, so the
+`IntentResolution` must not ride one. Both raise phases therefore arrive together in one response.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as Desk (fx-trader)
+    participant K as Kernel broker (handleInfoForIntent / handleFiredIntent)
+    participant REG as Kernel registry
+    participant BR as Bridge FDC3 surface (RemoteIntentGateway)
+    participant Z as Agent zenith
+
+    D->>K: fdc3.findIntent('ViewChart', context)
+    par container half (in-process)
+        K->>REG: liveHandlersOf(intent, contextType)
+        REG-->>K: [fx-sales@openfin-container]
+    and peer half (bus → bridge → fan-out)
+        K->>BR: fdc3.remote.findIntent [platform/fdc3/remote]
+        BR->>Z: findIntentRequest [bridgeRequest, meta.source = openfin-container]
+        Z-->>BR: findIntentResponse {appIntent}
+        BR-->>K: {appIntent, sources:[zenith], errorSources:[…]}
+    end
+    K-->>D: AppIntent {apps: container + zenith}
+
+    D->>K: fdc3.raiseIntent('ViewChart', ctx, {appId: blotter, desktopAgent: zenith})
+    Note over K: target names another agent → never setIntentTarget
+    K->>BR: fdc3.remote.raiseIntent {app, source: fx-trader, route}
+    Note over BR: refuse if self-targeted / hop limit / agent on route /<br/>this app is already handling a raise FROM zenith
+    BR->>Z: raiseIntentRequest [forwarded]
+    Z-->>BR: raiseIntentResponse {intentResolution}
+    Z-->>BR: raiseIntentResultResponse {intentResult}
+    BR-->>K: {resolution, result, source: zenith}  ← both phases, one settle
+    K-->>D: IntentResolution (+ result)
+```
+
+Failure is honest at every hop: a bridge that is down or slow costs the desk the *remote half* of
+discovery, never the answer (the container's own apps still come back, and the miss is narrated on
+the kernel's activity feed); a raise at an unconnected agent answers `DesktopAgentNotFound`; a
+remote handler's rejection arrives as its own FDC3 error literal, which the broker re-throws so
+`fdc3.raiseIntent` rejects exactly as it would locally.
+
+**Loop protection lives on our messages and in bridge state, never on FDC3 frames** — a bridging
+frame's shape is spec-fixed, so a hop counter added to one would break every conforming agent. So:
+a bounded `route` on the bus message (`Fdc3:MaxRemoteHops`), a self-target refusal, and — for the
+cycle a route cannot see, because it crosses the socket — bridge-internal in-flight state that
+refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled.
+
 ## Topic reference
 
 | Topic | Kind | Carries |
@@ -812,6 +871,7 @@ forward budget. If fan-out latency ever matters, the fix is a bridge-side cache 
 | `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister` (from an app on graceful close, **and from the kernel on eviction** so the router releases native demand), `bridge.resync`, `task.complete` (deferred terminal result) |
 | `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct; owned by the kernel and forwarded to the bridge link in kernel topology |
 | `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
+| `platform/fdc3/remote` | request | container → bridge remote intents: `fdc3.remote.findIntent` / `fdc3.remote.findIntentsByContext` (peer fan-out, answered with the `sources`/`errorSources`/`errorDetails` trio) and `fdc3.remote.raiseIntent` (forwarded to the owning agent; **both** raise phases come back on the one response) |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
 | `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |

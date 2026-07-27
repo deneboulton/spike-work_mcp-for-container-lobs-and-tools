@@ -20,7 +20,9 @@ namespace Fdc3.Core.Intents;
 //   agent and collates (meta.sources / errorSources); a raise pre-targeted at a remote agent is
 //   forwarded down that agent's socket and its two-phase answer relayed back — the "inside → out"
 //   path (batch 3). The peer set arrives per-call as `IAgentPeers` so the registry can own this
-//   router without a DI cycle.
+//   router without a DI cycle, and the peer machinery itself lives behind IPeerIntentBroker,
+//   which the CONTAINER-origin entry point (RemoteIntentGateway) shares — this class owns the
+//   socket-origin half only, and neither direction has a private copy of the fan-out.
 //
 //   *** FDC3 Desktop Agent Bridging has NO addIntentListener message. ***
 //   An agent never declares its apps to the bridge; the ONLY discovery mechanism the spec
@@ -50,6 +52,8 @@ public interface IIntentRequestRouter
 
 public sealed class IntentRequestRouter(
     IIntentCatalog catalog,
+    IPeerIntentBroker peerBroker,
+    IRaiseLoopGuard loopGuard,
     Fdc3BridgeOptions options,
     TimeProvider time,
     ILogger<IntentRequestRouter> log) : IIntentRequestRouter
@@ -123,15 +127,15 @@ public sealed class IntentRequestRouter(
         // Local: the container's own apps.
         var local = catalog.FindIntent(intent, context, resultType);
         var apps = new List<AppMetadata>(local?.Apps ?? []);
-        var collation = new Collation(options.ContainerAgentName);
+        var collation = new IntentCollation();
         if (local is not null) collation.Sources.Add(Agent(options.ContainerAgentName));
 
         // Fan out to every OTHER agent, in parallel, each on its own deadline.
         var find = new FindIntentRequestPayload { Intent = intent, Context = context, ResultType = resultType };
-        await FanOutAsync(session, peers, IntentMessageTypes.FindIntentRequest, find, collation, resp =>
+        await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers), collation, (resp, agent) =>
         {
             var body = resp.Payload.Deserialize<FindIntentSuccessResponsePayload>(Fdc3Json.Options);
-            if (body?.AppIntent.Apps is { } peerApps) apps.AddRange(peerApps);
+            if (body?.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
             return body is not null;
         }, ct).ConfigureAwait(false);
 
@@ -149,25 +153,27 @@ public sealed class IntentRequestRouter(
     {
         // Merge AppIntents by intent name across container + every peer.
         var byIntent = new Dictionary<string, List<AppMetadata>>(StringComparer.Ordinal);
-        void Merge(IEnumerable<AppIntent> appIntents)
+        // `agent` is null for the container's own answer (IntentCatalog already stamps it) and the
+        // answering peer for a fanned-out one, which the bridge — not the peer — must stamp.
+        void Merge(IEnumerable<AppIntent> appIntents, DesktopAgentIdentifier? agent)
         {
             foreach (var ai in appIntents)
             {
                 if (!byIntent.TryGetValue(ai.Intent.Name, out var list)) byIntent[ai.Intent.Name] = list = [];
-                list.AddRange(ai.Apps);
+                list.AddRange(agent is { } a ? PeerIntentBroker.Stamp(ai.Apps, a) : ai.Apps);
             }
         }
 
         var local = catalog.FindIntentsByContext(context, resultType);
-        Merge(local);
-        var collation = new Collation(options.ContainerAgentName);
+        Merge(local, agent: null);
+        var collation = new IntentCollation();
         if (local.Count > 0) collation.Sources.Add(Agent(options.ContainerAgentName));
 
         var find = new FindIntentsByContextRequestPayload { Context = context, ResultType = resultType };
-        await FanOutAsync(session, peers, IntentMessageTypes.FindIntentsByContextRequest, find, collation, resp =>
+        await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers), collation, (resp, agent) =>
         {
             var body = resp.Payload.Deserialize<FindIntentsByContextSuccessResponsePayload>(Fdc3Json.Options);
-            if (body is not null) Merge(body.AppIntents);
+            if (body is not null) Merge(body.AppIntents, agent);
             return body is not null;
         }, ct).ConfigureAwait(false);
 
@@ -179,58 +185,9 @@ public sealed class IntentRequestRouter(
             new FindIntentsByContextSuccessResponsePayload { AppIntents = appIntents }, requestUuid, collation);
     }
 
-    /// <summary>
-    /// Ask every peer the same request in parallel, each within <see cref="Fdc3BridgeOptions.PeerRequestTimeoutMs"/>.
-    /// A peer that answers feeds <paramref name="onSuccess"/> and joins <c>sources</c>; one that
-    /// times out, errors, or has a full queue joins <c>errorSources</c> — discovery is never
-    /// blocked on the slowest peer, and the caller learns "we could not ask everyone" vs "no apps".
-    /// </summary>
-    private async Task FanOutAsync<TPayload>(AgentSession asker, IAgentPeers peers, string requestType, TPayload payload, Collation collation, Func<AgentResponseFrame, bool> onSuccess, CancellationToken ct)
-    {
-        var targets = peers.ActivePeersExcept(asker.SessionId);
-        if (targets.Count == 0) return;
-        var deadline = TimeSpan.FromMilliseconds(options.PeerRequestTimeoutMs);
-        var askerName = asker.AssignedName ?? "unknown";
-
-        await Task.WhenAll(targets.Select(async peer =>
-        {
-            var agentId = Agent(peer.AssignedName!);
-            var resp = await AskPeerAsync(peer, requestType, payload!, askerName, deadline, ct).ConfigureAwait(false);
-            lock (collation.Gate)
-            {
-                if (resp is null || resp.IsError || !onSuccess(resp))
-                {
-                    collation.ErrorSources.Add(agentId);
-                    collation.ErrorDetails.Add(resp?.ErrorDetail ?? "no response before the peer deadline");
-                }
-                else
-                {
-                    collation.Sources.Add(agentId);
-                }
-            }
-        })).ConfigureAwait(false);
-    }
-
-    /// <summary>Send one request to one peer and await its single response (null on timeout / full queue).</summary>
-    private async Task<AgentResponseFrame?> AskPeerAsync<TPayload>(AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, CancellationToken ct)
-    {
-        var uuid = Guid.NewGuid().ToString();
-        var tcs = new TaskCompletionSource<AgentResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = peer.AwaitResponses(uuid, resp => { tcs.TrySetResult(resp); return true; });
-
-        if (!peer.TrySend(BridgeRequest(requestType, payload, uuid, askerName)))
-        {
-            return null; // queue full — an errorSource, not a stall
-        }
-        try
-        {
-            return await tcs.Task.WaitAsync(deadline, time, ct).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            return null;
-        }
-    }
+    /// <summary>This session as an asker: its assigned name is stamped on peer requests, and it is excluded from its own fan-out.</summary>
+    private static PeerAsk Ask(AgentSession asker, IAgentPeers peers) =>
+        new(peers, asker.AssignedName ?? "unknown", asker.SessionId);
 
     // --- raiseIntent: local or forwarded -------------------------------------
 
@@ -257,15 +214,18 @@ public sealed class IntentRequestRouter(
                 SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.DesktopAgentNotFound, requestUuid, $"no connected agent '{targetAgent}'");
                 return;
             }
-            // Trivial loop guard: an agent raising at itself through the bridge is nonsensical, and
-            // is the one cycle a single-bridge star can form by construction. Richer loop protection
-            // lands with the container-initiated (kernel) path, where a raise can resolve back.
+            // An agent raising at itself through the bridge is nonsensical, and is the one cycle a
+            // single-bridge star can form without the container being involved. The cycle that
+            // needs the container — agent → container app → back at that agent — is IRaiseLoopGuard's,
+            // registered around the local raise below.
             if (target.SessionId == session.SessionId)
             {
                 SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.TargetAppUnavailable, requestUuid, "an agent cannot raise at itself through the bridge");
                 return;
             }
-            _ = Task.Run(() => ForwardRaiseAsync(session, requestUuid, target, new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app }, ct), ct);
+            var relay = new SocketRelay(this, session, requestUuid);
+            var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app };
+            _ = Task.Run(() => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct), ct);
             return;
         }
 
@@ -273,59 +233,32 @@ public sealed class IntentRequestRouter(
         _ = Task.Run(() => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, ct), ct);
     }
 
-    /// <summary>Forward a raise to the owning agent and relay its two-phase answer back to the origin.</summary>
-    private async Task ForwardRaiseAsync(AgentSession origin, string originUuid, AgentSession target, RaiseIntentRequestPayload payload, CancellationToken ct)
+    /// <summary>
+    /// Relay a forwarded raise's two phases straight back down the origin's socket, as they
+    /// arrive. The agent-origin direction never collapses the two phases: the socket carries both
+    /// messages the spec defines, and the origin agent's client is waiting for exactly that.
+    /// </summary>
+    private sealed class SocketRelay(IntentRequestRouter router, AgentSession origin, string originUuid) : IRaiseRelay
     {
-        var fwdUuid = Guid.NewGuid().ToString();
-        var targetAgent = Agent(target.AssignedName!);
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resolutionSeen = false;
+        public void Resolution(JsonElement payload, DesktopAgentIdentifier source) =>
+            router.SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, payload, originUuid, source);
 
-        using var registration = target.AwaitResponses(fwdUuid, resp =>
-        {
-            if (resp.IsError)
-            {
-                // Before a resolution the failure is phase-1 (raiseIntentResponse); after it,
-                // phase-2 (raiseIntentResultResponse). Carry the peer's FDC3 error literal through.
-                var type = resolutionSeen ? IntentMessageTypes.RaiseIntentResultResponse : IntentMessageTypes.RaiseIntentResponse;
-                SendError(origin, type, ErrorLiteralOf(resp), originUuid, resp.ErrorDetail ?? "remote agent error", targetAgent);
-                done.TrySetResult();
-                return true;
-            }
-            if (resp.Type == IntentMessageTypes.RaiseIntentResponse)
-            {
-                resolutionSeen = true;
-                SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, resp.Payload, originUuid, targetAgent);
-                return false; // keep waiting for the result
-            }
-            if (resp.Type == IntentMessageTypes.RaiseIntentResultResponse)
-            {
-                SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, resp.Payload, originUuid, targetAgent);
-                done.TrySetResult();
-                return true;
-            }
-            return false;
-        });
+        public void Result(JsonElement payload, DesktopAgentIdentifier source) =>
+            router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
 
-        if (!target.TrySend(BridgeRequest(IntentMessageTypes.RaiseIntentRequest, payload, fwdUuid, origin.AssignedName ?? "unknown")))
-        {
-            SendError(origin, IntentMessageTypes.RaiseIntentResponse, ResolveError.IntentDeliveryFailed, originUuid, "target agent queue full", targetAgent);
-            return;
-        }
-        try
-        {
-            await done.Task.WaitAsync(TimeSpan.FromMilliseconds(options.ForwardRaiseTimeoutMs), time, ct).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            var type = resolutionSeen ? IntentMessageTypes.RaiseIntentResultResponse : IntentMessageTypes.RaiseIntentResponse;
-            SendError(origin, type, BridgingError.ResponseToBridgeTimedOut, originUuid, "the target agent did not respond in time", targetAgent);
-        }
-        catch (OperationCanceledException) { /* shutdown */ }
+        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source) =>
+            router.SendError(
+                origin,
+                afterResolution ? IntentMessageTypes.RaiseIntentResultResponse : IntentMessageTypes.RaiseIntentResponse,
+                fdc3Error, originUuid, detail, source);
     }
 
     private async Task RunLocalRaiseAsync(AgentSession session, string requestUuid, string intent, JsonElement context, AppIdentifier app, CancellationToken ct)
     {
+        // Register the inbound leg for as long as the container is handling it: while this raise
+        // is in flight, the app answering it may not raise back at the agent that sent it. This is
+        // the only vantage point from which that cycle is visible — see IRaiseLoopGuard.
+        using var inbound = loopGuard.EnterInboundRaise(session.AssignedName ?? "unknown", app.AppId);
         try
         {
             var outcome = await catalog.RaiseAsync(intent, context, app, ct).ConfigureAwait(false);
@@ -362,14 +295,14 @@ public sealed class IntentRequestRouter(
 
     private void SendResolution(AgentSession session, string requestUuid, IntentResolution resolution) =>
         SendCollated(session, IntentMessageTypes.RaiseIntentResponse,
-            new RaiseIntentSuccessResponsePayload { IntentResolution = resolution }, requestUuid, Collation.Container(options.ContainerAgentName));
+            new RaiseIntentSuccessResponsePayload { IntentResolution = resolution }, requestUuid, IntentCollation.Container(options.ContainerAgentName));
 
     private void SendResult(AgentSession session, string requestUuid, IntentResult result) =>
         SendCollated(session, IntentMessageTypes.RaiseIntentResultResponse,
-            new RaiseIntentResultSuccessResponsePayload { IntentResult = result }, requestUuid, Collation.Container(options.ContainerAgentName));
+            new RaiseIntentResultSuccessResponsePayload { IntentResult = result }, requestUuid, IntentCollation.Container(options.ContainerAgentName));
 
     /// <summary>Send a bridge success response, stamping <c>meta.sources</c> from the collation.</summary>
-    private void SendCollated<T>(AgentSession session, string type, T payload, string requestUuid, Collation collation) =>
+    private void SendCollated<T>(AgentSession session, string type, T payload, string requestUuid, IntentCollation collation) =>
         session.TrySend(new BridgeResponseMessage
         {
             Type = type,
@@ -379,9 +312,9 @@ public sealed class IntentRequestRouter(
                 RequestUuid = requestUuid,
                 ResponseUuid = Guid.NewGuid().ToString(),
                 Timestamp = time.GetUtcNow(),
-                Sources = collation.Sources.Count > 0 ? collation.Sources : null,
-                ErrorSources = collation.ErrorSources.Count > 0 ? collation.ErrorSources : null,
-                ErrorDetails = collation.ErrorDetails.Count > 0 ? collation.ErrorDetails : null,
+                Sources = collation.SourcesOrNull,
+                ErrorSources = collation.ErrorSourcesOrNull,
+                ErrorDetails = collation.ErrorDetailsOrNull,
             },
         });
 
@@ -417,47 +350,11 @@ public sealed class IntentRequestRouter(
 
     // --- helpers -------------------------------------------------------------
 
-    private BridgeRequestMessage BridgeRequest<TPayload>(string type, TPayload payload, string requestUuid, string sourceAgent) => new()
-    {
-        Type = type,
-        Payload = JsonSerializer.SerializeToElement(payload, Fdc3Json.Options),
-        // A bridgeRequest's meta.source is REQUIRED and stamped by the bridge with the ORIGINATING
-        // agent — the anti-impersonation rule in wire form (a peer cannot forge who asked).
-        Meta = new BridgeRequestMeta
-        {
-            RequestUuid = requestUuid,
-            Timestamp = time.GetUtcNow(),
-            Source = BridgeParticipantIdentifier.ForAgent(sourceAgent),
-        },
-    };
-
     private static DesktopAgentIdentifier Agent(string name) => new() { DesktopAgent = name };
-
-    private static string ErrorLiteralOf(AgentResponseFrame resp) =>
-        resp.Payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String && e.GetString() is { } literal
-            ? literal
-            : ResolveError.IntentDeliveryFailed;
 
     private static string? RequestUuidOf(BridgingFrame frame) =>
         frame.Meta.TryGetProperty("requestUuid", out var u) && u.ValueKind == JsonValueKind.String && u.GetString() is { Length: > 0 } uuid
             ? uuid
             : null;
 
-    /// <summary>Accumulates the collation trio (sources / errorSources / errorDetails) under a lock, since peers answer in parallel.</summary>
-    private sealed class Collation(string containerName)
-    {
-        public readonly object Gate = new();
-        public readonly List<DesktopAgentIdentifier> Sources = [];
-        public readonly List<DesktopAgentIdentifier> ErrorSources = [];
-        public readonly List<string> ErrorDetails = [];
-        public string ContainerName => containerName;
-
-        /// <summary>A single-source collation for a purely-local answer (the container alone).</summary>
-        public static Collation Container(string containerName)
-        {
-            var c = new Collation(containerName);
-            c.Sources.Add(new DesktopAgentIdentifier { DesktopAgent = containerName });
-            return c;
-        }
-    }
 }

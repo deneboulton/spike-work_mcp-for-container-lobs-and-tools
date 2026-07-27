@@ -27,7 +27,7 @@ Bridging**. Each row: a spec feature → its status here → where to see it pro
 > **Maintenance rule:** this file must be updated in the **same commit** as any change that
 > alters coverage. A ✅ with a stale file pointer is a bug.
 
-## What exists today: connection + the intent surface (outside → in)
+## What exists today: connection + the intent surface, both directions
 
 An external Desktop Agent can connect, be authenticated, be **named by the bridge**, be
 tracked, and be torn down — and every connected agent is told when any of that happens. On top
@@ -35,8 +35,16 @@ of that, a connected agent can now **discover and raise intents into the contain
 `findIntent` / `findIntentsByContext` are answered from the live registry, and `raiseIntent`
 runs the two-phase `IntentResolution` → `IntentResult` against the same resolve → validate →
 dispatch pipeline the MCP surface uses. Proven headlessly end to end by an independent TS
-reference agent (`packages/fdc3-agent`). **Still to come:** the inside → out direction (batch 3)
-and channels (out of scope).
+reference agent (`packages/fdc3-agent`).
+
+The **inside → out** direction exists too. The bridge is a multi-agent hub: it initiates
+`findIntent` fan-out across connected agents and forwards a pre-targeted `raiseIntent` down the
+owning agent's socket (proven live, agent-to-agent, by two independent reference agents). And a
+**container app** can now be the asker: the kernel's interop broker merges the bridge's fan-out
+into its own `fdc3.findIntent`, and routes a raise naming another `desktopAgent` out over the
+`platform/fdc3/remote` bus link. That last leg is verified headlessly (xunit + vitest, both wire
+halves); the **live OpenFin container run is outstanding**, as it is for batch 2.
+**Still out of scope:** channels.
 
 ## Coverage
 
@@ -62,10 +70,11 @@ and channels (out of scope).
 | **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. |
 | **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused); revisit in batch 3 where attested-registration refusals make it reachable. |
 | **`findIntent` fan-out to connected agents** | ✅ | Batch 3. `IntentRequestRouter.FanOutAsync` asks the container's local catalog AND every other connected agent in parallel, each within `Fdc3:PeerRequestTimeoutMs` (default 1500ms, the spec's recommended max for a DA to answer the bridge). Tests: `IntentFanoutTests`, and **live agent-to-agent** in `packages/fdc3-agent/test/two-agent.live.test.ts`. |
-| **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. |
+| **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. The bridge also **stamps `desktopAgent` onto every peer's `AppMetadata`**, which the spec assigns to it and not to the answering agent — *"the `AppMetadata` elements in the `AppIntent` do not have a `desktopAgent` field yet, and the `meta` element does not contain a `sources` element, both of which the bridge will add"* (`agent-bridging/ref/findIntent.md`). Without it a remote candidate is indistinguishable from a local app and the caller's follow-up raise resolves against its own agent. A value the peer did set is preserved, so an agent fronting a further agent's apps keeps that provenance. |
 | **Forwarded `raiseIntent` to a remote agent** | ✅ | Batch 3. `IntentRequestRouter.ForwardRaiseAsync`: a raise pre-targeted at `{appId, desktopAgent}` of another connected agent is forwarded down its socket and its two-phase `IntentResolution`/`IntentResult` relayed back; a dropped target fails the origin fast with `AgentDisconnected`, an unconnected one with `DesktopAgentNotFound`, and a remote handler throw with `ResultError.IntentHandlerRejected`. Verified **live, agent-to-agent**, by two independent reference agents against the real bridge (`two-agent.live.test.ts`). |
 | **Registering a connected agent's apps into `CapabilityRegistry`** | ❌ | **Not done, and deliberately so — see the loud note below.** Remote apps are discovered by fan-out, never registered, so they never reach the MCP surface (the "FDC3 bridge doesn't extend MCP" decision holds structurally). |
-| **Container app *initiating* a raise at a remote app** | 🔜 | The bridge-side forwarding above is built and tested agent-to-agent; a real *container* app reaching out additionally needs the kernel's interop broker to merge bridge fan-out into its native `fdc3.findIntent`. That kernel-side piece is the remaining batch-3 work. |
+| **Container app *initiating* discovery + a raise at a remote app** | ✅ (headless) | Batch 3c. The kernel's interop broker overrides `handleInfoForIntent` / `handleInfoForIntentsByContext` to **merge** its own registry with a bridge fan-out, and `handleFiredIntent` routes a target naming another `desktopAgent` out instead of calling `setIntentTarget`. The bridge half is `RemoteIntentGateway` (`dotnet/src/Fdc3.Core/Intents/RemoteIntentGateway.cs`) over the same `IPeerIntentBroker` the socket-origin direction uses — one fan-out implementation, two origins. Wire: `platform/fdc3/remote`, mirrored TS (`packages/interop/src/protocol/fdc3Remote.ts`) ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways. Tests: `RemoteIntentTests`, `RemoteIntentWireGoldenTests`, `packages/kernel/test/remoteIntents.test.ts`, `packages/interop/test/fdc3Remote.test.ts`. **Not yet run live under OpenFin** — see the deviations below for what that run must confirm. |
+| **Loop protection on remote raises** | ✅ | Batch 3c, and deliberately **never as extra fields on FDC3 frames** (their shapes are spec-fixed; a non-standard field would break conforming agents). Three mechanisms instead: a self-target refusal, a bounded `route` on our own bus message (`Fdc3:MaxRemoteHops`, and a target already on the route is refused), and bridge-internal in-flight state (`IRaiseLoopGuard`) that refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled — the cycle a route cannot see, because it crosses a socket that cannot carry one. |
 | **Channels: `broadcast`, `PrivateChannel.*`** | ❌ | Out of scope for this surface. Note the distinction: channel *state* is synchronised at connect (step 5, required to connect at all), but no channel *messaging* is implemented. An agent that broadcasts will not reach container apps. |
 | **`open`, `findInstances`, `getAppMetadata`** | ❌ | Out of scope — the plan's remit is intent-based workflows and what directly supports them. |
 
@@ -84,6 +93,41 @@ and channels (out of scope).
 > invalidated on `connectedAgentsUpdate` (every join/leave is already broadcast) — an
 > implementation detail **behind the same wire, NOT a protocol extension**. The fan-out seam is
 > deliberately swappable. Tracked in [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
+
+## The container's own leg is not FDC3 wire, and one thing about it is a knowing deviation
+
+A connected Desktop Agent reaches the bridge over a WebSocket. The container's Desktop Agent —
+the kernel's interop broker — cannot: it is the bridge's process-local twin (see "Two spec roles
+in one process" below), so it asks over the platform bus, on `platform/fdc3/remote`, in shapes
+that are **ours** (`fdc3.remote.findIntent` / `…findIntentsByContext` / `…raiseIntent`). The
+vocabulary inside them is FDC3's own — `AppIntent`, `AppMetadata`, `IntentResolution`,
+`IntentResult`, `AppIdentifier.desktopAgent`, the `ResolveError`/`ResultError` literals — and the
+responses carry the spec's own partial-result trio, quoted verbatim from
+`bridging/common.schema.json#/$defs/BridgeResponseSources`: *"Array of DesktopAgentIdentifiers for
+the sources that generated responses to the request… multiple values for responses that were
+collated by the bridge"*, with `errorSources`/`errorDetails` alongside it. A container app gets the
+same disclosure a remote agent does, because "no apps" and "we could not ask everyone" are
+different answers.
+
+**The knowing deviation: on this leg the two-phase raise collapses into one response.** On the
+socket a raise answers twice — `raiseIntentResponse` (the `IntentResolution`: who took it), then
+`raiseIntentResultResponse` (the `IntentResult`). The platform bus settles a request exactly once,
+and its only non-terminal frame, `invocation.progress`, is explicitly **advisory**: it is dropped
+rather than queued under back-pressure. An `IntentResolution` is load-bearing (the spec is emphatic
+that `source.instanceId` MUST be set — it names the instance that took the call), so putting it on
+a frame the transport is entitled to discard would make phase 1 silently loss-prone. Both phases
+therefore ride the single settled response, and the container app learns who took its intent at the
+same moment it learns the answer. Nothing on the FDC3 wire changes: the peer agent still sees, and
+still sends, both spec messages.
+
+**What only a live OpenFin run can confirm.** The broker's overridden methods are declared
+`Promise<unknown>` by the adapter (`node_modules/openfin-adapter/src/api/interop/InteropBroker.d.ts`),
+so the *return* shapes we answer with — an `AppIntent` for `handleInfoForIntent`, an `AppIntent[]`
+for the by-context variant, and a `{ source, intent, result }` object for a remote
+`handleFiredIntent` — are assumptions about how OpenFin's FDC3 layer maps a broker answer onto
+`fdc3.findIntent` / `fdc3.raiseIntent`. In particular a remote raise has **no local intent
+listener** for the fabric to resolve `getResult()` against, so the result rides the broker's return
+value; what the raising app actually receives is the open question of the live run.
 
 ## Why raising at a container app needs no app-side change
 
@@ -162,9 +206,12 @@ itself is the primary liveness authority, with a TTL as the backstop for half-op
 | Silence before `Degraded` | 60 s | `Fdc3:AgentTtlMs` |
 | `Degraded` grace before close | 30 s | `Fdc3:DegradedGraceMs` |
 | Drain budget at shutdown | 2 s | `Fdc3:DrainTimeoutMs` |
+| One peer's answer to a bridge request | 1.5 s | `Fdc3:PeerRequestTimeoutMs` |
+| A forwarded raise's total budget | 60 s | `Fdc3:ForwardRaiseTimeoutMs` |
+| Remote-raise chain length | 4 hops | `Fdc3:MaxRemoteHops` |
 
-Per-agent request deadlines, rate limits, in-flight caps and loop protection arrive with the
-batches that make requests possible.
+Rate limits and in-flight caps beyond these structural bounds are still absent — see
+[PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
 
 The spec's own timing guidance, for when those land: a **recommended maximum 1500 ms** for a
 Desktop Agent to respond to the bridge, a **recommended maximum 3000 ms** for an agent awaiting

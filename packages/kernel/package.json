@@ -13,5 +13,8 @@
   "dependencies": {
     "@platform/interop": "*",
     "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@demo/fdc3-agent": "*"
   }
 }

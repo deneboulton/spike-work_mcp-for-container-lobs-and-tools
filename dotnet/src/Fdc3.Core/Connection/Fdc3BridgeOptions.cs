@@ -113,8 +113,9 @@ public sealed record Fdc3BridgeOptions
     public int DrainTimeoutMs { get; init; } = 2_000;
 
     /// <summary>
-    /// How long the bridge waits for ONE peer agent to answer a fanned-out <c>findIntent</c> or a
-    /// forwarded <c>raiseIntent</c>. The spec RECOMMENDS a maximum of 1500ms for a Desktop Agent to
+    /// How long the bridge waits for ONE peer agent to answer a fanned-out <c>findIntent</c> or
+    /// <c>findIntentsByContext</c> (a forwarded raise has its own, far longer budget — see
+    /// <see cref="ForwardRaiseTimeoutMs"/>). The spec RECOMMENDS a maximum of 1500ms for a Desktop Agent to
     /// respond to the bridge, so a non-answering peer becomes an <c>errorSource</c> at that bound —
     /// discovery is never blocked on the slowest peer, and this budget must stay strictly inside
     /// the asking client's own wait (the spec's recommended 3000ms).
@@ -130,4 +131,19 @@ public sealed record Fdc3BridgeOptions
     /// </summary>
     [Range(1_000, 600_000)]
     public int ForwardRaiseTimeoutMs { get; init; } = 60_000;
+
+    /// <summary>
+    /// How long a chain of remote raises may get before the bridge refuses to extend it
+    /// (<c>RemoteRaiseIntentRequest.route</c>). Loop protection has to live on OUR messages and on
+    /// bridge-internal state, never as extra fields on FDC3 bridging frames — those shapes are
+    /// spec-fixed, and a non-standard field would break conformance for every agent that validates
+    /// them. So this bounds the part of a chain the bridge can see; the cycle it cannot see from a
+    /// route (an app raising back at the agent whose raise it is currently handling) is
+    /// <c>IRaiseLoopGuard</c>'s job instead.
+    ///
+    /// Small by default because a legitimate desktop workflow does not hop between Desktop Agents
+    /// four times: a high ceiling would only make a runaway chain take longer to stop.
+    /// </summary>
+    [Range(1, 32)]
+    public int MaxRemoteHops { get; init; } = 4;
 }

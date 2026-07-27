@@ -1,0 +1,241 @@
+using System.Text.Json;
+using Fdc3.Core.Connection;
+using Fdc3.Core.Protocol;
+using Microsoft.Extensions.Logging;
+
+namespace Fdc3.Core.Intents;
+
+// ============================================================================
+// RemoteIntentGateway — the container as the asker (Stage 5 batch 3c).
+//
+// The mirror image of IntentRequestRouter: same peer machinery (IPeerIntentBroker), different
+// origin. An agent-origin request arrives on a socket and is answered on that socket; a
+// container-origin one arrives on the platform bus from the kernel's interop broker and is
+// answered on that bus request. Nothing about "who may answer" or "how a peer is asked" differs,
+// which is the point of extracting the broker rather than writing this direction twice.
+//
+// This class does NOT consult the container's own IntentCatalog, and that is deliberate: the
+// kernel already holds the container's registry and merges its own answer with this one. Asking
+// the bridge for container apps as well would list every desk twice in the merged AppIntent.
+// ============================================================================
+
+/// <summary>Answers the container's remote-intent requests. Free of bus/topic vocabulary — that is the coordinator's job.</summary>
+public interface IRemoteIntentGateway
+{
+    Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct);
+    Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct);
+    Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct);
+}
+
+/// <inheritdoc cref="IRemoteIntentGateway"/>
+public sealed class RemoteIntentGateway(
+    IPeerIntentBroker peers,
+    IAgentPeers agents,
+    IRaiseLoopGuard loopGuard,
+    Fdc3BridgeOptions options,
+    ILogger<RemoteIntentGateway> log) : IRemoteIntentGateway
+{
+    public async Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct)
+    {
+        var apps = new List<AppMetadata>();
+        var collation = new IntentCollation();
+        var payload = new FindIntentRequestPayload
+        {
+            Intent = request.Intent,
+            Context = request.Context,
+            ResultType = request.ResultType,
+        };
+
+        await peers.FanOutAsync(IntentMessageTypes.FindIntentRequest, payload, Ask(), collation, (resp, agent) =>
+        {
+            var body = resp.Payload.Deserialize<FindIntentSuccessResponsePayload>(Fdc3Json.Options);
+            if (body?.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
+            return body is not null;
+        }, ct).ConfigureAwait(false);
+
+        return new RemoteFindIntentResponse
+        {
+            AppIntent = new AppIntent { Intent = new IntentMetadata { Name = request.Intent }, Apps = apps },
+            Sources = collation.SourcesOrNull,
+            ErrorSources = collation.ErrorSourcesOrNull,
+            ErrorDetails = collation.ErrorDetailsOrNull,
+        };
+    }
+
+    public async Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct)
+    {
+        // Merge each peer's AppIntents by intent name, exactly as the agent-origin path does —
+        // one AppIntent per intent, whichever agents contributed to it.
+        var byIntent = new Dictionary<string, List<AppMetadata>>(StringComparer.Ordinal);
+        var collation = new IntentCollation();
+        var payload = new FindIntentsByContextRequestPayload { Context = request.Context, ResultType = request.ResultType };
+
+        await peers.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, payload, Ask(), collation, (resp, agent) =>
+        {
+            var body = resp.Payload.Deserialize<FindIntentsByContextSuccessResponsePayload>(Fdc3Json.Options);
+            if (body is null) return false;
+            foreach (var ai in body.AppIntents)
+            {
+                if (!byIntent.TryGetValue(ai.Intent.Name, out var list)) byIntent[ai.Intent.Name] = list = [];
+                list.AddRange(PeerIntentBroker.Stamp(ai.Apps, agent));
+            }
+            return true;
+        }, ct).ConfigureAwait(false);
+
+        return new RemoteFindIntentsByContextResponse
+        {
+            AppIntents = [.. byIntent
+                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => new AppIntent { Intent = new IntentMetadata { Name = kv.Key }, Apps = kv.Value })],
+            Sources = collation.SourcesOrNull,
+            ErrorSources = collation.ErrorSourcesOrNull,
+            ErrorDetails = collation.ErrorDetailsOrNull,
+        };
+    }
+
+    public async Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct)
+    {
+        var targetAgent = request.App.DesktopAgent;
+
+        // Self-target: refused, not routed. The container's own apps are reachable natively — a
+        // raise that left the container only to come back would be a round trip whose only effect
+        // is latency, and the mirror of the guard the agent-origin path already applies to an
+        // agent raising at itself.
+        if (string.IsNullOrEmpty(targetAgent) || string.Equals(targetAgent, options.ContainerAgentName, StringComparison.Ordinal))
+        {
+            return RemoteRaiseIntentResponse.Failed(
+                ResolveError.TargetAppUnavailable,
+                $"a remote raise must target another agent; '{targetAgent ?? "(none)"}' is this container",
+                RemoteRaisePhase.Resolution);
+        }
+
+        // Chain length, and a cycle already visible in the route. See RemoteRaiseIntentRequest's
+        // docs for why a route can never cross the socket — this bounds what we CAN see.
+        var route = request.Route ?? [];
+        if (route.Count >= options.MaxRemoteHops)
+        {
+            log.LogWarning("fdc3 remote raise of '{Intent}' refused: hop limit {Limit} reached ({Route})",
+                request.Intent, options.MaxRemoteHops, string.Join(" → ", route));
+            return RemoteRaiseIntentResponse.Failed(
+                ResolveError.IntentDeliveryFailed,
+                $"remote raise hop limit ({options.MaxRemoteHops}) reached",
+                RemoteRaisePhase.Resolution);
+        }
+        if (route.Contains(targetAgent, StringComparer.Ordinal))
+        {
+            return RemoteRaiseIntentResponse.Failed(
+                ResolveError.IntentDeliveryFailed,
+                $"'{targetAgent}' is already on this raise's route — refusing to close the loop",
+                RemoteRaisePhase.Resolution);
+        }
+
+        // The cycle the route cannot see: this app is currently HANDLING a raise that came from
+        // the very agent it now wants to raise at.
+        if (loopGuard.WouldReenter(request.Source?.AppId, targetAgent))
+        {
+            log.LogWarning("fdc3 remote raise from '{App}' at '{Agent}' refused: it would re-enter that agent's in-flight raise",
+                request.Source?.AppId, targetAgent);
+            return RemoteRaiseIntentResponse.Failed(
+                ResolveError.IntentDeliveryFailed,
+                $"'{request.Source?.AppId}' is already handling a raise from '{targetAgent}' — refusing to close the loop",
+                RemoteRaisePhase.Resolution);
+        }
+
+        var target = agents.ByAssignedName(targetAgent);
+        if (target is null)
+        {
+            return RemoteRaiseIntentResponse.Failed(
+                ResolveError.DesktopAgentNotFound,
+                $"no connected agent '{targetAgent}'",
+                RemoteRaisePhase.Resolution,
+                PeerIntentBroker.Agent(targetAgent));
+        }
+
+        var relay = new CollectingRelay();
+        var forward = new RaiseIntentRequestPayload { Intent = request.Intent, Context = request.Context, App = request.App };
+        await peers.ForwardRaiseAsync(target, forward, Ask(), relay, ct).ConfigureAwait(false);
+        return relay.Settle(PeerIntentBroker.Agent(targetAgent));
+    }
+
+    /// <summary>The container is the asker: its own agent name is stamped, and it excludes no session.</summary>
+    private PeerAsk Ask() => new(agents, options.ContainerAgentName, ExcludeSessionId: null);
+
+    /// <summary>
+    /// The container-origin relay: it does not forward each phase as it arrives (there is no
+    /// socket to forward to) but ACCUMULATES both into the single bus response — the collapse
+    /// documented on <see cref="RemoteRaiseIntentResponse"/>.
+    /// </summary>
+    private sealed class CollectingRelay : IRaiseRelay
+    {
+        private readonly Lock _gate = new();
+        private IntentResolution? _resolution;
+        private IntentResult? _result;
+        private string? _error;
+        private string? _detail;
+        private string? _phase;
+        private DesktopAgentIdentifier? _source;
+
+        public void Resolution(JsonElement payload, DesktopAgentIdentifier source)
+        {
+            var body = payload.Deserialize<RaiseIntentSuccessResponsePayload>(Fdc3Json.Options);
+            lock (_gate)
+            {
+                _resolution = body?.IntentResolution;
+                _source = source;
+            }
+        }
+
+        public void Result(JsonElement payload, DesktopAgentIdentifier source)
+        {
+            var body = payload.Deserialize<RaiseIntentResultSuccessResponsePayload>(Fdc3Json.Options);
+            lock (_gate)
+            {
+                // A peer that answers with an unreadable result payload has still HANDLED the
+                // intent; the void arm is the honest reading, not a fabricated error.
+                _result = body?.IntentResult ?? IntentResult.Void;
+                _source = source;
+            }
+        }
+
+        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
+        {
+            lock (_gate)
+            {
+                _error = fdc3Error;
+                _detail = detail;
+                _phase = afterResolution ? RemoteRaisePhase.Result : RemoteRaisePhase.Resolution;
+                _source = source;
+            }
+        }
+
+        /// <summary>
+        /// The settled answer. A forward that returned with neither result nor error settled is a
+        /// silent peer that the broker's own budget did not catch — reported as a timeout rather
+        /// than as a success with nothing in it.
+        /// </summary>
+        public RemoteRaiseIntentResponse Settle(DesktopAgentIdentifier fallbackSource)
+        {
+            lock (_gate)
+            {
+                if (_error is not null)
+                {
+                    return RemoteRaiseIntentResponse.Failed(_error, _detail ?? "remote agent error", _phase ?? RemoteRaisePhase.Resolution, _source ?? fallbackSource);
+                }
+                if (_result is null)
+                {
+                    return RemoteRaiseIntentResponse.Failed(
+                        BridgingError.ResponseToBridgeTimedOut,
+                        "the target agent did not complete the raise",
+                        _resolution is null ? RemoteRaisePhase.Resolution : RemoteRaisePhase.Result,
+                        _source ?? fallbackSource);
+                }
+                return new RemoteRaiseIntentResponse
+                {
+                    Resolution = _resolution,
+                    Result = _result,
+                    Source = _source ?? fallbackSource,
+                };
+            }
+        }
+    }
+}
