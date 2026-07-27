@@ -401,13 +401,30 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   acceptance proof) + full-solution build clean (0 warnings); live-verified: bridge boots,
   `/mcp` serves initialize→tools/list (caps incl. tasks), `/fdc3` route mapped, `/readyz` shape
   byte-preserved. Design notes: ARCHITECTURE "Each protocol surface is its own server library".
-- [ ] **2 — Outside → in.** `IntentCatalog` (the FDC3 projection over the same registry),
-  declared populations registering namespaced into `CapabilityRegistry` with provenance,
-  `findIntent`/`findIntentsByContext`, `raiseIntentRequest` → `raiseIntentResponse`
-  (`IntentResolution`) → `raiseIntentResultResponse`, context validation against the vendored
-  standard context schemas, and the FDC3 error mapping. Note `raiseIntentRequest` **requires**
-  an `app` target per the schema, so the bridge never resolves ambiguity. Verified live in
-  both topologies against real container apps.
+- [~] **2 — Outside → in.** Code-complete + headless-verified + documented; the one remaining
+  item is the live OpenFin both-topology run against the real desks (needs a container).
+  Delivered: `IntentCatalog` (`dotnet/src/Fdc3.Core/Intents/`) — the FDC3 projection over the
+  SAME `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses (no second registry,
+  no second dispatcher, no own ambiguity policy); `findIntent`/`findIntentsByContext` as registry
+  reads; `raiseIntentRequest` → `raiseIntentResponse` (`IntentResolution`, early for a live
+  provider) → `raiseIntentResultResponse` (`IntentResult`, Context + void arms); `IntentRequestRouter`
+  as the wire face (clones context out of the frame, drives the two-phase on a background task,
+  stamps `meta.sources`); context validation against the target's registered `inputSchema` +
+  minimal structural `type` check; phase-split `Fdc3ErrorMap`. Key insight: an external raise hits
+  the IDENTICAL container handler with IDENTICAL bytes as an MCP `tools/call` (strip FDC3 `type` →
+  validate → dispatcher re-stamps), so **the desks needed no change**. `raiseIntentRequest`
+  **requires** `app`, so the bridge never resolves ambiguity. Decisions recorded (FDC3-COVERAGE):
+  UNAUTHORIZED→IntentDeliveryFailed (open-Q2, revisit batch 3); launch-on-intent resolution rides
+  the result; standard-context per-type validation deferred to batch 3; result context delivered
+  as-is (no app output reshape). Wire mirrored TS zod (`packages/fdc3-agent/src/wire.ts`) with
+  golden-JSON parity both ways (`IntentWireGoldenTests` ↔ `wire.test.ts`). **Independent TS
+  reference agent** (`packages/fdc3-agent`) proves the wire is FDC3-shaped, not C#-shaped, and its
+  headless e2e (`e2e.live.test.ts`) raises into a real bridge + registered desk asserting the
+  two-phase — no browser, no OpenFin. 76 xunit (17 new) + 6 vitest golden + 4 vitest e2e. Docs:
+  FDC3-COVERAGE (surface + decisions), FLOWS ("FDC3 raiseIntent from outside"), ARCHITECTURE ("The
+  intent surface is a projection"). **Still open:** live run in both topologies under real OpenFin;
+  the earlier "declared populations with provenance" clause belongs to batch 3 (inside → out) and
+  is not needed for outside → in.
 - [ ] **3 — Inside → out.** Remote apps as providers reachable from container apps: the
   provider seat (remote handlers registered under the bridge's own instanceId so the router
   delivers to the existing bus seat), reverse delivery to the owning socket, the inverted
@@ -416,6 +433,17 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
   *cross-agent* robustness can only be proven once several agents and both directions exist.
+- [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3
+  support the `Context` and `void` arms of `IntentResult` and answer a `Channel` result as
+  unsupported. Add the third arm: a handler that returns a **PrivateChannel** as its intent
+  result, delivered over the bridge and demoed both directions. Sits naturally on Stage 4B's
+  PrivateChannel resource lifecycle (`NativeResourceBridge`, demand-driven `start`/stop) — the
+  channel handed back as an `IntentResult` is the same primitive the resource plane already
+  streams over, so this is wiring an existing capability into the intent-result path rather
+  than a new transport. Needs: the `IntentResult` Channel arm on the wire (TS+C#), a bridge↔
+  socket channel bridge for the remote direction, a demo intent that streams via its result
+  channel, and the FDC3-COVERAGE entry flipping Channel results from ❌ to ✅. Update
+  docs/FDC3-COVERAGE.md and the ARCHITECTURE note when it lands.
 
 ### Open, still
 

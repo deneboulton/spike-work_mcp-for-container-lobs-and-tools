@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
 
@@ -73,6 +74,11 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
     private readonly TimeProvider _time;
     private readonly ILogger<AgentSessionRegistry> _log;
 
+    // The intent surface, optional by design: null leaves the registry a pure connection layer
+    // (which is what the batch-1 tests exercise and what a connection-only deployment wants). When
+    // present, Active agents' intent-surface frames are delegated to it rather than dropped.
+    private readonly IIntentRequestRouter? _intents;
+
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentSession> _byName = new(StringComparer.Ordinal);
     private readonly ChannelsState.Snapshot _channels = new();
@@ -82,12 +88,14 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
         Fdc3BridgeOptions options,
         IAgentAuthenticator auth,
         TimeProvider time,
-        ILogger<AgentSessionRegistry> log)
+        ILogger<AgentSessionRegistry> log,
+        IIntentRequestRouter? intents = null)
     {
         _options = options;
         _auth = auth;
         _time = time;
         _log = log;
+        _intents = intents;
     }
 
     public IReadOnlyList<ConnectedAgent> Connected =>
@@ -152,11 +160,18 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
                 return await HandshakeAsync(session, bridging, ct).ConfigureAwait(false);
 
             case AgentConnectionState.Active or AgentConnectionState.Degraded:
-                // The connection layer is all this batch implements. A findIntent or
-                // raiseIntent arriving now is well-formed and simply unanswered — dropping it
-                // silently is honest (we advertise no such support in docs/FDC3-COVERAGE.md)
-                // and, crucially, is not a reason to kill an otherwise healthy agent.
-                _log.LogDebug("fdc3 session {Session} sent `{Type}`, which the connection layer does not handle",
+                // The intent surface answers findIntent / findIntentsByContext / raiseIntent when
+                // wired (kernel/app-direct host); the frame is handed over intact — the router
+                // clones anything it needs, since `bridging` is disposed when this method returns.
+                if (_intents is not null && _intents.Handles(bridging.Type))
+                {
+                    await _intents.HandleAsync(session, bridging, ct).ConfigureAwait(false);
+                    return AgentFrameOutcome.Accepted;
+                }
+                // Anything else is well-formed but outside what we implement (channels, broadcast).
+                // Dropping it silently is honest (docs/FDC3-COVERAGE.md advertises no such support)
+                // and is not a reason to kill an otherwise healthy agent.
+                _log.LogDebug("fdc3 session {Session} sent `{Type}`, which this bridge does not handle",
                     session.SessionId, bridging.Type);
                 return AgentFrameOutcome.Ignored;
 

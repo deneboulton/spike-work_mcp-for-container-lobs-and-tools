@@ -1,0 +1,246 @@
+import { z } from 'zod';
+
+/**
+ * FDC3 Desktop Agent Bridging wire shapes — the TypeScript mirror of the C# records in
+ * dotnet/src/Fdc3.Core/Protocol/*.cs, and the independent second implementation the house
+ * wire-discipline rule asks for. This is what makes the golden-JSON parity tests bite for
+ * this protocol: if the C# codec and these zod schemas drift, one of the two suites fails.
+ *
+ * Every field name is quoted verbatim from the vendored v2.2.3 schemas
+ * (spec/fdc3/v2.2.3/packages/fdc3-schema/schemas/{api,bridging}/). A reader who knows FDC3
+ * recognises everything — no parallel vocabulary. Keep in sync with:
+ *   - BridgingEnvelopes.cs (envelopes + metas)
+ *   - BridgingIdentity.cs  (AppIdentifier, DesktopAgentIdentifier, BridgingError)
+ *   - IntentApiTypes.cs     (AppIntent, IntentMetadata, AppMetadata, IntentResolution,
+ *                            IntentResult, ResolveError, ResultError)
+ *   - IntentMessages.cs     (findIntent / findIntentsByContext / raiseIntent payloads)
+ */
+
+// --- message type literals ---------------------------------------------------
+
+export const IntentMessageTypes = {
+  findIntentRequest: 'findIntentRequest',
+  findIntentsByContextRequest: 'findIntentsByContextRequest',
+  raiseIntentRequest: 'raiseIntentRequest',
+  findIntentResponse: 'findIntentResponse',
+  findIntentsByContextResponse: 'findIntentsByContextResponse',
+  raiseIntentResponse: 'raiseIntentResponse',
+  raiseIntentResultResponse: 'raiseIntentResultResponse',
+} as const;
+
+export const ConnectionStepTypes = {
+  hello: 'hello',
+  handshake: 'handshake',
+  authenticationFailed: 'authenticationFailed',
+  connectedAgentsUpdate: 'connectedAgentsUpdate',
+} as const;
+
+/** api.schema.json#/definitions/ResolveError — verbatim, complete. */
+export const ResolveError = {
+  DesktopAgentNotFound: 'DesktopAgentNotFound',
+  IntentDeliveryFailed: 'IntentDeliveryFailed',
+  MalformedContext: 'MalformedContext',
+  NoAppsFound: 'NoAppsFound',
+  ResolverTimeout: 'ResolverTimeout',
+  ResolverUnavailable: 'ResolverUnavailable',
+  TargetAppUnavailable: 'TargetAppUnavailable',
+  TargetInstanceUnavailable: 'TargetInstanceUnavailable',
+  UserCancelledResolution: 'UserCancelledResolution',
+  ApiTimeout: 'ApiTimeout',
+  InvalidArguments: 'InvalidArguments',
+  IntentListenerConflict: 'IntentListenerConflict',
+} as const;
+
+/** api.schema.json#/definitions/ResultError — verbatim, complete. */
+export const ResultError = {
+  IntentHandlerRejected: 'IntentHandlerRejected',
+  NoResultReturned: 'NoResultReturned',
+  ApiTimeout: 'ApiTimeout',
+} as const;
+
+/** api.schema.json#/definitions/BridgingError — verbatim, complete. */
+export const BridgingError = {
+  AgentDisconnected: 'AgentDisconnected',
+  NotConnectedToBridge: 'NotConnectedToBridge',
+  ResponseToBridgeTimedOut: 'ResponseToBridgeTimedOut',
+  MalformedMessage: 'MalformedMessage',
+} as const;
+
+// --- identity (BridgingIdentity.cs) ------------------------------------------
+
+/** api.schema.json#/definitions/AppIdentifier. Required: ["appId"]. */
+export const AppIdentifierSchema = z.object({
+  appId: z.string().min(1),
+  instanceId: z.string().optional(),
+  desktopAgent: z.string().optional(),
+});
+export type AppIdentifier = z.infer<typeof AppIdentifierSchema>;
+
+/** api.schema.json#/definitions/DesktopAgentIdentifier. Required: ["desktopAgent"]. */
+export const DesktopAgentIdentifierSchema = z.object({
+  desktopAgent: z.string().min(1),
+});
+
+// --- api types (IntentApiTypes.cs) -------------------------------------------
+
+/** An FDC3 context: loosely typed, but with a mandatory string `type` (context.schema.json). */
+export const ContextSchema = z.looseObject({ type: z.string().min(1) });
+export type Context = z.infer<typeof ContextSchema>;
+
+/** api.schema.json#/definitions/IntentMetadata. Required: ["name"]. */
+export const IntentMetadataSchema = z.object({
+  name: z.string(),
+  displayName: z.string().optional(),
+});
+
+/** api.schema.json#/definitions/AppMetadata (the subset the bridge populates). Required: ["appId"]. */
+export const AppMetadataSchema = z.object({
+  appId: z.string(),
+  instanceId: z.string().optional(),
+  desktopAgent: z.string().optional(),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  resultType: z.string().optional(),
+});
+export type AppMetadata = z.infer<typeof AppMetadataSchema>;
+
+/** api.schema.json#/definitions/AppIntent. Required: ["apps", "intent"]. */
+export const AppIntentSchema = z.object({
+  intent: IntentMetadataSchema,
+  apps: z.array(AppMetadataSchema),
+});
+export type AppIntent = z.infer<typeof AppIntentSchema>;
+
+/** api.schema.json#/definitions/IntentResolution. Required: ["intent", "source"]; source.instanceId MUST be set. */
+export const IntentResolutionSchema = z.object({
+  intent: z.string(),
+  source: AppIdentifierSchema,
+});
+export type IntentResolution = z.infer<typeof IntentResolutionSchema>;
+
+/**
+ * api.schema.json#/definitions/IntentResult — the Context and void arms we support (Channel
+ * is out of scope). void is the empty object; Context carries `{ context }`.
+ *
+ * The result context is deliberately LENIENT (any object, `type` not required) where the input
+ * ContextSchema is strict: a container app's intent result is its own structured domain output,
+ * and this bridge delivers it as-is rather than forcing every desk to reshape its output into a
+ * formally-typed FDC3 context — which keeps "raising at a container app needs no app change"
+ * true for the result leg too. Recorded in docs/FDC3-COVERAGE.md.
+ */
+export const IntentResultSchema = z.object({
+  context: z.record(z.string(), z.unknown()).optional(),
+});
+export type IntentResult = z.infer<typeof IntentResultSchema>;
+
+// --- envelope metas (BridgingEnvelopes.cs) -----------------------------------
+
+/** agentRequest.schema.json#/$defs/AgentRequestMeta. Required: ["requestUuid", "timestamp"]. */
+export const AgentRequestMetaSchema = z.object({
+  requestUuid: z.string(),
+  timestamp: z.string(),
+  source: z.unknown().optional(),
+  destination: z.unknown().optional(),
+});
+
+/** bridgeResponse.schema.json#/$defs/BridgeResponseMeta — adds the collation trio. */
+export const BridgeResponseMetaSchema = z.object({
+  requestUuid: z.string(),
+  responseUuid: z.string(),
+  timestamp: z.string(),
+  sources: z.array(DesktopAgentIdentifierSchema).optional(),
+  errorSources: z.array(DesktopAgentIdentifierSchema).optional(),
+  errorDetails: z.array(z.string()).optional(),
+});
+
+/** bridgeErrorResponse.schema.json#/$defs/BridgeErrorResponseMeta — total-failure shape. */
+export const BridgeErrorResponseMetaSchema = z.object({
+  requestUuid: z.string(),
+  responseUuid: z.string(),
+  timestamp: z.string(),
+  errorSources: z.array(DesktopAgentIdentifierSchema),
+  errorDetails: z.array(z.string()),
+});
+
+// --- request payloads (IntentMessages.cs) ------------------------------------
+
+export const FindIntentRequestPayloadSchema = z.object({
+  intent: z.string(),
+  context: ContextSchema.optional(),
+  resultType: z.string().optional(),
+});
+
+export const FindIntentsByContextRequestPayloadSchema = z.object({
+  context: ContextSchema,
+  resultType: z.string().optional(),
+});
+
+/** raiseIntentAgentRequest payload: `app` REQUIRED (bridged raises are pre-targeted). */
+export const RaiseIntentRequestPayloadSchema = z.object({
+  intent: z.string(),
+  context: ContextSchema,
+  app: AppIdentifierSchema,
+});
+
+// --- response payloads (IntentMessages.cs) -----------------------------------
+
+export const FindIntentSuccessResponsePayloadSchema = z.object({ appIntent: AppIntentSchema });
+export const FindIntentsByContextSuccessResponsePayloadSchema = z.object({ appIntents: z.array(AppIntentSchema) });
+export const RaiseIntentSuccessResponsePayloadSchema = z.object({ intentResolution: IntentResolutionSchema });
+export const RaiseIntentResultSuccessResponsePayloadSchema = z.object({ intentResult: IntentResultSchema });
+
+/** The error payload of any error response, both directions: `{ error }`. */
+export const ErrorResponsePayloadSchema = z.object({ error: z.string() });
+
+// --- envelopes ---------------------------------------------------------------
+
+/** A request from an agent to the bridge: `{ type, payload, meta }`. */
+export const AgentRequestMessageSchema = z.object({
+  type: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  meta: AgentRequestMetaSchema,
+});
+
+/** A bridge response to the originating agent (success). */
+export const BridgeResponseMessageSchema = z.object({
+  type: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  meta: BridgeResponseMetaSchema,
+});
+
+/** A bridge error response. Same `type` as the success message; error payload + meta. */
+export const BridgeErrorResponseMessageSchema = z.object({
+  type: z.string(),
+  payload: ErrorResponsePayloadSchema,
+  meta: BridgeErrorResponseMetaSchema,
+});
+
+// --- connection messages (enough for the reference agent to handshake) -------
+
+export const HelloMessageSchema = z.object({
+  type: z.literal(ConnectionStepTypes.hello),
+  payload: z.object({
+    desktopAgentBridgeVersion: z.string(),
+    supportedFDC3Versions: z.array(z.string()),
+    authRequired: z.boolean(),
+    authToken: z.string().optional(),
+  }),
+  meta: z.object({ timestamp: z.string() }),
+});
+
+export const ConnectedAgentsUpdateMessageSchema = z.object({
+  type: z.literal(ConnectionStepTypes.connectedAgentsUpdate),
+  payload: z.object({
+    addAgent: z.string().optional(),
+    removeAgent: z.string().optional(),
+    allAgents: z.array(z.unknown()),
+    channelsState: z.unknown().optional(),
+  }),
+  meta: z.object({ requestUuid: z.string(), responseUuid: z.string(), timestamp: z.string() }),
+});
+
+export const AuthenticationFailedMessageSchema = z.object({
+  type: z.literal(ConnectionStepTypes.authenticationFailed),
+  payload: z.object({ message: z.string() }),
+  meta: z.object({ requestUuid: z.string(), responseUuid: z.string(), timestamp: z.string() }),
+});

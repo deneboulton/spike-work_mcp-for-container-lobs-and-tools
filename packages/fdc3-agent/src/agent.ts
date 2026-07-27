@@ -1,0 +1,271 @@
+import {
+  AppIdentifierSchema,
+  AuthenticationFailedMessageSchema,
+  BridgeErrorResponseMessageSchema,
+  BridgeResponseMessageSchema,
+  ConnectedAgentsUpdateMessageSchema,
+  FindIntentSuccessResponsePayloadSchema,
+  FindIntentsByContextSuccessResponsePayloadSchema,
+  HelloMessageSchema,
+  IntentMessageTypes,
+  RaiseIntentSuccessResponsePayloadSchema,
+  RaiseIntentResultSuccessResponsePayloadSchema,
+  type AppIdentifier,
+  type AppIntent,
+  type Context,
+  type IntentResolution,
+  type IntentResult,
+} from './wire.js';
+
+/**
+ * A minimal FDC3 Desktop Agent Bridging CLIENT — the reference agent.
+ *
+ * It exists for two reasons the plan names: it is the INDEPENDENT second implementation that
+ * proves the bridge's wire is genuinely FDC3-shaped rather than accidentally C#-shaped, and it
+ * is a demo asset (an external process raising intents into the container over /fdc3). It
+ * speaks only the intent subset this repo implements — connect, findIntent,
+ * findIntentsByContext, raiseIntent — and validates every response against the vendored-schema
+ * mirror in wire.ts, so a drift on either side is a test failure, not a silent acceptance.
+ *
+ * Uses the global WebSocket (Node 22+), so it needs no dependency of its own.
+ */
+
+export interface Fdc3AgentOptions {
+  /** Bridge endpoint, e.g. ws://localhost:7346/fdc3. */
+  url: string;
+  /** The name to PROPOSE; the bridge assigns the final name and may override it. */
+  requestedName: string;
+  /** Per-request deadline. The bridge spec recommends a 3000ms client wait; default matches. */
+  requestTimeoutMs?: number;
+  authToken?: string;
+}
+
+/** An FDC3 error string (ResolveError | ResultError | BridgingError) returned by the bridge. */
+export class Fdc3BridgeError extends Error {
+  constructor(readonly fdc3Error: string, detail: string) {
+    super(`${fdc3Error}: ${detail}`);
+    this.name = 'Fdc3BridgeError';
+  }
+}
+
+interface Pending {
+  onResponse: (type: string, payload: unknown) => void;
+  onError: (fdc3Error: string, detail: string) => void;
+}
+
+export class Fdc3Agent {
+  private socket?: WebSocket;
+  private readonly pending = new Map<string, Pending>();
+  private readonly opts: Required<Omit<Fdc3AgentOptions, 'authToken'>> & { authToken?: string };
+  /** The name the bridge ASSIGNED (never the one we proposed — those can differ). */
+  assignedName?: string;
+
+  constructor(options: Fdc3AgentOptions) {
+    this.opts = { requestTimeoutMs: 3000, ...options };
+  }
+
+  /**
+   * Open the socket and complete the connection protocol: the bridge speaks first (`hello`),
+   * we reply `handshake` with our proposed name, and the bridge answers with a
+   * `connectedAgentsUpdate` whose `addAgent` is the name it assigned us (correlated back to our
+   * handshake by requestUuid). Resolves with the assigned name.
+   */
+  connect(): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const socket = new WebSocket(this.opts.url);
+      this.socket = socket;
+      const handshakeUuid = crypto.randomUUID();
+      const timer = setTimeout(() => reject(new Error('timed out connecting to the fdc3 bridge')), this.opts.requestTimeoutMs);
+
+      socket.addEventListener('message', (ev) => {
+        let frame: unknown;
+        try {
+          frame = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
+        } catch {
+          return;
+        }
+        const type = (frame as { type?: string }).type;
+
+        // Connection phase: hello → handshake, then wait for our join broadcast.
+        const hello = HelloMessageSchema.safeParse(frame);
+        if (hello.success) {
+          socket.send(JSON.stringify(this.handshake(handshakeUuid, hello.data.payload.authRequired)));
+          return;
+        }
+        const authFailed = AuthenticationFailedMessageSchema.safeParse(frame);
+        if (authFailed.success) {
+          clearTimeout(timer);
+          reject(new Error(`authentication failed: ${authFailed.data.payload.message}`));
+          return;
+        }
+        const update = ConnectedAgentsUpdateMessageSchema.safeParse(frame);
+        if (update.success && update.data.meta.requestUuid === handshakeUuid && update.data.payload.addAgent) {
+          this.assignedName = update.data.payload.addAgent;
+          clearTimeout(timer);
+          resolve(this.assignedName);
+          return;
+        }
+
+        // Request/response phase: route by requestUuid to the waiting caller.
+        if (type && this.isResponse(type)) this.dispatchResponse(frame);
+      });
+
+      socket.addEventListener('error', () => {
+        clearTimeout(timer);
+        reject(new Error('fdc3 bridge socket error'));
+      });
+      socket.addEventListener('close', () => {
+        // Fail every in-flight request: a closed socket is a stronger signal than any timeout.
+        for (const [, p] of this.pending) p.onError('AgentDisconnected', 'socket closed');
+        this.pending.clear();
+      });
+    });
+  }
+
+  /** findIntent: the apps that can resolve one intent (optionally narrowed by a context). */
+  async findIntent(intent: string, context?: Context, resultType?: string): Promise<AppIntent> {
+    const payload = await this.request(IntentMessageTypes.findIntentRequest, { intent, context, resultType });
+    return FindIntentSuccessResponsePayloadSchema.parse(payload).appIntent;
+  }
+
+  /** findIntentsByContext: every intent some app can resolve for the given context. */
+  async findIntentsByContext(context: Context, resultType?: string): Promise<AppIntent[]> {
+    const payload = await this.request(IntentMessageTypes.findIntentsByContextRequest, { context, resultType });
+    return FindIntentsByContextSuccessResponsePayloadSchema.parse(payload).appIntents;
+  }
+
+  /**
+   * raiseIntent at a pre-targeted app. FDC3's two-phase raise: the promise resolves once the
+   * INTENT RESULT arrives (raiseIntentResultResponse), and the IntentResolution that preceded
+   * it (raiseIntentResponse — who took it) is handed back alongside via `onResolution`.
+   */
+  raiseIntent(
+    intent: string,
+    context: Context,
+    app: AppIdentifier,
+    onResolution?: (resolution: IntentResolution) => void,
+  ): Promise<{ resolution: IntentResolution; result: IntentResult }> {
+    const requestUuid = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      let resolution: IntentResolution | undefined;
+      const timer = setTimeout(() => {
+        this.pending.delete(requestUuid);
+        reject(new Error(`raiseIntent '${intent}' timed out`));
+      }, this.opts.requestTimeoutMs);
+
+      this.pending.set(requestUuid, {
+        onResponse: (type, payload) => {
+          if (type === IntentMessageTypes.raiseIntentResponse) {
+            // Phase 1: who took it. Keep the pending entry open for the result.
+            resolution = RaiseIntentSuccessResponsePayloadSchema.parse(payload).intentResolution;
+            onResolution?.(resolution);
+            return;
+          }
+          if (type === IntentMessageTypes.raiseIntentResultResponse) {
+            // Phase 2: the answer. Settle.
+            clearTimeout(timer);
+            this.pending.delete(requestUuid);
+            const result = RaiseIntentResultSuccessResponsePayloadSchema.parse(payload).intentResult;
+            resolve({ resolution: resolution!, result });
+          }
+        },
+        onError: (fdc3Error, detail) => {
+          clearTimeout(timer);
+          this.pending.delete(requestUuid);
+          reject(new Fdc3BridgeError(fdc3Error, detail));
+        },
+      });
+
+      this.send(IntentMessageTypes.raiseIntentRequest, { intent, context, app }, requestUuid);
+    });
+  }
+
+  close(): void {
+    this.socket?.close();
+  }
+
+  // --- internals -------------------------------------------------------------
+
+  private request(type: string, payload: Record<string, unknown>): Promise<unknown> {
+    const requestUuid = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(requestUuid);
+        reject(new Error(`${type} timed out`));
+      }, this.opts.requestTimeoutMs);
+      this.pending.set(requestUuid, {
+        onResponse: (_type, p) => {
+          clearTimeout(timer);
+          this.pending.delete(requestUuid);
+          resolve(p);
+        },
+        onError: (fdc3Error, detail) => {
+          clearTimeout(timer);
+          this.pending.delete(requestUuid);
+          reject(new Fdc3BridgeError(fdc3Error, detail));
+        },
+      });
+      this.send(type, payload, requestUuid);
+    });
+  }
+
+  private dispatchResponse(frame: unknown): void {
+    const err = BridgeErrorResponseMessageSchema.safeParse(frame);
+    if (err.success) {
+      const p = this.pending.get(err.data.meta.requestUuid);
+      p?.onError(err.data.payload.error, err.data.meta.errorDetails[0] ?? '');
+      return;
+    }
+    const ok = BridgeResponseMessageSchema.safeParse(frame);
+    if (ok.success) {
+      const p = this.pending.get(ok.data.meta.requestUuid);
+      p?.onResponse(ok.data.type, ok.data.payload);
+    }
+  }
+
+  private isResponse(type: string): boolean {
+    return (
+      type === IntentMessageTypes.findIntentResponse ||
+      type === IntentMessageTypes.findIntentsByContextResponse ||
+      type === IntentMessageTypes.raiseIntentResponse ||
+      type === IntentMessageTypes.raiseIntentResultResponse
+    );
+  }
+
+  private send(type: string, payload: Record<string, unknown>, requestUuid: string): void {
+    this.socket!.send(
+      JSON.stringify({
+        type,
+        // Strip undefined so an omitted optional never rides the wire as null.
+        payload: JSON.parse(JSON.stringify(payload)),
+        meta: {
+          requestUuid,
+          timestamp: new Date().toISOString(),
+          source: AppIdentifierSchema.parse({ appId: this.opts.requestedName }),
+        },
+      }),
+    );
+  }
+
+  private handshake(requestUuid: string, authRequired: boolean): unknown {
+    return {
+      type: 'handshake',
+      payload: {
+        ...(authRequired && this.opts.authToken ? { authToken: this.opts.authToken } : {}),
+        implementationMetadata: {
+          fdc3Version: '2.2',
+          provider: '@demo/fdc3-agent',
+          providerVersion: '0.1.0',
+          optionalFeatures: {
+            OriginatingAppMetadata: false,
+            UserChannelMembershipAPIs: false,
+            DesktopAgentBridging: true,
+          },
+        },
+        requestedName: this.opts.requestedName,
+        channelsState: {},
+      },
+      meta: { requestUuid, timestamp: new Date().toISOString() },
+    };
+  }
+}

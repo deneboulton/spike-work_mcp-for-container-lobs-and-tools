@@ -1,0 +1,22 @@
+{
+  "name": "@demo/fdc3-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@platform/interop": "*",
+    "@platform/platform": "*",
+    "zod": "^4.4.3"
+  }
+}

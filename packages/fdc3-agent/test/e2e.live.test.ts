@@ -1,0 +1,117 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { connectPlatform, type PlatformClient } from '@platform/platform';
+import { Fdc3Agent, Fdc3BridgeError } from '../src/index.js';
+
+/**
+ * Headless end-to-end conformance: an INDEPENDENT FDC3 agent (this package) raises an intent
+ * over /fdc3 into a fake container desk that registered over /bus — the real C# bridge in the
+ * middle, no browser, no OpenFin. This is the outside → in path proven with two implementations
+ * that share no code: if the wire were accidentally C#-shaped, the TS agent's schema-validated
+ * parse would fail here rather than in a unit test.
+ *
+ * Requires a dev bridge on :7346 (npm run bridge). Skipped when none is reachable, so the
+ * unit suites still pass in a bare CI — the live run is the orchestrator's step.
+ */
+const BRIDGE_HTTP = 'http://localhost:7346';
+const BUS_URL = 'ws://localhost:7346/bus';
+const FDC3_URL = 'ws://localhost:7346/fdc3';
+const CONTAINER = 'openfin-container';
+
+async function bridgeUp(): Promise<boolean> {
+  try {
+    const res = await fetch(`${BRIDGE_HTTP}/healthz`, { signal: AbortSignal.timeout(1000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+const online = await bridgeUp();
+const suite = online ? describe : describe.skip;
+if (!online) {
+  // eslint-disable-next-line no-console
+  console.warn('[fdc3 e2e] no bridge on :7346 — skipping the live conformance run (npm run bridge to enable)');
+}
+
+suite('outside → in: an external FDC3 agent raises into a container desk', () => {
+  let desk: PlatformClient;
+  let agent: Fdc3Agent;
+
+  beforeAll(async () => {
+    // A headless "desk": registers create-fx-order exactly as a browser app would, with a
+    // handler that returns a typed FDC3 context as its result.
+    desk = await connectPlatform({ appId: 'fx-trader', busUrl: BUS_URL });
+    desk.registerIntentTool({
+      name: 'create-fx-order',
+      title: 'Create FX order',
+      description: 'Raise an FX order.',
+      input: z.object({ symbol: z.string(), side: z.enum(['BUY', 'SELL']), quantity: z.number() }),
+      intent: 'CreateFxOrder',
+      contextType: 'fdc3.fx.order',
+      handler: ({ symbol, side, quantity }) => ({
+        type: 'fdc3.fx.orderStatus',
+        status: 'FILLED',
+        orderId: 'ORD-E2E-1',
+        symbol,
+        side,
+        quantity,
+      }),
+    });
+
+    // Wait for the registration to reach the bridge (readyz lists it).
+    for (let i = 0; i < 50; i++) {
+      const ready = await fetch(`${BRIDGE_HTTP}/readyz`).then((r) => r.json()).catch(() => ({}));
+      if ((ready.apps ?? []).some((a: { appId?: string }) => a.appId === 'fx-trader')) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    agent = new Fdc3Agent({ url: FDC3_URL, requestedName: 'acme', requestTimeoutMs: 15000 });
+    await agent.connect();
+  }, 30000);
+
+  afterAll(async () => {
+    agent?.close();
+    await desk?.close();
+  });
+
+  it('discovers the desk via findIntent', async () => {
+    const appIntent = await agent.findIntent('CreateFxOrder', { type: 'fdc3.fx.order' });
+    expect(appIntent.intent.name).toBe('CreateFxOrder');
+    const trader = appIntent.apps.find((a) => a.appId === 'fx-trader');
+    expect(trader).toBeDefined();
+    expect(trader!.instanceId).toBeTruthy(); // it is running
+    expect(trader!.desktopAgent).toBe(CONTAINER);
+  });
+
+  it('raises the intent and gets the two-phase resolution then result', async () => {
+    const resolutions: string[] = [];
+    const { resolution, result } = await agent.raiseIntent(
+      'CreateFxOrder',
+      { type: 'fdc3.fx.order', symbol: 'EURUSD', side: 'BUY', quantity: 1_000_000 },
+      { appId: 'fx-trader', desktopAgent: CONTAINER },
+      (r) => resolutions.push(r.source.instanceId ?? ''),
+    );
+
+    // Phase 1: who took it — an instance MUST be named.
+    expect(resolution.source.appId).toBe('fx-trader');
+    expect(resolution.source.instanceId).toBeTruthy();
+    expect(resolutions).toHaveLength(1); // the early resolution fired before the result
+    // Phase 2: the answer, the handler's typed context.
+    expect(result.context?.type).toBe('fdc3.fx.orderStatus');
+    expect(result.context?.status).toBe('FILLED');
+    expect(result.context?.orderId).toBe('ORD-E2E-1');
+  });
+
+  it('maps a raise at an unknown app to TargetAppUnavailable', async () => {
+    await expect(
+      agent.raiseIntent('CreateFxOrder', { type: 'fdc3.fx.order', symbol: 'EURUSD', side: 'BUY', quantity: 1 }, { appId: 'no-such-desk', desktopAgent: CONTAINER }),
+    ).rejects.toThrow(Fdc3BridgeError);
+  });
+
+  it('maps an unknown intent to NoAppsFound', async () => {
+    await expect(
+      agent.raiseIntent('NoSuchIntent', { type: 'fdc3.fx.order' }, { appId: 'fx-trader', desktopAgent: CONTAINER }),
+    ).rejects.toMatchObject({ fdc3Error: 'NoAppsFound' });
+  });
+});
