@@ -27,17 +27,22 @@ Bridging**. Each row: a spec feature → its status here → where to see it pro
 > **Maintenance rule:** this file must be updated in the **same commit** as any change that
 > alters coverage. A ✅ with a stale file pointer is a bug.
 
-## What exists today: the connection layer
+## What exists today: connection + the intent surface (outside → in)
 
 An external Desktop Agent can connect, be authenticated, be **named by the bridge**, be
-tracked, and be torn down — and every connected agent is told when any of that happens.
-**Nothing can be raised yet.** Intents, discovery and channels are later batches.
+tracked, and be torn down — and every connected agent is told when any of that happens. On top
+of that, a connected agent can now **discover and raise intents into the container**:
+`findIntent` / `findIntentsByContext` are answered from the live registry, and `raiseIntent`
+runs the two-phase `IntentResolution` → `IntentResult` against the same resolve → validate →
+dispatch pipeline the MCP surface uses. Proven headlessly end to end by an independent TS
+reference agent (`packages/fdc3-agent`). **Still to come:** the inside → out direction (batch 3)
+and channels (out of scope).
 
 ## Coverage
 
 | Spec feature | Status | Where it's proven |
 |---|---|---|
-| **Websocket connection** | ✅ | `/fdc3` endpoint mapped in `dotnet/src/McpBridge.Server/Program.cs` (behind `Fdc3:Enabled`), socket adapter `dotnet/src/McpBridge.Server/Fdc3/Fdc3SocketHandler.cs` + `WebSocketAgentChannel.cs`. See the transport deviation below. |
+| **Websocket connection** | ✅ | `/fdc3` endpoint mapped by `Fdc3ProtocolSurface.MapEndpoints` in `dotnet/src/Fdc3.Server/Fdc3SurfaceExtensions.cs` (behind `Fdc3:Enabled`), socket adapter `dotnet/src/Fdc3.Server/Fdc3SocketHandler.cs` + `WebSocketAgentChannel.cs`. See the transport deviation below. |
 | **Step 2 — `hello`** (bridge → agent) | ✅ | `HelloMessage` in `dotnet/src/Fdc3.Core/Protocol/ConnectionSteps.cs`; sent on accept by `AgentSessionRegistry.AcceptAsync`. Carries `desktopAgentBridgeVersion`, `supportedFDC3Versions`, `authRequired` and the optional bridge `authToken`. Test: `Sends_hello_on_accept_before_the_agent_says_anything`. |
 | **Step 3 — `handshake`** (agent → bridge) | ✅ | `HandshakeMessage`; bound and validated in `AgentSessionRegistry.HandshakeAsync`. A handshake missing a schema-required field is refused, not coerced. Tests: `Binds_a_frame_to_its_typed_message`, `Binding_returns_null_when_a_required_schema_field_is_missing`. |
 | **Step 4 — auth + name assignment** | ✅ | `IAgentAuthenticator` seam (`dotnet/src/Fdc3.Core/Connection/IAgentAuthenticator.cs`); name decision in `AgentNames.Assign`. The bridge assigns; the client only proposes. Collisions derive (`acme` → `acme-2`) per spec, or refuse under `Fdc3:DuplicateNamePolicy=reject`. Tests: `AgentNamesTests`, `A_second_agent_claiming_a_live_name_is_derived_not_merged`, `Auth_required_with_no_verifier_fails_closed`. |
@@ -48,14 +53,47 @@ tracked, and be torn down — and every connected agent is told when any of that
 | **Atomic processing of steps 3–6** | ✅ | A connection semaphore in `AgentSessionRegistry` — "the Desktop Agent Bridge must process steps 3-6 ... as a single atomic unit". Without it two simultaneous dial-ins can be handed the same name by two racing lookups. |
 | **Message envelope (`{ type, payload, meta }`)** | ✅ | `dotnet/src/Fdc3.Core/Protocol/BridgingEnvelopes.cs` models all four BMP envelopes plus both error variants, keeping **direction** (`agentRequest` vs `bridgeRequest`) and **success/error** separate exactly as the schemas do. Codec: `BridgingFrameCodec.cs` — bounded at 1 MiB, structured rejections, no exception escapes. Tests: `BridgingFrameCodecTests`. |
 | **Loopback binding** | ✅ | The bridge binds `http://localhost:7346` (`dotnet/src/McpBridge.Server/appsettings.json`), satisfying "the websocket MUST be bound to the loopback adapter IP address (127.0.0.1)". |
-| **Recommended port range 4475–4575 + discovery by scanning** | ❌ | **Knowing deviation, accepted by Dene 2026-07-26.** `/fdc3` is co-hosted on the bridge's existing listener: one process, one port, one lifecycle. Agents must be pointed at the URL rather than discovering the bridge by scanning the range. Reversible by binding a second Kestrel endpoint in the range if scan-discovery is ever needed. Recorded in `Program.cs` at the endpoint. |
+| **Recommended port range 4475–4575 + discovery by scanning** | ❌ | **Knowing deviation, accepted by Dene 2026-07-26.** `/fdc3` is co-hosted on the bridge's existing listener: one process, one port, one lifecycle. Agents must be pointed at the URL rather than discovering the bridge by scanning the range. Reversible by binding a second Kestrel endpoint in the range if scan-discovery is ever needed. Recorded in `Fdc3ProtocolSurface.MapEndpoints` at the endpoint. |
 | **JWT authentication** | 🔜 | The *seam* exists and the `authRequired` / `authenticationFailed` path is complete; no JWT verifier ships. The default `DevOpenAgentAuthenticator` is **dev-open and not fit for production** — see "Security posture" below. |
-| **`findIntent` / `findIntentsByContext`** | 🔜 | Batch 2. A connected agent's messages of these types are currently dropped (and an agent is *not* killed for sending one). |
-| **`raiseIntent` / `raiseIntentResult`** | 🔜 | Batch 2. Note the spec requires `raiseIntentRequest` to always carry `app: AppIdentifier` — a bridged raise is always pre-targeted and the bridge never resolves ambiguity. |
+| **`findIntent` / `findIntentsByContext`** | ✅ | Batch 2. Registry projection in `IntentCatalog` (`dotnet/src/Fdc3.Core/Intents/IntentCatalog.cs`), wired to the socket by `IntentRequestRouter`. Answers from the *live* registry — running providers carry an `instanceId`, launchable apps ride along as latents without one. Tests: `IntentCatalogTests`, `IntentWireGoldenTests`, and live in `packages/fdc3-agent/test/e2e.live.test.ts`. |
+| **`raiseIntent` → `raiseIntentResponse` → `raiseIntentResultResponse`** | ✅ | Batch 2. The two-phase raise: phase 1 `IntentResolution` (who took it — `source.instanceId` MUST be set, so a live provider answers early and a launch target answers with its result), phase 2 `IntentResult` (the answer). Same resolve → validate → dispatch pipeline as MCP (`IntentCatalog` over `IProviderResolver` + `IInvocationDispatcher`). The spec requires `raiseIntentRequest` to carry `app: AppIdentifier`, so a bridged raise is always pre-targeted and the bridge never resolves ambiguity. |
+| **Context validation** | ✅ | An inbound FDC3 context is validated against the target's **registered `inputSchema`** (the platform's own guarantee, via the resolver), plus a minimal structural check that `type` is a non-empty string (base `context.schema.json`). Full per-type validation against the vendored *standard* context schemas is deferred to batch 3, where remote handlers have no `inputSchema` of ours to lean on. |
+| **`IntentResult`: `Context` and `void`** | ✅ | The two arms we support. A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
+| **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. |
+| **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused); revisit in batch 3 where attested-registration refusals make it reachable. |
 | **Registering a connected agent's apps** | 🔜 | Batch 3. `AgentNames.QualifyRemoteAppId` (`ext:<agent>/<appId>`) is the namespacing rule those registrations will use; nothing registers into `CapabilityRegistry` yet. |
 | **Channels: `broadcast`, `PrivateChannel.*`** | ❌ | Out of scope for this surface. Note the distinction: channel *state* is synchronised at connect (step 5, required to connect at all), but no channel *messaging* is implemented. An agent that broadcasts will not reach container apps. |
 | **`open`, `findInstances`, `getAppMetadata`** | ❌ | Out of scope — the plan's remit is intent-based workflows and what directly supports them. |
 | **Bridge collation of multi-agent responses** | 🔜 | The wire fields exist (`meta.sources` / `errorSources` / `errorDetails` in `BridgingEnvelopes.cs`) and are the spec's own partial-result disclosure; nothing collates yet because nothing fans out yet. |
+
+## Why raising at a container app needs no app-side change
+
+The FDC3 surface is a **second projection of the same registry**, not a second system — so an
+external `raiseIntent` reaches the *identical* handler an MCP `tools/call` reaches, with the
+*identical* bytes. The one mechanical detail that makes this true, both ways:
+
+- **Inbound:** an MCP call's arguments never carry the FDC3 `type` — the binding owns the
+  context type and the dispatcher stamps it downstream. So `IntentCatalog` strips `type` from
+  the incoming FDC3 context before validating against the registered `inputSchema` and
+  dispatching; the dispatcher then re-stamps it. Validation and the bytes the app finally
+  receives are byte-identical across both front ends ("apps cannot tell which plane delivered").
+- **Outbound:** the app's intent result is its own structured domain output. The bridge
+  delivers it as the `IntentResult.context` **as-is** rather than forcing every desk to reshape
+  its output into a formally-typed FDC3 context — so the result leg needs no app change either.
+  The reference agent's result-context schema is correspondingly lenient (`type` not required).
+
+The consequence: the container desks (`fx-trader`, `fx-sales`) answer external FDC3 raises with
+**zero code changes** — the same `create-fx-order` that MCP calls.
+
+## The reference agent (independent second implementation)
+
+`packages/fdc3-agent` is a self-contained TypeScript FDC3 bridging client — the independent
+implementation the wire-discipline rule asks for, and a demo asset (an external process raising
+into the container over `/fdc3`). Its `wire.ts` mirrors the C# records field-for-field, exercised
+by golden-JSON fixtures shared with the C# `IntentWireGoldenTests` (drift on either side fails a
+suite). Its `e2e.live.test.ts` is the headless conformance run: it registers a fake desk over
+`/bus`, then discovers and raises into it over `/fdc3`, asserting the two-phase answer against
+the schema-validated wire — no browser, no OpenFin, two implementations sharing no code.
 
 ## Two spec roles in one process
 

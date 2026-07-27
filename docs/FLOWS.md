@@ -716,6 +716,51 @@ Related but distinct: `pagehide` sends a best-effort `capabilities.unregister`
 back/forward-cached zombie can never re-register itself; `pageshow(persisted)`
 resumes deliberately.
 
+## FDC3 raiseIntent from outside (Stage 5 batch 2 — outside → in)
+
+What to notice: the external agent never learns our tool vocabulary and never sees an
+envelope — it speaks FDC3. The bridge is a **second front door** onto the *same* resolve →
+validate → dispatch pipeline the MCP tool call above uses (`IntentCatalog` over the shared
+`IProviderResolver` + `IInvocationDispatcher`), so the call reaches the identical handler with
+identical bytes: `IntentCatalog` strips the FDC3 `type` before validating against the registered
+`inputSchema`, and the dispatcher re-stamps it — the app cannot tell which plane delivered. The
+raise is **two-phase**: `raiseIntentResponse` names the instance that took it (`IntentResolution`,
+early for a running provider), then `raiseIntentResultResponse` carries the answer
+(`IntentResult`). And because `raiseIntentRequest` MUST carry `app`, the bridge never resolves
+ambiguity. Shown app-direct; in kernel topology the single `intent.raise` expands to
+ingress → router → app exactly as the MCP tool call does.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as External FDC3 agent
+    participant W as /fdc3 (IntentRequestRouter)
+    participant C as IntentCatalog
+    participant D as IInvocationDispatcher
+    participant App as fx-trader
+
+    E->>W: raiseIntentRequest {intent, context{type,…}, app{appId, desktopAgent}}
+    Note over W: bind + CLONE context out of the frame<br/>(the raise runs on a background task)
+    W->>C: RaiseAsync(intent, context, app)
+    Note over C: map intent → capability group; check `app` can answer<br/>strip FDC3 `type` → validate body vs registered inputSchema
+    C->>D: dispatch resolved invocation (type re-stamped from binding)
+    W-->>E: raiseIntentResponse {intentResolution: source{appId, instanceId, desktopAgent}}
+    Note over E: phase 1 — who took it (early, live provider)
+    D->>App: intent.raise {context}  (app-direct: one bus round-trip)
+    Note over App: SAME handler an MCP tools/call reaches
+    App-->>D: result {…domain object…}
+    D-->>C: JsonElement result
+    C-->>W: RaiseResult(resolution, IntentResult.context = result)
+    W-->>E: raiseIntentResultResponse {intentResult: {context}}
+    Note over E: phase 2 — the answer (getResult resolves)
+```
+
+On an error the response wears an FDC3 error literal (`Fdc3ErrorMap`): a resolution failure
+answers `raiseIntentResponse` with a `ResolveError` (`NoAppsFound`, `TargetAppUnavailable`,
+`MalformedContext`); a handler failure after resolution answers `raiseIntentResultResponse` with
+a `ResultError` (`IntentHandlerRejected`). `findIntent` / `findIntentsByContext` are plain
+registry reads answered inline — no dispatch.
+
 ## Topic reference
 
 | Topic | Kind | Carries |

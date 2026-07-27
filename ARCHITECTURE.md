@@ -559,6 +559,37 @@ therefore live inside `Fdc3.Core` and nothing outside it may depend on a bridgin
 shape, so a wire migration stays a leaf change. Coverage, deviations and the pinned version
 are in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md).
 
+### The intent surface is a projection, and it proves "apps can't tell the plane" (Stage 5 batch 2)
+
+`IntentCatalog` answers `findIntent`/`findIntentsByContext`/`raiseIntent` for connected agents,
+and it owns no routing rules of its own: it is a thin FDC3 dialect over the same
+`IProviderResolver` + `IInvocationDispatcher` the MCP surface uses. `findIntent` is a registry
+query over `binding.intent`; `raiseIntent` is the same resolve → validate → dispatch pipeline
+with a different front door. If it had grown a second registry, a second dispatcher, or its own
+ambiguity policy, the projection idea would have failed — so it deliberately did not.
+
+The load-bearing insight is that **an external FDC3 raise reaches the identical container handler
+with identical bytes as an MCP `tools/call`** — which is why the desks needed *no* change to
+answer FDC3 agents. The mechanism is a single symmetry with the dispatcher: an MCP call's
+arguments never carry the FDC3 `type` (the binding owns it; the dispatcher stamps it downstream),
+so the catalog strips `type` from the inbound context before validating against the registered
+`inputSchema`, and the dispatcher re-stamps it. Validation and the delivered bytes are then
+byte-identical across both planes. On the way back, the app's result is delivered as the
+`IntentResult.context` as-is — the result leg needs no app change either.
+
+Three consequences worth recording. **The raise is two-phase** because `IntentResolution.source.
+instanceId` MUST be set: a running provider's instance is known at raise time so phase 1
+(`raiseIntentResponse`) answers early, while a launch target's resolution rides its completed
+result (the instance does not exist until the launched app registers). **The bridge never
+resolves ambiguity** — `raiseIntentRequest` MUST carry `app`, so the resolver is always called
+pre-targeted. And **error mapping is phase-split** (`Fdc3ErrorMap`): resolution failures wear a
+`ResolveError`, result failures a `ResultError`. The one genuinely open case is a post-connection
+policy refusal — bridging has no member for it, so `UNAUTHORIZED` maps to
+`ResolveError.IntentDeliveryFailed` for now (revisited in batch 3). The independent proof that the
+wire is genuinely FDC3-shaped is `packages/fdc3-agent`, a TypeScript reference agent whose
+golden-JSON fixtures are shared with the C# `IntentWireGoldenTests` and whose live e2e raises into
+a real bridge with no code shared with it.
+
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
 The `Core` split above is about *vocabulary* — which assembly may name an MCP or FDC3 type.

@@ -73,6 +73,7 @@ orchestration happen.
 | `apps/fx-sales` | Second desk: same `create-fx-order` tool (auto-quotes), own `fx://sales/rfqs` resource, instrument broadcast |
 | `apps/gallery` | Capability Gallery: the platform API as a graduated ladder — one small rung module per registration method (`src/rungs/rung1…rung9`) |
 | `apps/platform-services` | Kernel + Interop Router windows (one Vite server, two pages) + `public/app-registry.json` (the hosted app registry) |
+| `packages/fdc3-agent` | Reference FDC3 Desktop Agent Bridging client (the independent second implementation): wire mirror, a `Fdc3Agent` that `findIntent`/`raiseIntent`s over `/fdc3`, golden-parity + live e2e tests |
 | `dotnet/src/Platform.Core` | Protocol-neutral core: registry, invocation dispatchers, resource/sampling coordination, bus + protocol (mirrors the TS wire contracts) |
 | `dotnet/src/Mcp.Core` | The MCP projection on top: tool + resource-template catalogs, task store, elicitation seam, log routing |
 | `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types, frame codec, connection registry (references `Platform.Core` only) |
@@ -203,6 +204,36 @@ In MCP Inspector, watch the fx-trader *Platform Activity* feed: each completion 
 logs an `order … read` line — the frontend app is doing the work. In the kernel topology the
 completion and read ride the validated ingress through the Interop Router exactly like a tool
 call (FLOWS "Resource templates + completions").
+
+#### Worked example: an external FDC3 agent raises into the container
+
+An app *outside* the container that already speaks FDC3 can drive the same desk without
+learning our tool vocabulary — it connects to `/fdc3` and speaks **Desktop Agent Bridging**.
+The reference agent (`packages/fdc3-agent`) is the client:
+
+```ts
+const agent = new Fdc3Agent({ url: 'ws://localhost:7346/fdc3', requestedName: 'acme' });
+await agent.connect(); // bridge speaks first (hello) → handshake → bridge assigns the name
+
+// discover: who can resolve this intent?
+const appIntent = await agent.findIntent('CreateFxOrder', { type: 'fdc3.fx.order' });
+//   → { intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId, desktopAgent: 'openfin-container' }, …] }
+
+// raise (pre-targeted — bridged raises always name the app), two-phase:
+const { resolution, result } = await agent.raiseIntent(
+  'CreateFxOrder',
+  { type: 'fdc3.fx.order', symbol: 'EURUSD', side: 'BUY', quantity: 5_000_000 },
+  { appId: 'fx-trader', desktopAgent: 'openfin-container' },
+  (r) => console.log('taken by', r.source.instanceId), // phase 1: IntentResolution
+);
+// phase 2: result.context — the desk's answer (fx-trader: FILLED after the human approves; fx-sales: QUOTED)
+```
+
+The raise lands in the **identical** `create-fx-order` handler an MCP `tools/call` reaches, with
+identical bytes — the desks needed no change. Prove it headlessly with the bridge up:
+`npx vitest run packages/fdc3-agent/test/e2e.live.test.ts` (registers a desk over `/bus`, then
+raises over `/fdc3`). Details in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) and FLOWS
+"FDC3 raiseIntent from outside".
 
 #### Reading tool annotations (permission hints)
 

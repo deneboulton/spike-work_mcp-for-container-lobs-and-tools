@@ -1,4 +1,5 @@
 using Fdc3.Core.Connection;
+using Fdc3.Core.Intents;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -38,6 +39,13 @@ public static class Fdc3SurfaceExtensions
         // Authentication is a seam, and the default implementation is dev-open — read its docs
         // before shipping anything (docs/PRODUCTION-READINESS.md tracks the JWT switch).
         services.AddSingleton<IAgentAuthenticator, DevOpenAgentAuthenticator>();
+        // The intent surface (outside → in): the FDC3 projection over the same neutral registry
+        // (IntentCatalog) and its wire face (IntentRequestRouter). The catalog resolves and
+        // dispatches through the host-registered IProviderResolver / IInvocationDispatcher — one
+        // resolution policy, one dispatcher, shared with the MCP surface. The registry picks the
+        // router up through its optional ctor param, so Active agents' intent frames are answered.
+        services.AddSingleton<IIntentCatalog, IntentCatalog>();
+        services.AddSingleton<IIntentRequestRouter, IntentRequestRouter>();
         services.AddSingleton<IAgentSessionRegistry, AgentSessionRegistry>();
         services.AddSingleton<Fdc3SocketHandler>();
         services.AddHostedService<Fdc3SweepWorker>();
