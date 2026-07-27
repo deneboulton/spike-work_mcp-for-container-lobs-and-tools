@@ -761,6 +761,50 @@ answers `raiseIntentResponse` with a `ResolveError` (`NoAppsFound`, `TargetAppUn
 a `ResultError` (`IntentHandlerRejected`). `findIntent` / `findIntentsByContext` are plain
 registry reads answered inline — no dispatch.
 
+## FDC3 discovery fan-out + forwarded raise (Stage 5 batch 3 — the multi-agent hub)
+
+What to notice: **FDC3 bridging has no `addIntentListener` message** — an agent never declares its
+apps, so discovery is `findIntent` fan-out, collated by the bridge. The bridge asks the container's
+own catalog AND every other connected agent in parallel, each on a deadline strictly inside the
+caller's; a peer that does not answer becomes an `errorSource`, never a stall, so the asker can tell
+"no apps" from "we could not ask everyone". A raise is pre-targeted (`raiseIntentRequest` requires
+`app`), so once the caller picks a remote app the bridge forwards it down that agent's socket and
+relays the two-phase answer straight back — no registry entry for the remote app, ever.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant A as Asking agent (acme)
+    participant W as /fdc3 (IntentRequestRouter)
+    participant REG as Container catalog
+    participant B as Agent zenith
+    participant Z as Agent zephyr (slow)
+
+    A->>W: findIntentRequest {intent}
+    par local
+        W->>REG: FindIntent (container apps)
+        REG-->>W: (0 or more)
+    and fan-out (per-agent deadline, in parallel)
+        W->>B: findIntentRequest [bridgeRequest, meta.source = acme]
+        W->>Z: findIntentRequest [bridgeRequest]
+        B-->>W: findIntentResponse {appIntent}
+        Note over Z: no answer within PeerRequestTimeoutMs
+    end
+    W-->>A: findIntentResponse {apps: container + zenith,<br/>meta.sources:[zenith], errorSources:[zephyr]}
+
+    A->>W: raiseIntentRequest {intent, context, app{appId, desktopAgent: zenith}}
+    W->>B: raiseIntentRequest [forwarded down zenith's socket]
+    B-->>W: raiseIntentResponse {intentResolution}
+    W-->>A: raiseIntentResponse (relayed, meta.sources:[zenith])
+    B-->>W: raiseIntentResultResponse {intentResult}
+    W-->>A: raiseIntentResultResponse (relayed)
+```
+
+A raise at an unconnected agent answers `DesktopAgentNotFound`; a target that drops mid-flight fails
+the origin fast with `AgentDisconnected` (bulk eviction's outward face) rather than waiting out the
+forward budget. If fan-out latency ever matters, the fix is a bridge-side cache keyed on
+`connectedAgentsUpdate` — behind this same wire, not a new message (docs/PRODUCTION-READINESS.md).
+
 ## Topic reference
 
 | Topic | Kind | Carries |

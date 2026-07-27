@@ -590,6 +590,25 @@ wire is genuinely FDC3-shaped is `packages/fdc3-agent`, a TypeScript reference a
 golden-JSON fixtures are shared with the C# `IntentWireGoldenTests` and whose live e2e raises into
 a real bridge with no code shared with it.
 
+**The other direction (inside → out) is `findIntent` fan-out, because the spec leaves no choice.**
+FDC3 Desktop Agent Bridging has **no `addIntentListener` message** — an agent never declares its
+apps to the bridge (`addIntentListenerRequest` is *api*-only, an app talking to its own local
+agent; there is no bridging variant). The only discovery mechanism the spec defines is
+**`findIntent` fan-out**, collated by the bridge. So the bridge became a real multi-agent hub: it
+can now *initiate* requests to agents (`AgentSession.AwaitResponses`/`TryRouteResponse`, correlated
+by requestUuid — the mirror of batch 2's agent-initiated direction), and `IntentRequestRouter` asks
+the container's own catalog **and** every other connected agent in parallel, each within a per-agent
+deadline strictly inside the caller's, collating with the spec's own `meta.sources`/`errorSources`
+partial-result disclosure — a slow peer becomes an `errorSource`, never a stall. A raise pre-targeted
+at a remote agent is forwarded down its socket and its two-phase answer relayed back. Registering
+remote apps into `CapabilityRegistry` was the tempting shortcut and is deliberately **not** taken:
+it would be a non-standard extension, and it would leak remote apps onto the MCP surface (so the
+"FDC3 bridge doesn't extend MCP" rule holds structurally, not by a filter). The performance cost of
+fan-out is real and known — the spec's per-agent timeouts exist for it — but the answer if it bites
+is a **bridge-side cache invalidated on `connectedAgentsUpdate`, behind the same wire, not a
+protocol extension**. That seam is deliberately swappable; the reasoning is loud in
+`IntentRequestRouter`'s header and in [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
+
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
 The `Core` split above is about *vocabulary* — which assembly may name an MCP or FDC3 type.

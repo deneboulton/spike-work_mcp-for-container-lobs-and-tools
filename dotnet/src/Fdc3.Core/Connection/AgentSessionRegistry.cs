@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,22 @@ public enum AgentFrameOutcome
 
 /// <summary>A connected agent as the outside world (health endpoints, logs) sees it.</summary>
 public sealed record ConnectedAgent(string SessionId, string Name, AgentConnectionState State, DateTimeOffset LastSeen);
+
+/// <summary>
+/// The set of connected agents, as the intent router needs to see them for the outbound
+/// direction: fan a <c>findIntent</c> out to every OTHER agent, or forward a targeted raise to a
+/// named one. Passed to the router per-call (rather than injected) so the registry can depend on
+/// the router without a DI cycle. Only Active/Degraded agents are returned — a draining or
+/// pre-Active socket is not a routing target.
+/// </summary>
+public interface IAgentPeers
+{
+    /// <summary>Every participating agent except the one identified by <paramref name="sessionId"/> (the asker).</summary>
+    IReadOnlyList<AgentSession> ActivePeersExcept(string sessionId);
+
+    /// <summary>The participating agent the bridge assigned <paramref name="desktopAgent"/>, or null.</summary>
+    AgentSession? ByAssignedName(string desktopAgent);
+}
 
 /// <summary>
 /// The bridge role of FDC3 Desktop Agent Bridging: accept sockets, name the agents on them,
@@ -67,7 +84,7 @@ public interface IAgentSessionRegistry
 /// in simultaneously must not interleave name assignment and channel-state merging, or two
 /// sockets can be handed the same name by two racing lookups.
 /// </summary>
-public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposable
+public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, IAsyncDisposable
 {
     private readonly Fdc3BridgeOptions _options;
     private readonly IAgentAuthenticator _auth;
@@ -160,12 +177,21 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
                 return await HandshakeAsync(session, bridging, ct).ConfigureAwait(false);
 
             case AgentConnectionState.Active or AgentConnectionState.Degraded:
-                // The intent surface answers findIntent / findIntentsByContext / raiseIntent when
-                // wired (kernel/app-direct host); the frame is handed over intact — the router
-                // clones anything it needs, since `bridging` is disposed when this method returns.
+                // A RESPONSE (findIntentResponse, raiseIntentResponse, …) is this agent replying to
+                // a request the BRIDGE initiated — a fan-out or a forwarded raise — correlated by
+                // requestUuid. Route it to the waiter on this session; it is never unsolicited.
+                if (IntentMessageTypes.IsResponse(bridging.Type))
+                {
+                    RouteAgentResponse(session, bridging);
+                    return AgentFrameOutcome.Accepted;
+                }
+                // A REQUEST (the agent initiating) goes to the intent surface when wired
+                // (kernel/app-direct host). The frame is handed over intact — the router clones
+                // anything it needs, since `bridging` is disposed when this method returns; `this`
+                // is the peer set for the outbound fan-out/forward direction.
                 if (_intents is not null && _intents.Handles(bridging.Type))
                 {
-                    await _intents.HandleAsync(session, bridging, ct).ConfigureAwait(false);
+                    await _intents.HandleAsync(session, bridging, this, ct).ConfigureAwait(false);
                     return AgentFrameOutcome.Accepted;
                 }
                 // Anything else is well-formed but outside what we implement (channels, broadcast).
@@ -316,6 +342,10 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
         var wasRejected = session.State == AgentConnectionState.Rejected;
         var name = session.AssignedName;
         if (name is not null) _byName.TryRemove(name, out _);
+
+        // Bulk eviction's outward face: any fan-out or forwarded raise still awaiting this agent
+        // fails now with AgentDisconnected, rather than stalling out its per-agent deadline.
+        session.FailAllPending();
 
         // Flush anything already queued (an authenticationFailed, a farewell) so a graceful
         // peer still receives it.
@@ -483,6 +513,55 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAsyncDisposab
 
             _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue; degraded", session.AssignedName);
             session.Transition(AgentConnectionState.Degraded);
+        }
+    }
+
+    // --- IAgentPeers (the outbound direction) -------------------------------
+
+    public IReadOnlyList<AgentSession> ActivePeersExcept(string sessionId) =>
+        _sessions.Values
+            .Where(s => s.SessionId != sessionId
+                        && s.AssignedName is not null
+                        && s.State is AgentConnectionState.Active or AgentConnectionState.Degraded)
+            .ToList();
+
+    public AgentSession? ByAssignedName(string desktopAgent) =>
+        _byName.TryGetValue(desktopAgent, out var session)
+        && session.State is AgentConnectionState.Active or AgentConnectionState.Degraded
+            ? session
+            : null;
+
+    /// <summary>
+    /// Detach one agent response frame and hand it to the waiting bridge request on this session.
+    /// The frame's document dies when <see cref="DeliverAsync"/> returns, so the payload is cloned;
+    /// an error reply is told apart from a success payload by its <c>error</c> string member.
+    /// </summary>
+    private void RouteAgentResponse(AgentSession session, BridgingFrame frame)
+    {
+        if (!frame.Meta.TryGetProperty("requestUuid", out var uuidEl)
+            || uuidEl.ValueKind != JsonValueKind.String
+            || uuidEl.GetString() is not { Length: > 0 } uuid)
+        {
+            _log.LogWarning("fdc3 session {Session} sent a `{Type}` response with no requestUuid", session.SessionId, frame.Type);
+            return;
+        }
+
+        var isError = frame.Payload.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String;
+        string? detail = null;
+        if (isError
+            && frame.Meta.TryGetProperty("errorDetails", out var details)
+            && details.ValueKind == JsonValueKind.Array
+            && details.GetArrayLength() > 0)
+        {
+            detail = details[0].GetString();
+        }
+
+        var response = new AgentResponseFrame(frame.Type, frame.Payload.Clone(), isError, detail);
+        if (!session.TryRouteResponse(uuid, response))
+        {
+            // A response with no waiter: a late reply after a deadline, or a duplicate. Harmless,
+            // but worth a debug line when chasing a collation that came back short.
+            _log.LogDebug("fdc3 session {Session} sent a `{Type}` response for {Uuid} with no waiter", session.SessionId, frame.Type, uuid);
         }
     }
 

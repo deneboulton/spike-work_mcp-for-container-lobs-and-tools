@@ -5,6 +5,16 @@ using Microsoft.Extensions.Logging;
 namespace Fdc3.Core.Connection;
 
 /// <summary>
+/// One response frame an agent sent BACK to the bridge, in reply to a bridge-initiated request
+/// (a fan-out <c>findIntent</c> or a forwarded <c>raiseIntent</c>). Detached from the wire frame
+/// so it can outlive it: <see cref="Payload"/> is a cloned <c>JsonElement</c>, safe to hand to a
+/// waiting task after the receive loop has disposed the original document. <see cref="IsError"/>
+/// distinguishes a <c>bridgeError</c>-shaped reply (the FDC3 error literal is in
+/// <see cref="Payload"/>'s <c>error</c>) from a success payload.
+/// </summary>
+public sealed record AgentResponseFrame(string Type, System.Text.Json.JsonElement Payload, bool IsError, string? ErrorDetail);
+
+/// <summary>
 /// The connection state machine's states. Treating a connection as a state machine — rather
 /// than as a bag of booleans checked ad hoc — is what makes drain, degradation and mid-flight
 /// failure tractable, because each state carries explicit obligations for the agent's app
@@ -69,6 +79,20 @@ public sealed class AgentSession : IAsyncDisposable
     private DateTimeOffset _lastSeen;
     private DateTimeOffset? _degradedSince;
     private int _disposed;
+
+    // Responses the bridge is still waiting on from THIS agent, keyed by the requestUuid the
+    // bridge minted when it sent the request. A handler returns true once it has consumed the
+    // TERMINAL response (a findIntent answer; a raise's result or error), which unregisters it —
+    // a two-phase raise leaves it registered across the intermediate resolution.
+    //
+    // Guarded by its OWN lock rather than a ConcurrentDictionary: the get+invoke+remove in
+    // TryRouteResponse must be atomic with respect to FailAllPending's drain, or a teardown racing
+    // a genuine reply could invoke the same handler twice — relaying both the real answer AND a
+    // spurious AgentDisconnected to the origin, and dropping the true result. Handlers are fast
+    // (a TrySend / a TrySetResult with async continuations) and never re-enter this lock, so
+    // invoking them under it is safe.
+    private readonly Dictionary<string, Func<AgentResponseFrame, bool>> _awaiting = new(StringComparer.Ordinal);
+    private readonly Lock _awaitingGate = new();
 
     public AgentSession(IAgentChannel channel, Fdc3BridgeOptions options, TimeProvider time, ILogger log)
     {
@@ -155,6 +179,68 @@ public sealed class AgentSession : IAsyncDisposable
     {
         if (State is AgentConnectionState.Closed or AgentConnectionState.Rejected) return false;
         return _outbound.Writer.TryWrite(BridgingFrameCodec.Encode(message));
+    }
+
+    /// <summary>
+    /// Register interest in the responses to a bridge-initiated request. <paramref name="onResponse"/>
+    /// is invoked for each correlated response frame the agent sends back and returns true when it
+    /// has consumed the terminal one (so the registration is removed). Returns a disposer that
+    /// unregisters early — used to clean up on a per-agent deadline so a silent agent cannot leak an
+    /// entry. Registration then send, never the reverse: a fast agent could otherwise answer before
+    /// the waiter exists.
+    /// </summary>
+    public IDisposable AwaitResponses(string requestUuid, Func<AgentResponseFrame, bool> onResponse)
+    {
+        lock (_awaitingGate) _awaiting[requestUuid] = onResponse;
+        return new Unregister(this, requestUuid);
+    }
+
+    /// <summary>
+    /// Route an agent's response frame to a waiting bridge request. Returns true if a waiter
+    /// consumed it (or is still expecting more on the same uuid) — i.e. it was a genuine reply,
+    /// not a stray. The frame is already detached (<see cref="AgentResponseFrame"/>), so the
+    /// handler may hand it to another thread.
+    /// </summary>
+    public bool TryRouteResponse(string requestUuid, AgentResponseFrame frame)
+    {
+        lock (_awaitingGate)
+        {
+            if (!_awaiting.TryGetValue(requestUuid, out var handler)) return false;
+            if (handler(frame)) _awaiting.Remove(requestUuid);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Fail every bridge request still awaiting this agent — the outward face of bulk eviction. A
+    /// dropped socket is a stronger signal than any per-agent deadline, so a fan-out or a forwarded
+    /// raise waiting on this agent fails immediately with <c>AgentDisconnected</c> rather than
+    /// stalling out its budget. Called from teardown, after the session leaves the tables.
+    /// </summary>
+    public void FailAllPending()
+    {
+        var disconnected = new AgentResponseFrame(
+            string.Empty,
+            System.Text.Json.JsonSerializer.SerializeToElement(new ErrorResponsePayload { Error = BridgingError.AgentDisconnected }, Fdc3Json.Options),
+            IsError: true,
+            ErrorDetail: "agent disconnected");
+        // Under the same lock as TryRouteResponse: a genuine in-flight response cannot slip in and
+        // invoke a handler that this drain is also invoking. Clear before invoking so a handler
+        // (which never touches this map) cannot see a half-drained state.
+        lock (_awaitingGate)
+        {
+            var handlers = _awaiting.Values.ToList();
+            _awaiting.Clear();
+            foreach (var handler in handlers) handler(disconnected);
+        }
+    }
+
+    private sealed class Unregister(AgentSession session, string key) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (session._awaitingGate) session._awaiting.Remove(key);
+        }
     }
 
     /// <summary>Whether the transport still believes it is connected. A cheap first liveness check.</summary>

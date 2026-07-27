@@ -845,9 +845,21 @@ the same list next to the batches.
    time; bridging has no "refused by policy" member, and `AgentError` is scoped to `getAgent`
    connectivity (a web app reaching its own agent), so it is a category error on a bridged
    response. To be decided against the vendored schemas during batch 2 and recorded here.
-3. **Declared populations vs live fan-out.** Declaration is primary, fan-out supplementary. Do
-   any intended external agents refuse to pre-declare their apps? If so, inward discovery
-   inherits their latency and the trade needs revisiting.
+3. **Declared populations vs live fan-out.** ✅ **RESOLVED (Dene, 2026-07-27): live fan-out.**
+   The premise was wrong. Declared populations assumed a way for an agent to declare its apps to
+   the bridge, and the inside→out sequence diagram above shows an `addIntentListener` message doing
+   exactly that — but **FDC3 bridging v2.2.3 defines no such message**. `addIntentListenerRequest`
+   exists only in the *api* schemas (an app talking to its OWN local agent), with no bridging
+   variant; the bridging spec's sole discovery mechanism is `findIntent` fan-out, collated by the
+   bridge via `meta.sources`/`errorSources`. Registering remote apps into `CapabilityRegistry`
+   would therefore have been a non-standard extension, against this plan's own "stay idiomatic to
+   FDC3" rule. So batch 3 uses **fan-out**: the container's discovery consults the bridge, which
+   asks connected agents (per-agent deadlines inside the caller's, partial results, slow-agent
+   health) and collates; a pre-targeted raise is forwarded to the owning socket as a
+   `raiseIntentBridgeRequest`. The `addIntentListener` arrow in the inside→out diagram above is
+   superseded and should be read as illustrative-but-not-built. A happy consequence: remote apps
+   never enter `CapabilityRegistry`, so they never reach the MCP surface — the "FDC3 bridge doesn't
+   extend MCP" decision holds structurally, with no exclusion filter needed.
 4. **Trust asymmetry, made visible.** Container apps carry container-attested identity (Stage
    4C); remote agents carry only what the connection proves. Should remote-backed capabilities
    be marked as such wherever they surface (`findIntent` results, logs, `/readyz`) so a caller

@@ -28,6 +28,21 @@ public static class IntentMessageTypes
     public const string FindIntentsByContextResponse = "findIntentsByContextResponse";
     public const string RaiseIntentResponse = "raiseIntentResponse";
     public const string RaiseIntentResultResponse = "raiseIntentResultResponse";
+
+    /// <summary>
+    /// A request type an agent sends to the bridge (the agent is initiating): the bridge answers
+    /// it from the container registry and/or by fanning out to other agents.
+    /// </summary>
+    public static bool IsRequest(string type) => type is
+        FindIntentRequest or FindIntentsByContextRequest or RaiseIntentRequest;
+
+    /// <summary>
+    /// A response type an agent sends to the bridge: it is a reply to a request the BRIDGE
+    /// initiated (a fan-out or a forwarded raise), correlated by <c>meta.requestUuid</c> — never
+    /// something an agent sends unsolicited.
+    /// </summary>
+    public static bool IsResponse(string type) => type is
+        FindIntentResponse or FindIntentsByContextResponse or RaiseIntentResponse or RaiseIntentResultResponse;
 }
 
 /// <summary>
