@@ -4,7 +4,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Platform.Core.Protocol;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// Relays the neutral <see cref="InvocationProgress"/> frames the Core dispatcher

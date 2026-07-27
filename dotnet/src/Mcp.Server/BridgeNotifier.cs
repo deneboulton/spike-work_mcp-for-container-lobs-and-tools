@@ -2,7 +2,7 @@ using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
 using Platform.Core.Registry;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// Pushes bridge-side events to MCP clients:

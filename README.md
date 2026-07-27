@@ -75,7 +75,11 @@ orchestration happen.
 | `apps/platform-services` | Kernel + Interop Router windows (one Vite server, two pages) + `public/app-registry.json` (the hosted app registry) |
 | `dotnet/src/Platform.Core` | Protocol-neutral core: registry, invocation dispatchers, resource/sampling coordination, bus + protocol (mirrors the TS wire contracts) |
 | `dotnet/src/Mcp.Core` | The MCP projection on top: tool + resource-template catalogs, task store, elicitation seam, log routing |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP streamable HTTP at `/mcp`, dev bus hub at `/bus`, health endpoints |
+| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types, frame codec, connection registry (references `Platform.Core` only) |
+| `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through (so the two server libs never reference each other) |
+| `dotnet/src/Mcp.Server` | The MCP front end: dynamic MCP server, `/mcp`, per-session lifecycle, SDK↔wire mapping — `AddMcpSurface()` |
+| `dotnet/src/Fdc3.Server` | The FDC3 front end: `/fdc3` WebSocket, socket handler, idle sweep — `AddFdc3Surface()` |
+| `dotnet/src/McpBridge.Server` | ASP.NET Core composition root: Kestrel + Serilog, the platform bus (dev hub at `/bus`), neutral core services, health endpoints — mounts the surfaces |
 | `dotnet/tests` | xUnit suite (TS↔C# wire parity, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
 | `manifests/` | OpenFin application manifests (fx-trader, platform-kernel, interop-router) |
 

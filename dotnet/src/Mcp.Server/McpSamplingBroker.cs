@@ -2,7 +2,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Platform.Core.Bridge;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// The Server-side implementation of <see cref="ISamplingBroker"/>: it selects a connected,

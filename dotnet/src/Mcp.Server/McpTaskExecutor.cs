@@ -5,7 +5,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// Runs a task-augmented <c>tools/call</c> the way the SDK's own

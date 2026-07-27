@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- This library holds ONE thing: the IProtocolSurface seam the host composes.
+       It needs the ASP.NET hosting/routing abstractions (IEndpointRouteBuilder), so it
+       takes the framework reference rather than a package one. Kept OUT of Platform.Core
+       on purpose: the neutral core stays free of any web dependency, and a shared
+       abstractions assembly is what lets Mcp.Server and Fdc3.Server both implement the
+       seam WITHOUT referencing each other (the compiler keeps them siblings, exactly as
+       Mcp.Core and Fdc3.Core are). -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

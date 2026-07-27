@@ -464,9 +464,14 @@ recorded with the why). Nothing here is a bug.
 | `apps/fx-trader` | React 19 + Vite frontend: FX order ticket, blotter, quote panel. Registers its capabilities with the bridge on startup. |
 | `dotnet/src/Platform.Core` | Protocol-neutral platform machinery: capability registry (with liveness/TTL), invocation broker (correlation, timeouts, retries), provider resolution, resource/sampling coordination, bus transports, wire contracts. |
 | `dotnet/src/Mcp.Core` | The MCP projection on top of it: tool catalog, resource-template catalog, task store, elicitation seam, session log routing. References `Platform.Core`; never the reverse. |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core host: MCP server (streamable HTTP via `ModelContextProtocol.AspNetCore`), WebSocket bus hub for dev mode, health endpoints. |
+| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types, frame codec, connection registry. References `Platform.Core` only — never `Mcp.Core`. |
+| `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through. One interface, an ASP.NET dependency, and nothing else — so `Mcp.Server` and `Fdc3.Server` implement it without seeing each other. |
+| `dotnet/src/Mcp.Server` | The MCP **front end** as a server library: the dynamic MCP server, `/mcp` endpoint, per-session lifecycle, and `McpSurfaceMap` (the SDK ↔ wire mapping). `AddMcpSurface()`/`IProtocolSurface`. |
+| `dotnet/src/Fdc3.Server` | The FDC3 **front end** as a server library: the `/fdc3` WebSocket endpoint, socket handler and idle-sweep worker. `AddFdc3Surface()`/`IProtocolSurface`. |
+| `dotnet/src/McpBridge.Server` | ASP.NET Core **composition root only**: Kestrel + Serilog, the platform bus (transport selection, dev `/bus` hub, the bridge's seat), the neutral core services both surfaces project, and the health endpoints. Mounts the surfaces; knows how neither is built. |
 | `dotnet/tests/Platform.Core.Tests` | xUnit tests for registry, broker, protocol — cannot see `Mcp.Core`, which is what proves the neutral half stands alone. |
 | `dotnet/tests/Mcp.Core.Tests` | xUnit tests for the MCP projection (catalogs, tasks, elicitation, log routing). |
+| `dotnet/tests/Fdc3.Core.Tests` | xUnit tests for the FDC3 projection (frame codec, connection state machine). Single project reference, same proof as `Platform.Core.Tests`. |
 | `manifests/` | OpenFin platform/app manifests. |
 
 Libraries are build-time only (npm workspaces + TS project references) — no packaging/publishing.
@@ -479,8 +484,8 @@ is no reference the other way, and there must never be — that project referenc
 boundary. A rule kept by convention drifts; a rule kept by the compiler cannot.
 
 **The test for which half a type belongs in is not "does it touch the MCP SDK"** — nothing in
-either core does; SDK mapping lives only in the Server composition root (`McpSurfaceMap` and
-friends). The test is: **would a second, non-MCP front end still need this?**
+either core does; SDK mapping lives only in the MCP front end (`McpSurfaceMap` in `Mcp.Server`).
+The test is: **would a second, non-MCP front end still need this?**
 
 - Neutral, therefore `Platform.Core`: the bus and wire contracts, the capability registry and
   launch directory, invocation dispatch, provider resolution (targeting, ambiguity, schema
@@ -553,6 +558,42 @@ breaking changes permitted between versions. Every spec-shaped type and the fram
 therefore live inside `Fdc3.Core` and nothing outside it may depend on a bridging message
 shape, so a wire migration stays a leaf change. Coverage, deviations and the pinned version
 are in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md).
+
+### Each protocol surface is its own server library (`IProtocolSurface`)
+
+The `Core` split above is about *vocabulary* — which assembly may name an MCP or FDC3 type.
+The **server** split is about *wiring*: the host now speaks two protocols to the outside world,
+and each front end owns how it is built. `Mcp.Server` and `Fdc3.Server` each carry their own DI
+registration (`AddMcpSurface()` / `AddFdc3Surface()`), their own endpoint mapping, and their own
+runtime lifecycle; the host composes them through one seam, `IProtocolSurface`, and names neither
+protocol when it mounts them:
+
+```csharp
+foreach (var surface in app.Services.GetServices<IProtocolSurface>())
+    surface.MapEndpoints(app);
+```
+
+This is the same "kept by the compiler, not by convention" instinct as the core split. Before it,
+`McpBridge.Server/Program.cs` held the entire MCP server-builder chain, the FDC3 endpoint, and
+both surfaces' service registrations inline — and Stage 5 batch 2 was about to add substantial
+FDC3 server-side code on top. Extracting first means that code lands in `Fdc3.Server` behind the
+contract rather than in the host to be moved a batch later. What is left in the host is the
+genuinely host-level set: **Kestrel + Serilog, the platform bus** (transport selection, the dev
+`/bus` hub, the bridge's own bus seat), **the neutral core services both surfaces project**, and
+the health endpoints. `IProtocolSurface` lives in its own tiny `Platform.Hosting` assembly — not
+in `Platform.Core`, which stays free of any web dependency, and not in either surface, so the two
+surfaces implement it **without a reference to each other**, exactly as `Mcp.Core` and `Fdc3.Core`
+are siblings.
+
+Two placement calls the extraction forced, both following "the surface that owns the state owns
+its lifecycle": the MCP `listChanged`/logging forwarders and the task-store sweep moved out of the
+host's neutral `BridgeWorker` into an `Mcp.Server`-owned hosted service (tasks are an MCP concept —
+`ITaskStore` is `Mcp.Core`), while the bus/hello/registry-sweep loops stayed neutral in the host.
+And `/readyz` no longer names a surface's registries: each surface *contributes* its slice
+(`mcpSessions`, `fdc3Agents`) through `IProtocolSurface`, so the host owns only the neutral keys.
+The seam's ordering obligation — the MCP forwarders must attach before the bus starts delivering —
+is met by registering the surfaces ahead of `BridgeWorker`, since hosted services start in
+registration order.
 
 ## The platform bus
 

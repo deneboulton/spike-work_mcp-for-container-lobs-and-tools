@@ -385,14 +385,22 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   `Platform.Core` only) + the `/fdc3` endpoint: `hello` → `handshake` → bridge-assigned name →
   `connectedAgentsUpdate` fan-out on join and leave, frame codec, bounded outbound queues,
   idle TTL, bulk teardown. Connection layer only — nothing can be raised yet. 202 xunit.
-- [ ] **1.5 — Protocol surfaces become their own server libs** (Dene, 2026-07-26). The host
-  currently owns both protocols' wiring (`McpBridge.Server/Mcp/*`, `McpBridge.Server/Fdc3/*`).
-  Extract `Mcp.Server` and `Fdc3.Server`, each owning its endpoint mapping, DI registration
-  and shutdown behaviour behind one contract the host composes (`AddXSurface()` /
-  `MapXSurface()` over an `IProtocolSurface` seam). The host reduces to: Kestrel, the bus, the
-  registry, and composition. **Sequenced before batch 2 deliberately** — batch 2 adds
-  substantial FDC3 server-side code, which would otherwise land in the host and move a batch
-  later. Pure refactor; the 202 existing tests are the acceptance proof.
+- [x] **1.5 — Protocol surfaces become their own server libs** (done 2026-07-27). Extracted
+  `Mcp.Server` (the dynamic MCP server + `/mcp` + per-session lifecycle + `McpSurfaceMap`) and
+  `Fdc3.Server` (`/fdc3` + socket handler + idle sweep), each owning its DI (`AddMcpSurface()` /
+  `AddFdc3Surface()`), endpoint mapping and runtime lifecycle behind one contract — the
+  `IProtocolSurface` seam, which lives in a new tiny `Platform.Hosting` assembly so the two
+  surface libs implement it **without referencing each other** (compiler-enforced siblings, as
+  `Mcp.Core`/`Fdc3.Core` are). The host reduced to composition: Kestrel + Serilog, the bus
+  (transport, dev `/bus` hub, its seat), the neutral core services, and health endpoints; it
+  mounts surfaces via `foreach (IProtocolSurface) MapEndpoints` and names neither protocol. Two
+  placement calls the split forced: the MCP `listChanged`/logging forwarders + task-store sweep
+  moved from the host's neutral `BridgeWorker` into an `Mcp.Server`-owned hosted service (tasks
+  are `Mcp.Core`), and `/readyz` gains per-surface contributions (`mcpSessions`/`fdc3Agents`) so
+  the host stops naming surface registries. No wire change. **202 xunit unchanged** (the
+  acceptance proof) + full-solution build clean (0 warnings); live-verified: bridge boots,
+  `/mcp` serves initialize→tools/list (caps incl. tasks), `/fdc3` route mapped, `/readyz` shape
+  byte-preserved. Design notes: ARCHITECTURE "Each protocol surface is its own server library".
 - [ ] **2 — Outside → in.** `IntentCatalog` (the FDC3 projection over the same registry),
   declared populations registering namespaced into `CapabilityRegistry` with provenance,
   `findIntent`/`findIntentsByContext`, `raiseIntentRequest` → `raiseIntentResponse`

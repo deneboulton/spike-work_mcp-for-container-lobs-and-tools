@@ -2,7 +2,7 @@ using Platform.Core.Bridge;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace McpBridge.Server.Mcp;
+namespace Mcp.Server;
 
 /// <summary>
 /// The Server-side implementation of <see cref="IInteractionGate"/> for one MCP session:

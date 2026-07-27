@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- An ASP.NET library: it maps the /fdc3 WebSocket onto the host's listener and runs
+       an idle-sweep BackgroundService, so it needs the framework's hosting/routing/
+       websocket types. -->
+  <!-- The moved files leaned on the Web SDK's implicit usings; restore the two a class
+       library omits (ILogger&lt;T&gt;, BackgroundService) as globals rather than editing
+       each moved file. -->
+  <ItemGroup>
+    <Using Include="Microsoft.Extensions.Logging" />
+    <Using Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Platform.Core\Platform.Core.csproj" />
+    <ProjectReference Include="..\Fdc3.Core\Fdc3.Core.csproj" />
+    <ProjectReference Include="..\Platform.Hosting\Platform.Hosting.csproj" />
+    <!-- No reference to Mcp.* — the two surface libraries never see each other. -->
+  </ItemGroup>
+
+</Project>

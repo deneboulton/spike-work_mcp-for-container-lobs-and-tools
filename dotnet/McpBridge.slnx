@@ -1,8 +1,11 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Platform.Core/Platform.Core.csproj" />
+    <Project Path="src/Platform.Hosting/Platform.Hosting.csproj" />
     <Project Path="src/Mcp.Core/Mcp.Core.csproj" />
     <Project Path="src/Fdc3.Core/Fdc3.Core.csproj" />
+    <Project Path="src/Mcp.Server/Mcp.Server.csproj" />
+    <Project Path="src/Fdc3.Server/Fdc3.Server.csproj" />
     <Project Path="src/McpBridge.Server/McpBridge.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">

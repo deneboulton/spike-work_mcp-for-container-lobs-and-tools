@@ -2,7 +2,7 @@ using System.Net.WebSockets;
 using System.Text;
 using Fdc3.Core.Connection;
 
-namespace McpBridge.Server.Fdc3;
+namespace Fdc3.Server;
 
 /// <summary>
 /// <see cref="IAgentChannel"/> over a real WebSocket — the only place in the FDC3 stack that
