@@ -655,14 +655,38 @@ the remote half of discovery and never the answer, because narrowing discovery i
 a call over. The live container run (2026-07-27) settled what the type declarations could not: the
 `AppIntent` and `IntentResolution` shapes we answer with are the ones OpenFin's FDC3 layer expects —
 a real desk's `findIntent` lists the remote app stamped `desktopAgent`, and its `raiseIntent`
-resolves against the remote instance and reaches the remote handler. **`getResult()` is the one
-thing that does not work**: OpenFin settles it from intent-result plumbing keyed on a local
-listener, and a remote raise returns before `setIntentTarget` is reached, so the promise never
-settles. The result exists (it rides the broker's return value) but not where FDC3 says to look.
-That is a container-integration gap, not a bridge or wire one — the identical raise over the bus
-link returns both phases — and the fix belongs on the side that owns the seam: give the runtime
-something local to settle against rather than teach desks a private accessor. Tracked in
-[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
+resolves against the remote instance and reaches the remote handler.
+
+**The result leg needs a local listener, so the kernel becomes one.** OpenFin settles a raiser's
+`getResult()` from its own intent-result plumbing, which is keyed on a *local intent listener* — and
+a remote app has no window in this container to be one. The alternative on offer was to hang the
+result off the broker's return value and tell desks to read `resolution.result`, which was rejected
+outright: a private accessor is exactly what makes a container app a non-portable FDC3 client, and
+portability is the whole claim being made here. So the broker fronts the remote app itself. It holds
+an interop client to its own broker, registers a proxy intent listener per intent name, and targets
+the (already answered) raise at the kernel's own identity; the listener returns the relayed remote
+result, and the runtime settles the desk's `getResult()` from it. Ordering is deliberate — the
+remote work completes *before* the target is set, so the `IntentResolution` can carry the remote
+instance's own `source` (`instanceId` MUST be set) and the proxy handler never runs async work of
+its own. Correlation is a token stamped on the *copy* of the context that is targeted, because
+nothing the runtime carries between `handleFiredIntent` and the listener identifies one raise:
+concurrent raises of an intent share its name, and arrival order is not promised. FDC3 contexts are
+open shapes by specification and the stamped copy reaches nothing but the kernel's own listener, so
+neither the desk's object nor any app sees the field. Off-container the whole leg degrades to
+nothing — the raise still resolves — which is what keeps the kernel headless-testable.
+
+Three ownership edges are deliberate rather than overlooked. The proxy client and its listeners are
+**never released**: they live exactly as long as the platform provider window that owns the broker,
+so a disposal seam would be ceremony around a lifetime the process already guarantees — and the
+listener set is bounded by the container's intent vocabulary, not by traffic (one pathological shape
+exists, the per-channel `platform.GetResourceStream:<id>` intent, but those raises are targetless
+and resolve locally, so they never reach this path). A parked result is **swept after 30s**, and a
+delivery arriving later rejects rather than returning a void result: losing an answer loudly beats
+handing a desk an empty one, and an unbounded map in a process that runs for weeks is not a trade
+worth making. And an attach that yields no handle **must not be remembered** — `attachNativeFdc3`
+reports a merely-busy runtime as `undefined` rather than as a throw, so memoising it would strand
+every later raise on one unlucky moment during boot; both memos are dropped so the next raise
+retries.
 
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 

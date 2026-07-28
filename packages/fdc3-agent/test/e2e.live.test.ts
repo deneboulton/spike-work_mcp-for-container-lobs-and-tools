@@ -18,20 +18,28 @@ const BUS_URL = 'ws://localhost:7346/bus';
 const FDC3_URL = 'ws://localhost:7346/fdc3';
 const CONTAINER = 'openfin-container';
 
-async function bridgeUp(): Promise<boolean> {
+/**
+ * Reachable AND on the dev ws hub. This test registers its own container desk over `/bus`, so
+ * `/healthz` alone is not enough: `npm run up:openfin` runs the bridge on the OpenFin IAB, where
+ * `/healthz` answers identically and `/bus` does not exist — the desk would then never join the
+ * fabric and every assertion here would fail, reporting a broken feature when the only thing wrong
+ * is the topology. (`two-agent.live.test.ts` needs no such check: it lives entirely on `/fdc3`.)
+ */
+async function busBridgeUp(): Promise<boolean> {
   try {
-    const res = await fetch(`${BRIDGE_HTTP}/healthz`, { signal: AbortSignal.timeout(1000) });
-    return res.ok;
+    const res = await fetch(`${BRIDGE_HTTP}/readyz`, { signal: AbortSignal.timeout(1000) });
+    if (!res.ok) return false;
+    return ((await res.json()) as { transport?: string }).transport === 'wshub';
   } catch {
     return false;
   }
 }
 
-const online = await bridgeUp();
+const online = await busBridgeUp();
 const suite = online ? describe : describe.skip;
 if (!online) {
   // eslint-disable-next-line no-console
-  console.warn('[fdc3 e2e] no bridge on :7346 — skipping the live conformance run (npm run bridge to enable)');
+  console.warn('[fdc3 e2e] no ws-hub bridge on :7346 — skipping the live conformance run (npm run bridge to enable)');
 }
 
 suite('outside → in: an external FDC3 agent raises into a container desk', () => {

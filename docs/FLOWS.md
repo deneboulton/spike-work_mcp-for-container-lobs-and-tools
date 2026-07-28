@@ -807,14 +807,23 @@ forward budget. If fan-out latency ever matters, the fix is a bridge-side cache 
 
 ## Container app raises at a remote agent (Stage 5 batch 3c — inside → out)
 
-What to notice: **the desk calls plain FDC3 and never learns any of this exists.** The kernel is
-the container's interop broker, so `fdc3.findIntent` lands in *its* `handleInfoForIntent`, which
-merges two answers — its own registry (in-process, no wire) and a bridge fan-out across every
-connected Desktop Agent — into one `AppIntent`. The bridge is asked **only about peers**: the
-kernel already holds the container's half, and asking twice would list every desk twice. A raise
-naming another `desktopAgent` never touches a container window; the kernel hands it to the bridge
-on `platform/fdc3/remote` and the bridge forwards it down that agent's socket, reusing the same
-`IPeerIntentBroker` the agent-origin direction uses — one fan-out implementation, two origins.
+What to notice: **the desk calls plain FDC3 — `findIntent`, `raiseIntent`, `getResult()` — and
+never learns any of this exists.** The kernel is the container's interop broker, so `fdc3.findIntent`
+lands in *its* `handleInfoForIntent`, which merges two answers — its own registry (in-process, no
+wire) and a bridge fan-out across every connected Desktop Agent — into one `AppIntent`. The bridge
+is asked **only about peers**: the kernel already holds the container's half, and asking twice would
+list every desk twice. A raise naming another `desktopAgent` never touches a container window; the
+kernel hands it to the bridge on `platform/fdc3/remote` and the bridge forwards it down that agent's
+socket, reusing the same `IPeerIntentBroker` the agent-origin direction uses — one fan-out
+implementation, two origins.
+
+The last frame is where the projection is completed rather than merely plumbed. OpenFin settles a
+raiser's `getResult()` from what a **local intent listener** returns, and a remote app has no window
+here to be that listener — so the kernel becomes one. It holds an interop client to its own broker
+and fronts the remote app with a proxy intent listener; the answered raise is targeted at *that*,
+and the listener hands the relayed remote result straight back. Concurrent raises are told apart by
+a correlation token the broker stamps on the copy of the context it targets (FDC3 contexts are
+explicitly open shapes, and the copy reaches nothing but the kernel's own listener).
 
 The deliberate deviation is in the last frame: the platform bus settles a request **once**, and its
 only non-terminal frame (`invocation.progress`) is advisory and dropped under back-pressure, so the
@@ -825,6 +834,7 @@ sequenceDiagram
     autonumber
     participant D as Desk (fx-trader)
     participant K as Kernel broker (handleInfoForIntent / handleFiredIntent)
+    participant P as Kernel proxy intent listener
     participant REG as Kernel registry
     participant BR as Bridge FDC3 surface (RemoteIntentGateway)
     participant Z as Agent zenith
@@ -842,14 +852,18 @@ sequenceDiagram
     K-->>D: AppIntent {apps: container + zenith}
 
     D->>K: fdc3.raiseIntent('ViewChart', ctx, {appId: blotter, desktopAgent: zenith})
-    Note over K: target names another agent → never setIntentTarget
+    Note over K: target names another agent → out, not at a container window
     K->>BR: fdc3.remote.raiseIntent {app, source: fx-trader, route}
     Note over BR: refuse if self-targeted / hop limit / agent on route /<br/>this app is already handling a raise FROM zenith
     BR->>Z: raiseIntentRequest [forwarded]
     Z-->>BR: raiseIntentResponse {intentResolution}
     Z-->>BR: raiseIntentResultResponse {intentResult}
     BR-->>K: {resolution, result, source: zenith}  ← both phases, one settle
-    K-->>D: IntentResolution (+ result)
+    K->>K: setIntentTarget(ctx + raise token, kernel identity)
+    K-->>D: IntentResolution {source: blotter@zenith, instanceId}
+    K->>P: [runtime delivers] ViewChart, ctx + raise token
+    P-->>K: the relayed remote result [returned by the handler]
+    K-->>D: getResult() settles with the remote result
 ```
 
 Failure is honest at every hop: a bridge that is down or slow costs the desk the *remote half* of
