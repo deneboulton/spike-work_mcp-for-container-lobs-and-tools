@@ -401,8 +401,15 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   acceptance proof) + full-solution build clean (0 warnings); live-verified: bridge boots,
   `/mcp` serves initialize→tools/list (caps incl. tasks), `/fdc3` route mapped, `/readyz` shape
   byte-preserved. Design notes: ARCHITECTURE "Each protocol surface is its own server library".
-- [~] **2 — Outside → in.** Code-complete + headless-verified + documented; the one remaining
-  item is the live OpenFin both-topology run against the real desks (needs a container).
+- [x] **2 — Outside → in** (live OpenFin both-topology run done 2026-07-28 — the last thing it
+  was waiting on). An external agent (`packages/fdc3-agent`, no code shared with the bridge) on
+  `/fdc3` discovered and raised into the REAL desks in the container, in **both** topologies:
+  `findIntent` returned both live desks stamped `desktopAgent: openfin-container` with their real
+  `instanceId`s; a raise at `fx-trader` populated ticket `ORD-…` on the actual OpenFin window and
+  came back as a two-phase `IntentResolution` → `IntentResult` carrying the desk's deferred
+  envelope and its `fx://blotter` resource link; a raise at `fx-sales` returned a quoted RFQ; and
+  an unknown app answered `TargetAppUnavailable`. Kernel topology and app-direct behaved
+  identically from the agent's side, which is the claim the two topologies exist to make.
   Delivered: `IntentCatalog` (`dotnet/src/Fdc3.Core/Intents/`) — the FDC3 projection over the
   SAME `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses (no second registry,
   no second dispatcher, no own ambiguity policy); `findIntent`/`findIntentsByContext` as registry

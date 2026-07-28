@@ -47,9 +47,14 @@ halves) **and live under OpenFin**: a real desk's `fdc3.findIntent` lists the re
 `raiseIntent` reaches the remote handler, and `getResult()` settles with that handler's answer (see
 "What the live OpenFin run found" below).
 
-**Still outstanding:** the live OpenFin run of the **outside → in** direction — an external agent
-raising into a real desk under the container. That path is proven headlessly and over real sockets
-against a running bridge, but not yet through the container's own fabric.
+Both directions are now also proven **live under OpenFin**, against the real desks. For outside → in
+(2026-07-28) an external agent's `findIntent` returned both running desks stamped
+`desktopAgent: openfin-container` with their real `instanceId`s, and its `raiseIntent` populated an
+order ticket on the actual `fx-trader` window, answering with the two-phase
+`IntentResolution` → `IntentResult` that carried the desk's own deferred envelope and its
+`fx://blotter` resource link. **Kernel and app-direct topologies behaved identically from the
+agent's side** — which is the whole claim the two topologies exist to make: an external agent
+cannot tell which one it is talking to.
 **Still out of scope:** channels.
 
 ## Coverage
