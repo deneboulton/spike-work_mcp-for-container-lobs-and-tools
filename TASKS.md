@@ -414,9 +414,11 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   the IDENTICAL container handler with IDENTICAL bytes as an MCP `tools/call` (strip FDC3 `type` →
   validate → dispatcher re-stamps), so **the desks needed no change**. `raiseIntentRequest`
   **requires** `app`, so the bridge never resolves ambiguity. Decisions recorded (FDC3-COVERAGE):
-  UNAUTHORIZED→IntentDeliveryFailed (open-Q2, revisit batch 3); launch-on-intent resolution rides
-  the result; standard-context per-type validation deferred to batch 3; result context delivered
-  as-is (no app output reshape). Wire mirrored TS zod (`packages/fdc3-agent/src/wire.ts`) with
+  UNAUTHORIZED→IntentDeliveryFailed (open-Q2); launch-on-intent resolution rides
+  the result; standard-context per-type validation deferred; result context delivered
+  as-is (no app output reshape). *(Both deferrals originally named batch 3 as the revisit point.
+  Batch 3 shipped without either — they are carried as their own items below rather than left
+  pointing at a batch that has landed.)* Wire mirrored TS zod (`packages/fdc3-agent/src/wire.ts`) with
   golden-JSON parity both ways (`IntentWireGoldenTests` ↔ `wire.test.ts`). **Independent TS
   reference agent** (`packages/fdc3-agent`) proves the wire is FDC3-shaped, not C#-shaped, and its
   headless e2e (`e2e.live.test.ts`) raises into a real bridge + registered desk asserting the
@@ -539,13 +541,25 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
 
 ### Open, still
 
+- [ ] **Standard-context per-type validation for a bridged raise.** Today `IntentCatalog.RaiseAsync`
+  enforces only the base `context.schema.json` rule (an object with a non-empty string `type`), and
+  leans on the *target's* registered `inputSchema` for the real gate — which is sound for a raise at
+  a container app and does nothing for one aimed at a remote app, whose schema we never see. The
+  vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
+  repo and the decision to validate against them (unknown types degrading to the base schema) was
+  taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
 - [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
   to `getAgent` connectivity for web apps reaching their own agent (so it is a category error
   on a bridged response). Decide against the vendored schemas during batch 2 and record it.
 - [ ] **When `McpBridge.Server` gets renamed.** It hosts two protocols; the name is now a
-  misnomer. Do it when the FDC3 surface is load-bearing rather than connection-only — likely
-  alongside batch 1.5 or 3.
+  misnomer. The trigger condition — "the FDC3 surface is load-bearing rather than
+  connection-only" — **has been met**: batch 3 finished, both directions carry real traffic, and
+  the host mounts the surfaces through `IProtocolSurface` without naming either protocol. So this
+  is now a decision about timing, not readiness. It touches the solution file, every project
+  reference, the launch scripts, `.claude/launch.json`, the manifests' comments and every doc
+  path — a big, purely mechanical diff, best taken on its own rather than folded into a feature
+  batch.
 
 ## Production readiness (added 2026-07-26)
 

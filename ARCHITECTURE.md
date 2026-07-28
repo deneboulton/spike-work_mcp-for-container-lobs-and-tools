@@ -585,7 +585,10 @@ resolves ambiguity** — `raiseIntentRequest` MUST carry `app`, so the resolver 
 pre-targeted. And **error mapping is phase-split** (`Fdc3ErrorMap`): resolution failures wear a
 `ResolveError`, result failures a `ResultError`. The one genuinely open case is a post-connection
 policy refusal — bridging has no member for it, so `UNAUTHORIZED` maps to
-`ResolveError.IntentDeliveryFailed` for now (revisited in batch 3). The independent proof that the
+`ResolveError.IntentDeliveryFailed` as the least-wrong choice. That one is **still open**: batch 3
+came and went without forcing the question, because a refusal is only reachable once remote agents
+face attested registration, which they do not yet. It is tracked in TASKS.md "Open, still" rather
+than pinned to a batch that has already shipped. The independent proof that the
 wire is genuinely FDC3-shaped is `packages/fdc3-agent`, a TypeScript reference agent whose
 golden-JSON fixtures are shared with the C# `IntentWireGoldenTests` and whose live e2e raises into
 a real bridge with no code shared with it.

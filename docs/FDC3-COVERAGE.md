@@ -43,7 +43,13 @@ owning agent's socket (proven live, agent-to-agent, by two independent reference
 **container app** can now be the asker: the kernel's interop broker merges the bridge's fan-out
 into its own `fdc3.findIntent`, and routes a raise naming another `desktopAgent` out over the
 `platform/fdc3/remote` bus link. That last leg is verified headlessly (xunit + vitest, both wire
-halves); the **live OpenFin container run is outstanding**, as it is for batch 2.
+halves) **and live under OpenFin**: a real desk's `fdc3.findIntent` lists the remote app, its
+`raiseIntent` reaches the remote handler, and `getResult()` settles with that handler's answer (see
+"What the live OpenFin run found" below).
+
+**Still outstanding:** the live OpenFin run of the **outside → in** direction — an external agent
+raising into a real desk under the container. That path is proven headlessly and over real sockets
+against a running bridge, but not yet through the container's own fabric.
 **Still out of scope:** channels.
 
 ## Coverage
@@ -65,7 +71,7 @@ halves); the **live OpenFin container run is outstanding**, as it is for batch 2
 | **JWT authentication** | 🔜 | The *seam* exists and the `authRequired` / `authenticationFailed` path is complete; no JWT verifier ships. The default `DevOpenAgentAuthenticator` is **dev-open and not fit for production** — see "Security posture" below. |
 | **`findIntent` / `findIntentsByContext`** | ✅ | Batch 2. Registry projection in `IntentCatalog` (`dotnet/src/Fdc3.Core/Intents/IntentCatalog.cs`), wired to the socket by `IntentRequestRouter`. Answers from the *live* registry — running providers carry an `instanceId`, launchable apps ride along as latents without one. Tests: `IntentCatalogTests`, `IntentWireGoldenTests`, and live in `packages/fdc3-agent/test/e2e.live.test.ts`. |
 | **`raiseIntent` → `raiseIntentResponse` → `raiseIntentResultResponse`** | ✅ | Batch 2. The two-phase raise: phase 1 `IntentResolution` (who took it — `source.instanceId` MUST be set, so a live provider answers early and a launch target answers with its result), phase 2 `IntentResult` (the answer). Same resolve → validate → dispatch pipeline as MCP (`IntentCatalog` over `IProviderResolver` + `IInvocationDispatcher`). The spec requires `raiseIntentRequest` to carry `app: AppIdentifier`, so a bridged raise is always pre-targeted and the bridge never resolves ambiguity. |
-| **Context validation** | ✅ | An inbound FDC3 context is validated against the target's **registered `inputSchema`** (the platform's own guarantee, via the resolver), plus a minimal structural check that `type` is a non-empty string (base `context.schema.json`). Full per-type validation against the vendored *standard* context schemas is deferred to batch 3, where remote handlers have no `inputSchema` of ours to lean on. |
+| **Context validation** | ✅ | An inbound FDC3 context is validated against the target's **registered `inputSchema`** (the platform's own guarantee, via the resolver), plus a minimal structural check that `type` is a non-empty string (base `context.schema.json`). Full per-type validation against the vendored *standard* context schemas is **still deferred** (TASKS.md "Open, still"): it was pinned to batch 3, which shipped without it. It matters for a raise at a REMOTE app, whose `inputSchema` we never see, so the target's own schema cannot stand in there. |
 | **`IntentResult`: `Context` and `void`** | ✅ | The two arms we support. A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
 | **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. |
 | **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused); revisit in batch 3 where attested-registration refusals make it reachable. |
