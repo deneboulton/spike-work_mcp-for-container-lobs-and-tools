@@ -89,7 +89,31 @@ public sealed class IntentCatalogTests
         Assert.Equal("fx-trader", app.AppId);
         Assert.Equal("inst-1", app.InstanceId);
         Assert.Equal("openfin-container", app.DesktopAgent);
-        Assert.Equal(ContextType, app.ResultType);
+        // resultType is the type of output an intent RETURNS (api.schema.json). A registration
+        // declares its input context type and nothing about its output, so the honest answer is
+        // silence — the field is nullable exactly so an agent that cannot know can say nothing.
+        // It used to carry the input context type, which claimed a desk returns what it consumes.
+        Assert.Null(app.ResultType);
+    }
+
+    [Fact]
+    public void A_resultType_filter_matches_nothing_rather_than_claiming_support_we_cannot_verify()
+    {
+        // "An optional input context object and/or `resultType` argument may be specified, which
+        // the resolver MUST use to filter the returned applications such that each supports the
+        // specified input and result types" (spec/fdc3/v2.2.3/…/api/ref/DesktopAgent.md). We hold
+        // no declared output type for any app, so returning candidates for a resultType query
+        // would break that MUST in the direction that hurts: a caller who asked for a chart back
+        // and got an app that never returns one. None is incomplete; wrong is worse.
+        var (catalog, registry, _, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1"), "sess-1");
+
+        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "fdc3.chart"));
+        Assert.Empty(catalog.FindIntentsByContext(Context(), resultType: "fdc3.chart"));
+
+        // …and the same queries without a resultType still resolve normally.
+        Assert.NotNull(catalog.FindIntent(Intent, Context(), resultType: null));
+        Assert.NotEmpty(catalog.FindIntentsByContext(Context(), resultType: null));
     }
 
     [Fact]

@@ -548,6 +548,15 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
 
 ### Open, still
 
+- [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
+  output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
+  our registration wire says what a handler returns — so today the bridge leaves it unset and a
+  `findIntent` that specifies a `resultType` matches no container app, because the spec's filter is
+  a MUST and claiming unverifiable support is the worse failure. Fix: an optional `resultType` on
+  the intent binding (TS zod + C# records + golden parity both ways), populated by app teams,
+  surfaced on `AppMetadata`, and used for the filter. Until then result-typed discovery genuinely
+  cannot see this container. *(Found 2026-07-28: the field was being filled with the binding's
+  INPUT context type, i.e. every desk claimed to return what it consumes.)*
 - [ ] **Standard-context per-type validation for a bridged raise.** Today `IntentCatalog.RaiseAsync`
   enforces only the base `context.schema.json` rule (an object with a non-empty string `type`), and
   leans on the *target's* registered `inputSchema` for the real gate — which is sound for a raise at
