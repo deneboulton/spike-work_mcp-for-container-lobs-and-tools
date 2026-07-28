@@ -481,7 +481,31 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm test` / `dotnet test dotnet` | 92 vitest / 132 xunit |
+| `npm test` / `dotnet test dotnet` | 195 vitest passed + 15 skipped (the live runs) / 267 xunit |
+
+### Seeing the numbers (metrics and traces)
+
+The bridge publishes metrics and spans on one OpenTelemetry meter/source, `OpenFin.McpBridge`.
+**Nothing is exported by default** — there is no collector on a dev machine, and this console is
+the demo's narration — so reading them is an explicit act. The zero-infrastructure way:
+
+```bash
+npm run bridge -- --Telemetry:ConsoleMetrics=true --Telemetry:ConsoleMetricIntervalMs=5000
+```
+
+Drive a tool call or two, wait for the next interval, and the snapshot prints. Look for
+`mcpbridge.dispatch.duration` (tagged `mcpbridge.topology` — run the same call under
+`npm run demo:kernel` to price the extra kernel hop), `mcpbridge.mcp.tool.calls`, and — with FDC3
+agents attached — `mcpbridge.fdc3.peer.answer.duration`, which is tagged with each peer agent's
+name and is what answers *"which hop spent the budget?"* when a fan-out is slow.
+
+Spans (`--Telemetry:ConsoleTraces=true`) are a separate switch on purpose: one per tool call and
+per fan-out drowns the log. With a real collector, `--Telemetry:Otlp=true` exports both; leave
+`Telemetry:OtlpEndpoint` unset to honour the standard `OTEL_EXPORTER_OTLP_*` environment
+variables.
+
+The span tree ends at the .NET boundary: the container legs (kernel → router → app) are not in
+it, deliberately — see ARCHITECTURE.md, *"Why the trace stops at the .NET boundary"*.
 
 ## Run in the OpenFin container
 

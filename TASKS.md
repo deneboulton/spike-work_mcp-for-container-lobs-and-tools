@@ -534,6 +534,43 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
   *cross-agent* robustness can only be proven once several agents and both directions exist.
+  - [x] **4a — observability** (done 2026-07-28, live-verified). The repo had **zero**
+    instrumentation before this. One `Meter` + one `ActivitySource` (`OpenFin.McpBridge`), owned by
+    `Platform.Core/Diagnostics/BridgeDiagnostics.cs` and instrumented with the **BCL only** — the
+    OpenTelemetry SDK appears in `McpBridge.Server.csproj` and nowhere else, subscribing by name.
+    That split is the same posture that keeps `Platform.Core` free of the MCP SDK: the core states
+    facts about itself, the composition root decides who hears them. Neutral instruments at the
+    shared seams (resolution verdicts, dispatch duration/in-flight by topology/binding/target);
+    FDC3 gets the cross-agent set that justifies the batch — connections and rejections **by
+    reason**, per-direction in-flight, raise and fan-out collation latency, outbound-queue drops,
+    and **`mcpbridge.fdc3.peer.answer.duration` tagged by agent name**, which is the instrument
+    that answers *which hop spent the budget*; MCP gets sessions and tool calls on the same tag
+    keys. Spans stop at the .NET boundary by decision (Dene, 2026-07-28) — **no `traceparent` on
+    our envelopes or on FDC3 frames**, because bridging shapes are spec-fixed and a non-standard
+    field breaks conformance for every agent that validates them, so the container legs stay
+    correlated by invocation id. Export is OTel + OTLP (Dene's call), with a console exporter as
+    the zero-infrastructure way to read the numbers; nothing exports by default. Review caught two
+    real defects: cancellation was recorded as `error` on both surfaces (an MCP `tasks/cancel` is
+    the ordinary shape of a human-gated approval, so it would have made an error-rate alert
+    useless — now a distinct `cancelled` outcome, span left `Unset`), and the container-origin
+    raise measured straight-line rather than in a `finally`, so a raise that threw was the one
+    raise the histogram never heard about. 267 xunit (+15) + 195 vitest unchanged, 0-warning
+    build. **Live-verified:** OTLP on with no collector listening ran 45s with zero error lines
+    (the thing that decides whether this is safe to leave on); and with real agent traffic the
+    instruments emitted real values — `peer.answer.duration{agent=zenith,operation=findIntent}`
+    2.6ms, `resolution.count{capability=create-fx-order,outcome=resolved}` — with all 15
+    `fdc3-agent` and all 90 `kernel` live tests green against the instrumented bridge. Known gap,
+    recorded in PRODUCTION-READINESS: three tag values (`tool`, `capability`, `agent`) are
+    caller-supplied and unbounded-cardinality. Docs: PRODUCTION-READINESS (instrument table + the
+    honest gaps), ARCHITECTURE (instruments in the core / SDK at the root, and why the trace
+    stops), README ("Seeing the numbers").
+  - [ ] **4b — the isolation/chaos suite.** `TestServer` + the real `WebSocketClient` driving
+    several fake agents: hostile agent alongside a healthy one (the isolation claim **asserted**,
+    not assumed), slow consumer hitting the queue bound, half-open socket via `FakeTimeProvider`,
+    duplicate name, duplicate `requestUuid`, oversized frame, drain under load. Needs a new
+    server-level test project — the three existing ones are all `*.Core.Tests`.
+  - [ ] **4c — operational surface.** `/readyz` extension, any limits still hard-coded (the FDC3
+    ones are already options-bound with `ValidateOnStart`; the MCP side is not), and the docs.
 - [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3
   support the `Context` and `void` arms of `IntentResult` and answer a `Channel` result as
   unsupported. Add the third arm: a handler that returns a **PrivateChannel** as its intent

@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
 
@@ -72,6 +73,7 @@ public sealed class AgentSession : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly TimeProvider _time;
     private readonly ILogger _log;
+    private readonly Fdc3Diagnostics? _diagnostics;
     private readonly Lock _gate = new();
     private readonly Task _pump;
 
@@ -94,11 +96,12 @@ public sealed class AgentSession : IAsyncDisposable
     private readonly Dictionary<string, Func<AgentResponseFrame, bool>> _awaiting = new(StringComparer.Ordinal);
     private readonly Lock _awaitingGate = new();
 
-    public AgentSession(IAgentChannel channel, Fdc3BridgeOptions options, TimeProvider time, ILogger log)
+    public AgentSession(IAgentChannel channel, Fdc3BridgeOptions options, TimeProvider time, ILogger log, Fdc3Diagnostics? diagnostics = null)
     {
         _channel = channel;
         _time = time;
         _log = log;
+        _diagnostics = diagnostics;
         SessionId = Guid.NewGuid().ToString();
         _lastSeen = time.GetUtcNow();
         StateEnteredAt = _lastSeen;
@@ -177,9 +180,25 @@ public sealed class AgentSession : IAsyncDisposable
     /// </summary>
     public bool TrySend<T>(T message)
     {
-        if (State is AgentConnectionState.Closed or AgentConnectionState.Rejected) return false;
-        return _outbound.Writer.TryWrite(BridgingFrameCodec.Encode(message));
+        // Every false return is counted, whichever of the two causes produced it: the bound
+        // holding is the isolation guarantee working, and the only way to know what that
+        // guarantee cost is to count the frames it discarded.
+        if (State is AgentConnectionState.Closed or AgentConnectionState.Rejected)
+        {
+            _diagnostics?.OutboundDropped(AssignedName ?? UnnamedAgent);
+            return false;
+        }
+        if (_outbound.Writer.TryWrite(BridgingFrameCodec.Encode(message))) return true;
+        _diagnostics?.OutboundDropped(AssignedName ?? UnnamedAgent);
+        return false;
     }
+
+    /// <summary>
+    /// The agent-name tag for a session that has no assigned name yet (pre-handshake). A
+    /// constant rather than an omitted tag, so the time series stays shaped the same way and a
+    /// dashboard does not silently lose the pre-Active drops.
+    /// </summary>
+    internal const string UnnamedAgent = "(unnamed)";
 
     /// <summary>
     /// Register interest in the responses to a bridge-initiated request. <paramref name="onResponse"/>

@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Diagnostics;
 
 namespace Fdc3.Core.Intents;
 
@@ -114,8 +117,25 @@ public sealed class IntentCollation
 public sealed class PeerIntentBroker(
     Fdc3BridgeOptions options,
     TimeProvider time,
-    ILogger<PeerIntentBroker> log) : IPeerIntentBroker
+    ILogger<PeerIntentBroker> log,
+    Fdc3Diagnostics? diagnostics = null) : IPeerIntentBroker
 {
+    /// <summary>
+    /// The origin, derived rather than passed: a container-origin ask holds no socket, so it has
+    /// no session to exclude. Deriving it keeps the seam's signature free of a telemetry-only
+    /// parameter that both call sites would have to remember to set correctly.
+    /// </summary>
+    private static string DirectionOf(PeerAsk ask) =>
+        ask.ExcludeSessionId is null ? IntentDirections.Container : IntentDirections.Socket;
+
+    /// <summary>The <see cref="DiagnosticTags.Operation"/> value for one of the three request types.</summary>
+    private static string OperationOf(string requestType) => requestType switch
+    {
+        IntentMessageTypes.FindIntentRequest => IntentOperations.FindIntent,
+        IntentMessageTypes.FindIntentsByContextRequest => IntentOperations.FindIntentsByContext,
+        _ => IntentOperations.RaiseIntent,
+    };
+
     public async Task FanOutAsync<TPayload>(
         string requestType,
         TPayload payload,
@@ -129,17 +149,39 @@ public sealed class PeerIntentBroker(
         var targets = ask.Peers.ActivePeersExcept(ask.ExcludeSessionId ?? string.Empty);
         if (targets.Count == 0) return;
         var deadline = TimeSpan.FromMilliseconds(options.PeerRequestTimeoutMs);
+        var operation = OperationOf(requestType);
+        var direction = DirectionOf(ask);
+
+        // The fan-out is measured at BOTH grains on purpose. The span and the collation
+        // histogram record what the asking client waited for; the per-peer histogram inside
+        // AskPeerAsync records who made it wait. Only the second can answer "which hop spent the
+        // budget", and only the first is what a caller experienced — reporting one without the
+        // other leaves the obvious follow-up question unanswerable.
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.FanOutActivityName, ActivityKind.Client);
+        activity?.SetTag(DiagnosticTags.Direction, direction);
+        activity?.SetTag(DiagnosticTags.Operation, operation);
+        activity?.SetTag("mcpbridge.fdc3.peer_count", targets.Count);
+        var started = time.GetTimestamp();
 
         await Task.WhenAll(targets.Select(async peer =>
         {
-            var agentId = Agent(peer.AssignedName!);
-            var resp = await AskPeerAsync(peer, requestType, payload!, ask.AskerAgentName, deadline, ct).ConfigureAwait(false);
+            var agentName = peer.AssignedName!;
+            var agentId = Agent(agentName);
+            var resp = await AskPeerAsync(peer, requestType, payload!, ask.AskerAgentName, deadline, operation, ct).ConfigureAwait(false);
             lock (collation.Gate)
             {
                 if (resp is null || resp.IsError || !onSuccess(resp, agentId))
                 {
                     collation.ErrorSources.Add(agentId);
                     collation.ErrorDetails.Add(resp?.ErrorDetail ?? "no response before the peer deadline");
+                    // A peer that answered but unusably is a different fault from one that never
+                    // answered, and only the first is the peer's protocol bug rather than its
+                    // latency. AskPeerAsync already counted the non-answers it saw.
+                    if (resp is not null)
+                    {
+                        diagnostics?.PeerFailed(agentName, operation,
+                            resp.IsError ? PeerFailureReasons.Error : PeerFailureReasons.Malformed);
+                    }
                 }
                 else
                 {
@@ -147,6 +189,8 @@ public sealed class PeerIntentBroker(
                 }
             }
         })).ConfigureAwait(false);
+
+        diagnostics?.FanOutCollated(direction, operation, time.GetElapsedTime(started).TotalMilliseconds);
     }
 
     /// <summary>
@@ -172,22 +216,37 @@ public sealed class PeerIntentBroker(
 
     /// <summary>Send one request to one peer and await its single response (null on timeout / full queue).</summary>
     private async Task<AgentResponseFrame?> AskPeerAsync<TPayload>(
-        AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, CancellationToken ct)
+        AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, string operation, CancellationToken ct)
     {
         var uuid = Guid.NewGuid().ToString();
+        var agentName = peer.AssignedName!;
         var tcs = new TaskCompletionSource<AgentResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = peer.AwaitResponses(uuid, resp => { tcs.TrySetResult(resp); return true; });
 
         if (!peer.TrySend(BridgeRequest(requestType, payload, uuid, askerName)))
         {
-            return null; // queue full — an errorSource, not a stall
+            // Queue full — an errorSource, not a stall. Deliberately NOT recorded as a latency:
+            // nothing was ever asked, so a zero here would drag the peer's distribution down and
+            // hide the very slowness that filled its queue.
+            diagnostics?.PeerFailed(agentName, operation, PeerFailureReasons.QueueFull);
+            return null;
         }
+        // The clock starts at the send, not at registration: what we want to attribute to this
+        // peer is the time it held the budget, which begins when the request is on its way.
+        var started = time.GetTimestamp();
         try
         {
-            return await tcs.Task.WaitAsync(deadline, time, ct).ConfigureAwait(false);
+            var response = await tcs.Task.WaitAsync(deadline, time, ct).ConfigureAwait(false);
+            diagnostics?.PeerAnswered(agentName, operation, time.GetElapsedTime(started).TotalMilliseconds);
+            return response;
         }
         catch (TimeoutException)
         {
+            // A peer that spent the whole budget and said nothing IS the answer to "which hop
+            // spent it", so its non-answer is recorded as a full-budget observation as well as a
+            // counted failure — otherwise the histogram would make the silent peer look fastest.
+            diagnostics?.PeerAnswered(agentName, operation, time.GetElapsedTime(started).TotalMilliseconds);
+            diagnostics?.PeerFailed(agentName, operation, PeerFailureReasons.Timeout);
             return null;
         }
     }
@@ -200,8 +259,18 @@ public sealed class PeerIntentBroker(
         CancellationToken ct)
     {
         var fwdUuid = Guid.NewGuid().ToString();
-        var targetAgent = Agent(target.AssignedName!);
+        var agentName = target.AssignedName!;
+        var targetAgent = Agent(agentName);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The hop into another agent is a span of its own, nested under whatever the origin
+        // started (the socket-origin raise, or the container's remote-raise). That nesting IS the
+        // forwarded-raise chain as a trace — for the part of it that lives in this process.
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.ForwardActivityName, ActivityKind.Client);
+        activity?.SetTag(DiagnosticTags.Agent, agentName);
+        activity?.SetTag(DiagnosticTags.Direction, DirectionOf(ask));
+        activity?.SetTag(DiagnosticTags.Operation, IntentOperations.RaiseIntent);
+        var started = time.GetTimestamp();
 
         // Two racers write here: the peer's receive loop (the response callback) and this method's
         // own deadline. Both are interlocked, because the window is small but the consequences are
@@ -240,6 +309,8 @@ public sealed class PeerIntentBroker(
 
         if (!target.TrySend(BridgeRequest(IntentMessageTypes.RaiseIntentRequest, payload, fwdUuid, ask.AskerAgentName)))
         {
+            diagnostics?.PeerFailed(agentName, IntentOperations.RaiseIntent, PeerFailureReasons.QueueFull);
+            activity?.SetStatus(ActivityStatusCode.Error, "target agent queue full");
             if (Settle()) relay.Failed(ResolveError.IntentDeliveryFailed, "target agent queue full", afterResolution: false, targetAgent);
             return;
         }
@@ -250,9 +321,17 @@ public sealed class PeerIntentBroker(
         catch (TimeoutException)
         {
             log.LogWarning("fdc3 forwarded raise to `{Agent}` timed out after {Timeout}ms", target.AssignedName, options.ForwardRaiseTimeoutMs);
+            diagnostics?.PeerFailed(agentName, IntentOperations.RaiseIntent, PeerFailureReasons.Timeout);
+            activity?.SetStatus(ActivityStatusCode.Error, "the target agent did not respond in time");
             if (Settle()) relay.Failed(BridgingError.ResponseToBridgeTimedOut, "the target agent did not respond in time", AfterResolution(), targetAgent);
         }
         catch (OperationCanceledException) { /* shutdown */ }
+        finally
+        {
+            // The forwarded leg is a per-peer answer like any other: it is exactly the hop whose
+            // share of a multi-hop budget we want attributable to the agent that spent it.
+            diagnostics?.PeerAnswered(agentName, IntentOperations.RaiseIntent, time.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
     private BridgeRequestMessage BridgeRequest<TPayload>(string type, TPayload payload, string requestUuid, string sourceAgent) => new()

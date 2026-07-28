@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Mcp.Core.Bridge;
+using Mcp.Core.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -37,6 +38,10 @@ public static class McpSurfaceExtensions
     /// </summary>
     public static IServiceCollection AddMcpSurface(this IServiceCollection services)
     {
+        // This surface's instruments, created on the bridge's single Meter/ActivitySource (the
+        // host registers BridgeDiagnostics). Registered by the surface, not the host, for the
+        // same reason its options section is: a front end owns what it publishes about itself.
+        services.AddSingleton<McpDiagnostics>();
         services.AddSingleton<IToolCatalog, ToolCatalog>();
         // Resource templates + completions. Reads of an expansion and completion/complete are
         // INVOCATIONS, so the catalog routes both through the same IInvocationDispatcher the

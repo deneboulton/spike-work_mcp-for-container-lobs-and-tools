@@ -35,7 +35,7 @@ public sealed class RemoteIntentTests
         var guard = new RaiseLoopGuard();
         var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
-        var gateway = new RemoteIntentGateway(broker, registry, guard, options, NullLogger<RemoteIntentGateway>.Instance);
+        var gateway = new RemoteIntentGateway(broker, registry, guard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance);
         return new Harness(registry, gateway, guard);
     }
 

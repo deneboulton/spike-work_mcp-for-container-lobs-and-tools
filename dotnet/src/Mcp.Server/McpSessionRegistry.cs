@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Mcp.Core.Diagnostics;
 using ModelContextProtocol.Server;
 
 namespace Mcp.Server;
@@ -8,7 +9,7 @@ namespace Mcp.Server;
 /// can be pushed as notifications. Sessions are added/removed by the HTTP transport's
 /// RunSessionHandler.
 /// </summary>
-public sealed class McpSessionRegistry
+public sealed class McpSessionRegistry(McpDiagnostics? diagnostics = null)
 {
     // A monotonic connect-sequence rides each entry so consumers can order sessions by
     // recency (the sampling broker picks the most recently connected capable client). A
@@ -21,11 +22,18 @@ public sealed class McpSessionRegistry
     public string Add(McpServer server)
     {
         var id = server.SessionId ?? Guid.NewGuid().ToString();
+        // Counted on the transition, not derived from Count: an up-down counter of a live
+        // population must move on the same events the dictionary does, or a reconnect that
+        // reuses a session id silently double-counts.
+        if (!_sessions.ContainsKey(id)) diagnostics?.SessionOpened();
         _sessions[id] = (Interlocked.Increment(ref _sequence), server);
         return id;
     }
 
-    public void Remove(string sessionId) => _sessions.TryRemove(sessionId, out _);
+    public void Remove(string sessionId)
+    {
+        if (_sessions.TryRemove(sessionId, out _)) diagnostics?.SessionClosed();
+    }
 
     public IReadOnlyCollection<(string SessionId, McpServer Server)> All() =>
         _sessions.Select(kv => (kv.Key, kv.Value.Server)).ToList();

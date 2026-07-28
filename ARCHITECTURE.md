@@ -906,7 +906,64 @@ Capabilities leave the surface as deliberately as they join it:
 - **Structured errors**: one error taxonomy (`TIMEOUT`, `NO_HANDLER`, `VALIDATION_FAILED`,
   `DISCONNECTED`, `HANDLER_ERROR`, …) mapped consistently to MCP error responses.
 - **Observability**: structured logging with correlation ids on both sides; bridge
-  exposes `/healthz` and `/readyz`.
+  exposes `/healthz` and `/readyz`; metrics and spans on one `Meter`/`ActivitySource` (below).
+
+### The instruments live in the core; the OpenTelemetry SDK lives only at the composition root
+
+`Platform.Core/Diagnostics/BridgeDiagnostics.cs` owns the bridge's single `Meter`, its single
+`ActivitySource`, the tag-key constants both front ends slice by, and the protocol-neutral
+instruments (routing verdicts, dispatch duration, in-flight dispatches). It takes **no
+OpenTelemetry package dependency** — `Meter` and `ActivitySource` are BCL types, and a meter
+nobody listens to does no work. `McpBridge.Server` is the only project that references the OTel
+SDK, and it subscribes **by name**:
+
+```csharp
+.WithMetrics(m => m.AddMeter(BridgeDiagnostics.MeterName))
+.WithTracing(t => t.AddSource(BridgeDiagnostics.ActivitySourceName))
+```
+
+This is the same boundary that keeps the MCP SDK inside `Mcp.Server`, and it buys the same three
+things. **Swappability**: replacing OTel touches one project and no instrumented class.
+**Neutrality**: the numbers are facts the core states about itself, not a shape some vendor's
+pipeline imposed — which matters because the placement test says yes (a non-MCP front end still
+needs dispatch latency). **Testability**: `BridgeDiagnostics` is an injected object, not a static,
+so a test builds its own and a `MetricCollector` bound to that instance sees nothing from any
+other test — the reason the diagnostics suites are parallel-safe.
+
+Each surface then creates its own instruments **on the core's meter** (`Fdc3Diagnostics`,
+`McpDiagnostics`), so one subscription captures both front ends and an FDC3 raise and an MCP tool
+call can be sliced by the same tag keys. Every instrumented class takes its diagnostics as an
+*optional* constructor parameter: instrumentation must never be the reason a call site has to
+change, and the FDC3 core still stands up — and still tests — with no telemetry at all.
+
+### Why the trace stops at the .NET boundary
+
+Spans cover agent socket → bridge → dispatcher → **bus send**, and stop. Neither our
+bus envelopes nor the FDC3 bridging frames carry a `traceparent`, so the container legs (kernel →
+router → app) are not in the span tree; they stay correlated by invocation id, as they always
+were. Two reasons, and only one of them is about effort.
+
+The binding one is **conformance**: FDC3 Desktop Agent Bridging frames are spec-fixed, and a
+non-standard field on a conformant frame breaks every agent that validates it — the same argument
+that already keeps the remote-raise `route` off the socket and on our own bus message
+(`Fdc3BridgeOptions.MaxRemoteHops`). Trace context cannot cross that boundary without a
+standards-track change, so a trace that propagated on our bus but not to peer agents would be
+*partial in a way that reads as complete*: a chain through two agents would show as two unrelated
+traces, and the missing hop is exactly the one an operator is hunting.
+
+The second is that the metrics already answer the question the trace would have been reached for.
+"Which hop spent the budget" is answered by `mcpbridge.fdc3.peer.answer.duration`, tagged by agent
+name and recorded even for a peer that answered nothing — a per-hop attribution that does not need
+a propagated context because the bridge is the one holding every hop's clock. What is genuinely
+lost is intra-container breakdown: a slow app shows as one long `mcpbridge.dispatch` span. Closing
+that is an additive trace-context field on **our own** envelope, recorded as future work in
+`docs/PRODUCTION-READINESS.md` rather than smuggled in here.
+
+Export follows the same "sane with nothing installed" rule as the rest of the dev posture: the
+pipeline is built by default but **no exporter is on**, because an OTLP exporter aimed at a
+collector that does not exist spends every interval failing for nothing, and a console exporter
+would drown the log the bridge narrates itself in. `Telemetry:ConsoleMetrics=true` is the
+zero-infrastructure way to read the numbers; `Telemetry:Otlp=true` is the deployment one.
 
 ## Production adaptation: the kernel topology
 

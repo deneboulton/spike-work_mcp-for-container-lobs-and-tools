@@ -1,12 +1,17 @@
 using Fdc3.Server;
 using Mcp.Server;
+using McpBridge.Server.Observability;
 using McpBridge.Server.OpenFin;
 using McpBridge.Server.Workers;
 using McpBridge.Server.WsHub;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Platform.Core.Bridge;
 using Platform.Core.Bus;
+using Platform.Core.Diagnostics;
 using Platform.Core.Registry;
 using Platform.Hosting;
 using Serilog;
@@ -63,6 +68,58 @@ builder.Services.AddOptions<BridgeOptions>()
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<BridgeOptions>>().Value);
 builder.Services.TryAddSingleton(TimeProvider.System);
 
+// ---------------------------------------------------------------------------
+// Observability. The instruments live in the core (BridgeDiagnostics, and the two
+// surface-owned types created on ITS meter); the SDK that subscribes to them lives only
+// here. Note what the core does NOT reference: no OpenTelemetry package appears below
+// Platform.Core, which is why the pipeline is swappable and the instrumented classes are
+// testable with a plain MeterListener.
+//
+// The Telemetry section is read directly as well as bound, because whether to build the
+// pipeline is a decision that has to be made while the service collection is still open —
+// ValidateOnStart proves it well-formed either way.
+// ---------------------------------------------------------------------------
+builder.Services.AddOptions<TelemetryOptions>()
+    .BindConfiguration(TelemetryOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<TelemetryOptions>>().Value);
+builder.Services.AddSingleton<BridgeDiagnostics>();
+
+var telemetry = builder.Configuration.GetSection(TelemetryOptions.SectionName).Get<TelemetryOptions>() ?? new TelemetryOptions();
+if (telemetry.Enabled)
+{
+    builder.Services.AddOpenTelemetry()
+        .ConfigureResource(resource => resource.AddService(telemetry.ServiceName))
+        // Subscribed BY NAME, not by object: the SDK never sees BridgeDiagnostics, and a
+        // surface that adds an instrument to the shared meter is exported without touching
+        // this file. That indirection is the whole reason the names are constants in the core.
+        .WithMetrics(metrics =>
+        {
+            metrics.AddMeter(BridgeDiagnostics.MeterName);
+            if (telemetry.ConsoleMetrics)
+            {
+                metrics.AddConsoleExporter((_, reader) =>
+                    reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = telemetry.ConsoleMetricIntervalMs);
+            }
+            if (telemetry.Otlp) metrics.AddOtlpExporter(ConfigureOtlpEndpoint);
+        })
+        .WithTracing(tracing =>
+        {
+            tracing.AddSource(BridgeDiagnostics.ActivitySourceName);
+            if (telemetry.ConsoleTraces) tracing.AddConsoleExporter();
+            if (telemetry.Otlp) tracing.AddOtlpExporter(ConfigureOtlpEndpoint);
+        });
+}
+
+// A null endpoint leaves the exporter on its own default, which is also what lets the
+// standard OTEL_EXPORTER_OTLP_* environment variables win — a machine that already has a
+// collector configured needs nothing in appsettings.json.
+void ConfigureOtlpEndpoint(OpenTelemetry.Exporter.OtlpExporterOptions otlp)
+{
+    if (telemetry.OtlpEndpoint is { Length: > 0 } endpoint) otlp.Endpoint = new Uri(endpoint);
+}
+
 // One identity for the bridge's seat on the platform bus; the transport needs it
 // for loopback filtering, the connection for envelope sourcing.
 var bridgeInstanceId = Guid.NewGuid().ToString();
@@ -91,8 +148,11 @@ builder.Services.AddSingleton<ILaunchDirectory, LaunchDirectory>();
 // app-direct raises intents itself; kernel submits through the validated ingress.
 builder.Services.AddSingleton<IInvocationDispatcher>(sp => sp.GetRequiredService<BridgeOptions>().Topology switch
 {
-    "kernel" => new KernelIngressDispatcher(sp.GetRequiredService<IBusConnection>()),
-    _ => new DirectInvocationDispatcher(sp.GetRequiredService<IBusConnection>()),
+    // Both dispatchers are hand-built here, so both must be handed the diagnostics explicitly —
+    // the topology tag they report under is the thing that makes "did the kernel hop cost us
+    // anything?" a query rather than an argument.
+    "kernel" => new KernelIngressDispatcher(sp.GetRequiredService<IBusConnection>(), sp.GetRequiredService<BridgeDiagnostics>()),
+    _ => new DirectInvocationDispatcher(sp.GetRequiredService<IBusConnection>(), sp.GetRequiredService<BridgeDiagnostics>()),
 });
 // Routing (which app answers a call, and does it satisfy that app's contract) is a rule
 // set in its own right, kept apart from the projections that consume it — one singleton

@@ -124,9 +124,55 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   are demo values. A real deployment provisions these properly and revisits the single-instance
   assumption.
 
-### Observability gaps
+### Observability: instrumented in-process, but the trace stops at the .NET boundary
 
-- **Demo-grade:** Serilog + the MCP logging channel narrate lifecycle; no metrics, no distributed
-  tracing across the hop chain.
-- **Production:** per-agent counters and a trace spanning agent → bridge → kernel → router → app —
-  Stage 5 batch 4.
+**What exists.** One `Meter` and one `ActivitySource` (`OpenFin.McpBridge`, owned by
+`Platform.Core/Diagnostics/BridgeDiagnostics.cs`), instrumented with the BCL only — no
+OpenTelemetry package appears below the composition root. Published today:
+
+| Instrument | Answers |
+|---|---|
+| `mcpbridge.resolution.count` | which capability is unroutable, and why (ambiguous / not found / schema) |
+| `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active` | how long the container takes, by topology / binding / target app / outcome |
+| `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections` | who is attached, and why a socket was refused (by reason) |
+| `mcpbridge.fdc3.requests.active` | in-flight intent work, per direction (socket-origin vs container-origin) |
+| `mcpbridge.fdc3.raise.duration`, `.fanout.duration` | what the caller waited for |
+| `mcpbridge.fdc3.peer.answer.duration`, `.peer.failures` | **which hop spent the budget** — per peer agent, by name |
+| `mcpbridge.fdc3.outbound.drops` | what the slow-consumer isolation bound actually cost |
+| `mcpbridge.mcp.sessions.active`, `.tool.calls`, `.tool.duration` | the MCP surface, sliceable by the same tag keys |
+
+Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
+`mcpbridge.fdc3.fanout`, `mcpbridge.fdc3.raise.forward`.
+
+- **Demo-grade — the trace stops at the .NET boundary.** Spans cover agent socket → bridge →
+  dispatcher → bus send, and no further (the resolver is counted, not spanned — it is a
+  synchronous routing decision, not a hop that can spend a budget). **Our bus envelopes and the FDC3 bridging
+  frames carry no `traceparent`,** so the container legs (kernel → router → app) are absent from
+  the span tree and are correlated only by invocation id in the logs. A raise that is slow
+  *inside the container* therefore shows up as one long `mcpbridge.dispatch` span with no
+  breakdown. This is a decision, not an oversight — see ARCHITECTURE.md, "Why the trace stops at
+  the .NET boundary"; bridging frames are spec-fixed and a non-standard field would break
+  conformance for every agent that validates them.
+- **Demo-grade — nothing is exported by default.** `Telemetry:Enabled` builds the OpenTelemetry
+  pipeline but no exporter is on: `Telemetry:Otlp` is **off** because a developer machine has no
+  collector and an exporter aimed at a closed port spends every interval failing for nothing, and
+  `Telemetry:ConsoleMetrics` / `Telemetry:ConsoleTraces` are off because this console is also the
+  demo's narration. Turning `ConsoleMetrics` on is the zero-infrastructure way to read the
+  numbers (README, "Seeing the numbers").
+- **Demo-grade — three tag values are caller-supplied and unbounded.** `mcpbridge.tool` and
+  `mcpbridge.capability` carry the name the caller asked for *verbatim*, including one that
+  matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients
+  keep getting wrong" is worth answering); `mcpbridge.agent` carries the bridge-assigned agent
+  name, whose charset and length are bounded by `AgentNames.Sanitize` but whose *value set* is
+  not, so an agent reconnecting under fresh names mints fresh series. The OTel SDK's default
+  per-stream cardinality limit means this is not an OOM — it is worse to diagnose: once a typo
+  loop or a port scanner has burned the budget, genuine series fold into `otel.metric.overflow`
+  and the instrument quietly stops answering its question, `peer.answer.duration` included. A
+  real deployment sets explicit `MetricStreamConfiguration` cardinality limits per stream, or
+  records `(unknown)` for a name that resolved to nothing and accepts the lost detail.
+- **Production:** run a collector and set `Telemetry:Otlp=true` (leave `OtlpEndpoint` unset to
+  honour the standard `OTEL_EXPORTER_OTLP_*` environment variables). The gap worth closing first
+  is **trace propagation onto the bus** — an additive trace-context field on our own envelope
+  would put the kernel and router legs in the same span tree; the FDC3 socket legs cannot follow
+  without a standards-track change. Log correlation (stamping trace/span ids into Serilog) and
+  ASP.NET/HttpClient auto-instrumentation are also not wired.

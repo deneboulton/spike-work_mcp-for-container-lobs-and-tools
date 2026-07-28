@@ -1,0 +1,70 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using Platform.Core.Diagnostics;
+
+namespace Mcp.Core.Diagnostics;
+
+// ============================================================================
+// McpDiagnostics — the MCP surface's instruments, on the bridge's ONE meter.
+//
+// Deliberately smaller than its FDC3 sibling, and that asymmetry is the honest one: MCP
+// terminates at this process, so there is no multi-hop deadline chain to attribute and no
+// peer whose latency has to be told apart from ours. What an operator needs here is the
+// pair that makes the two front ends legible SIDE BY SIDE — how many clients are attached,
+// and how tool calls are going — sliced by the same tag keys the FDC3 instruments use, so
+// "the bridge is slow" can be answered with "for which surface?".
+// ============================================================================
+
+/// <summary>
+/// Active MCP sessions and tool-call outcomes. Created on
+/// <see cref="BridgeDiagnostics.Meter"/>, so it owns nothing disposable of its own.
+/// </summary>
+public sealed class McpDiagnostics(BridgeDiagnostics platform)
+{
+    /// <summary>The span covering one <c>tools/call</c>, from argument peel to MCP-shaped result.</summary>
+    public const string ToolCallActivityName = "mcpbridge.mcp.tool_call";
+
+    /// <summary>MCP clients attached right now, over streamable HTTP.</summary>
+    public UpDownCounter<long> SessionsActive { get; } = platform.Meter.CreateUpDownCounter<long>(
+        "mcpbridge.mcp.sessions.active",
+        unit: "{session}",
+        description: "MCP sessions currently connected to /mcp.");
+
+    /// <summary>
+    /// Tool calls that reached a verdict, tagged by tool name and outcome. Counted separately
+    /// from the duration histogram because a call that fails before dispatch (unknown tool,
+    /// ambiguous, schema rejection) has an outcome worth counting and a duration worth nothing.
+    /// </summary>
+    public Counter<long> ToolCalls { get; } = platform.Meter.CreateCounter<long>(
+        "mcpbridge.mcp.tool.calls",
+        unit: "{call}",
+        description: "tools/call invocations, tagged by tool and outcome.");
+
+    /// <summary>
+    /// Wall time for a whole <c>tools/call</c> — which, unlike <c>mcpbridge.dispatch.duration</c>,
+    /// INCLUDES elicitation think-time and any task-approval window. The two are meant to be read
+    /// together: a wide gap between them is a human deciding, not a slow app.
+    /// </summary>
+    public Histogram<double> ToolCallDuration { get; } = platform.Meter.CreateHistogram<double>(
+        "mcpbridge.mcp.tool.duration",
+        unit: "ms",
+        description: "End-to-end tools/call latency, including any elicitation or approval wait.");
+
+    private readonly ActivitySource _source = platform.ActivitySource;
+
+    public void SessionOpened() => SessionsActive.Add(1);
+
+    public void SessionClosed() => SessionsActive.Add(-1);
+
+    public void ToolCallSettled(string tool, string outcome, double elapsedMs)
+    {
+        var toolTag = new KeyValuePair<string, object?>(DiagnosticTags.Tool, tool);
+        var outcomeTag = new KeyValuePair<string, object?>(DiagnosticTags.Outcome, outcome);
+        ToolCalls.Add(1, toolTag, outcomeTag);
+        ToolCallDuration.Record(elapsedMs, toolTag, outcomeTag);
+    }
+
+    /// <summary>Start a span on the bridge's shared source. Null when nothing is listening.</summary>
+    public Activity? StartActivity(string name, ActivityKind kind = ActivityKind.Internal) =>
+        _source.StartActivity(name, kind);
+}
