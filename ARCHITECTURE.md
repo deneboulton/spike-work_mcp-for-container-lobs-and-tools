@@ -764,12 +764,43 @@ the bridge. Both directions of that are load-bearing at shutdown too: the host d
 concurrently and closes with `NormalClosure` and a reason, so an agent is *told* the bridge is going
 rather than inferring it from a dead socket.
 
-Two limits worth stating in the same breath. There is still **no per-agent rate or in-flight
-quota** — the bounds above are structural (bytes, queue depth, deadlines), so a hostile agent can
-consume CPU and fan-out slots at whatever rate it can send, and only memory and latency are
-protected. And the isolation suite's transport is `TestServer`, whose in-memory socket applies no
-backpressure, so the *stalled-far-end* form of a slow consumer is proven against a blocking channel
-in `Fdc3.Core.Tests` rather than at the host.
+**Per-agent quotas on capacity, not just on memory** (Stage 5 batch 4c). The bounds above are
+structural — bytes, queue depth, deadlines — and they leave one resource shared: dispatch. Two
+ceilings close it, `Fdc3:MaxInFlightRequestsPerAgent` and `Fdc3:MaxRequestsPerSecondPerAgent`, and
+three decisions shape them.
+
+*Where they sit.* Both are drawn at the entry to a socket-origin intent request
+(`IntentRequestRouter.HandleAsync`), not at frame delivery. The tempting alternative — a rate
+ceiling in `AgentSessionRegistry.DeliverAsync`, on the grounds that blunt abuse control should not
+care whether abuse is intent-shaped — protects nothing extra and breaks something real: the only
+other frames an Active agent sends are *responses to requests the bridge itself made*, and
+throttling a peer's answer to our own fan-out converts a cooperative agent into an `errorSource`
+for cooperating. The other half of the argument is the remedy. A quota refusal has to be
+*answered*, with a `bridgeErrorResponse` whose `type` matches the request's and whose
+`meta.requestUuid` quotes it; at the frame layer the only remedy available is closing the socket,
+which says "never again" where a quota means "later". So the frame layer keeps the controls whose
+remedy *is* a close (undecodable, oversized, pre-handshake) and the router keeps the ones meant to
+be retried.
+
+*What holds the state.* The quota lives on `AgentSession`, per socket. A quota keyed on the
+assigned agent *name* would survive a reconnect — so a hostile agent could reset its allowance by
+dialling in again, while a healthy one reconnecting after a blip would inherit whatever its dead
+session was still holding. Admission hands back an `IDisposable` lease released in a `finally` on
+every path, and session disposal bumps a generation so a background task's late release cannot
+decrement past zero. That asymmetry is deliberate: a **leaked slot is worse than the denial of
+service it prevents**, because it shrinks a healthy agent's capacity permanently and silently.
+
+*The honest deviation.* FDC3 has no error member meaning "rate limited". A refusal goes out as
+`ResolveError.ResolverUnavailable` — *"not currently able to handle the request"*, the only member
+whose normative definition describes what happened — which is also the literal the internal-error
+path uses, so an agent cannot tell the two apart. The alternative was inventing a literal or adding
+a field to a spec-fixed frame, which is precisely what batch 3's loop protection refused to do.
+Recorded in `docs/FDC3-COVERAGE.md`; the distinguishing detail lives in the log and in
+`mcpbridge.fdc3.requests.rejected`.
+
+One limit remains worth stating in the same breath: the isolation suite's transport is
+`TestServer`, whose in-memory socket applies no backpressure, so the *stalled-far-end* form of a
+slow consumer is proven against a blocking channel in `Fdc3.Core.Tests` rather than at the host.
 
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
@@ -802,10 +833,36 @@ its lifecycle": the MCP `listChanged`/logging forwarders and the task-store swee
 host's neutral `BridgeWorker` into an `Mcp.Server`-owned hosted service (tasks are an MCP concept —
 `ITaskStore` is `Mcp.Core`), while the bus/hello/registry-sweep loops stayed neutral in the host.
 And `/readyz` no longer names a surface's registries: each surface *contributes* its slice
-(`mcpSessions`, `fdc3Agents`) through `IProtocolSurface`, so the host owns only the neutral keys.
-The seam's ordering obligation — the MCP forwarders must attach before the bus starts delivering —
-is met by registering the surfaces ahead of `BridgeWorker`, since hosted services start in
-registration order.
+(`mcpSessions`, `fdc3Agents`, and its own `limits` object) through `IProtocolSurface`, so the host
+owns only the neutral keys. The seam's ordering obligation — the MCP forwarders must attach before
+the bus starts delivering — is met by registering the surfaces ahead of `BridgeWorker`, since
+hosted services start in registration order.
+
+#### Readiness is a verdict, not a listing (Stage 5 batch 4c)
+
+`ContributeReadiness` returns a `SurfaceReadiness` as well as writing its keys. The two outputs
+answer different questions and only one of them is the host's business: the dictionary is **detail
+the host forwards without understanding**, which is what keeps a third protocol to one
+`AddXSurface()` call, while the verdict is the surface's own judgement. The alternative — a host
+inferring readiness from a body it cannot interpret — would be guessing, and the guess would have
+to be re-taught every time a surface added a key.
+
+Not-ready is a strong claim and the contract says so. Readiness gates traffic, so the rule both
+implementations state at their decision point is that **degraded-but-serving is ready**: a degraded
+FDC3 agent is one the bridge is still fanning out to, its grace period running, recovering on its
+next frame, and flapping the whole process out of rotation for it is worse than the condition. What
+does earn a 503 is a surface that is mounted and structurally cannot do its job — today,
+`Fdc3:AuthRequired=true` against the fail-closed default authenticator, which accepts sockets,
+advertises `authRequired` and then refuses every handshake. That state is worth the verdict
+precisely because every other signal about it looks healthy.
+
+The host adds the two verdicts only it can see — draining (via `IHostDrainSignal`, a seam rather
+than a direct `IHostApplicationLifetime` read so the rule is expressible by a non-ASP.NET host and
+*testable* in this one) and a disconnected bus, whose reason names the OpenFin fabric when that is
+what was configured. Every 503 carries a `status` a script can branch on and a `reason` a human can
+act on, and the body is identical either way, because an operator debugging a 503 needs the
+effective limits more than one reading a 200 does. Table of verdicts:
+[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
 ## The platform bus
 

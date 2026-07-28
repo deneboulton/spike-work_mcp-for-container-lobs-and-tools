@@ -37,11 +37,13 @@ internal sealed class BridgeHost : WebApplicationFactory<Program>
 {
     private readonly IReadOnlyDictionary<string, string?> _settings;
     private readonly FakeTimeProvider? _time;
+    private readonly Action<IServiceCollection>? _overrides;
 
-    private BridgeHost(IReadOnlyDictionary<string, string?> settings, FakeTimeProvider? time)
+    private BridgeHost(IReadOnlyDictionary<string, string?> settings, FakeTimeProvider? time, Action<IServiceCollection>? overrides)
     {
         _settings = settings;
         _time = time;
+        _overrides = overrides;
     }
 
     /// <summary>
@@ -58,7 +60,17 @@ internal sealed class BridgeHost : WebApplicationFactory<Program>
     /// clock before a frame has actually been processed proves nothing. Every use here therefore
     /// advances only after polling an observable fact.
     /// </param>
-    public static BridgeHost Create(IDictionary<string, string?>? settings = null, FakeTimeProvider? fakeTime = null)
+    /// <param name="overrides">
+    /// Last-resort service substitution, for the states a configured host cannot be driven into.
+    /// Used by two scenarios, both of them READINESS VERDICTS rather than data paths: the
+    /// disconnected bus (which otherwise needs a real OpenFin runtime to be absent in a way
+    /// TestServer cannot arrange) and the draining host (the generic host refuses to have
+    /// IHostApplicationLifetime replaced, and StopApplication() on a TestServer disposes the
+    /// provider before a request can land). Nothing in the FDC3 data path is ever stubbed through
+    /// here — the isolation, slow-consumer, failure and shutdown suites all drive the real
+    /// composition, which is what makes them evidence.
+    /// </param>
+    public static BridgeHost Create(IDictionary<string, string?>? settings = null, FakeTimeProvider? fakeTime = null, Action<IServiceCollection>? overrides = null)
     {
         var merged = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -73,7 +85,7 @@ internal sealed class BridgeHost : WebApplicationFactory<Program>
         {
             foreach (var (key, value) in settings) merged[key] = value;
         }
-        return new BridgeHost(merged, fakeTime);
+        return new BridgeHost(merged, fakeTime, overrides);
     }
 
     public Fdc3Diagnostics Diagnostics => Services.GetRequiredService<Fdc3Diagnostics>();
@@ -88,6 +100,10 @@ internal sealed class BridgeHost : WebApplicationFactory<Program>
             // TryAddSingleton in Program.cs is what makes this possible without a host change:
             // the composition root states a default rather than asserting one.
             builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(_time));
+        }
+        if (_overrides is not null)
+        {
+            builder.ConfigureTestServices(_overrides);
         }
     }
 

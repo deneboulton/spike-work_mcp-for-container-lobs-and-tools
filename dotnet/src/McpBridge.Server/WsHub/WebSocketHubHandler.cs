@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
 
@@ -11,10 +12,8 @@ namespace McpBridge.Server.WsHub;
 /// member: inbound frames are routed by the hub; outbound frames are serialized under
 /// a per-socket send lock so concurrent routing never interleaves messages.
 /// </summary>
-public sealed class WebSocketHubHandler(BusHub hub, ILogger<WebSocketHubHandler> log)
+public sealed class WebSocketHubHandler(BusHub hub, BridgeOptions options, ILogger<WebSocketHubHandler> log)
 {
-    private const int MaxFrameBytes = 1024 * 1024; // 1 MiB — nothing legitimate is bigger
-
     public async Task HandleAsync(WebSocket socket, CancellationToken ct)
     {
         var member = new SocketMember(socket);
@@ -63,7 +62,12 @@ public sealed class WebSocketHubHandler(BusHub hub, ILogger<WebSocketHubHandler>
                 result = await socket.ReceiveAsync(buffer, ct).ConfigureAwait(false);
                 if (result.MessageType == WebSocketMessageType.Close) return;
                 message.Write(buffer, 0, result.Count);
-                if (message.Length > MaxFrameBytes)
+                // Checked MID-MESSAGE, not after: a peer that never sets EndOfMessage would
+                // otherwise grow this stream without bound, which is the whole failure the
+                // ceiling exists for. Bridge:HubMaxFrameBytes bounds THIS transport only — the
+                // /fdc3 socket has its own (Fdc3BridgeOptions.MaxFrameBytes), and BridgeOptions
+                // records why the two stay separate knobs.
+                if (message.Length > options.HubMaxFrameBytes)
                 {
                     log.LogWarning("ws member {MemberId} sent an oversized frame; closing", member.MemberId);
                     await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "frame too large", ct).ConfigureAwait(false);

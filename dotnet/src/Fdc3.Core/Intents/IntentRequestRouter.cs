@@ -70,53 +70,169 @@ public sealed class IntentRequestRouter(
         // JsonDocument dies when DeliverAsync returns, and every handler below runs on a
         // background task that outlives it.
         var requestUuid = RequestUuidOf(frame);
-        switch (frame.Type)
+
+        // ADMISSION, before any work is scheduled. See the note on Admit for why both per-agent
+        // quotas are drawn here rather than at frame delivery.
+        var rejection = session.Quota.TryAdmit(out var lease);
+        if (rejection != QuotaRejection.None)
         {
-            case IntentMessageTypes.FindIntentRequest:
+            RejectForQuota(session, frame.Type, requestUuid, rejection);
+            return ValueTask.CompletedTask;
+        }
+
+        // The lease is this method's until a branch hands it to a background task; anything that
+        // returns without scheduling work must give the slot straight back, or a stream of
+        // malformed frames would drain an agent's own capacity with no request to show for it.
+        var handedOff = false;
+        try
+        {
+            switch (frame.Type)
             {
-                var payload = frame.Payload.Deserialize<FindIntentRequestPayload>(Fdc3Json.Options);
-                if (requestUuid is null || payload is null)
+                case IntentMessageTypes.FindIntentRequest:
                 {
-                    log.LogWarning("fdc3 session {Session} sent a malformed findIntentRequest", session.SessionId);
-                    if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentRequest");
+                    var payload = frame.Payload.Deserialize<FindIntentRequestPayload>(Fdc3Json.Options);
+                    if (requestUuid is null || payload is null)
+                    {
+                        log.LogWarning("fdc3 session {Session} sent a malformed findIntentRequest", session.SessionId);
+                        if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentRequest");
+                        break;
+                    }
+                    var intent = payload.Intent;
+                    var context = payload.Context?.Clone();
+                    var resultType = payload.ResultType;
+                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, ctk), lease!, ct);
+                    handedOff = true;
                     break;
                 }
-                var intent = payload.Intent;
-                var context = payload.Context?.Clone();
-                var resultType = payload.ResultType;
-                Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, ctk), ct);
-                break;
-            }
-            case IntentMessageTypes.FindIntentsByContextRequest:
-            {
-                var payload = frame.Payload.Deserialize<FindIntentsByContextRequestPayload>(Fdc3Json.Options);
-                if (requestUuid is null || payload is null)
+                case IntentMessageTypes.FindIntentsByContextRequest:
                 {
-                    log.LogWarning("fdc3 session {Session} sent a malformed findIntentsByContextRequest", session.SessionId);
-                    if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentsByContextResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentsByContextRequest");
+                    var payload = frame.Payload.Deserialize<FindIntentsByContextRequestPayload>(Fdc3Json.Options);
+                    if (requestUuid is null || payload is null)
+                    {
+                        log.LogWarning("fdc3 session {Session} sent a malformed findIntentsByContextRequest", session.SessionId);
+                        if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentsByContextResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentsByContextRequest");
+                        break;
+                    }
+                    var context = payload.Context.Clone();
+                    var resultType = payload.ResultType;
+                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, ctk), lease!, ct);
+                    handedOff = true;
                     break;
                 }
-                var context = payload.Context.Clone();
-                var resultType = payload.ResultType;
-                Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, ctk), ct);
-                break;
+                case IntentMessageTypes.RaiseIntentRequest:
+                    // RunRaiseIntent owns the lease from here, including its own early returns:
+                    // its two spawning branches and its three refusals are all inside it.
+                    RunRaiseIntent(session, frame, requestUuid, peers, lease!, ct);
+                    handedOff = true;
+                    break;
             }
-            case IntentMessageTypes.RaiseIntentRequest:
-                RunRaiseIntent(session, frame, requestUuid, peers, ct);
-                break;
+        }
+        finally
+        {
+            if (!handedOff) lease!.Dispose();
         }
         return ValueTask.CompletedTask;
     }
 
+    // ------------------------------------------------------------------------
+    // WHERE THE PER-AGENT QUOTAS SIT, AND WHY.
+    //
+    // Both ceilings — max in-flight and requests/sec — are drawn at this one point: the entry to
+    // a socket-origin REQUEST. The obvious alternative for the rate ceiling is earlier, at frame
+    // delivery (AgentSessionRegistry.DeliverAsync), on the reasoning that blunt abuse control
+    // should not care whether the abuse is intent-shaped. Two facts decide against it.
+    //
+    //   Everything else that arrives on an Active agent's socket is either a RESPONSE to a
+    //   request the bridge itself made, or a type this bridge does not implement. Throttling the
+    //   first is self-harm: a peer answering our fan-out is doing exactly what we asked, and
+    //   dropping its answer converts a healthy peer into an errorSource. The second is already
+    //   free — it is dropped after MarkSeen without allocating anything. So a frame-level ceiling
+    //   would protect nothing that this one does not, and would break the one case that matters.
+    //
+    //   A quota rejection has to be ANSWERED, and only here is there enough to answer with. The
+    //   conformant refusal is a bridgeErrorResponse whose `type` matches the request's and whose
+    //   `meta.requestUuid` quotes it; at the frame layer the only remedy available is closing the
+    //   socket, which is the wrong verdict entirely — a quota says "later", not "never again".
+    //
+    // The frame layer keeps the controls whose remedy IS a close: an undecodable or oversized
+    // frame, and a non-handshake frame before the handshake. Those bound MEMORY and admit no
+    // retry. These bound CAPACITY and are meant to be retried.
+    //
+    // Scoping: the quota lives on AgentSession (per socket, released by its teardown) rather than
+    // on this singleton router keyed by agent name — see AgentQuota for why a reconnect must not
+    // inherit or reset an allowance.
+    // ------------------------------------------------------------------------
+
+    /// <summary>
+    /// Refuse a request that hit a per-agent ceiling.
+    ///
+    /// **The error literal, and the honest deviation it represents.** FDC3's error vocabulary
+    /// (<c>api/common.schema.json#/$defs/ErrorMessages</c>, flattened into
+    /// <see cref="ResponseErrorDetail"/>) has no member meaning "rate limited" or "too many
+    /// requests" — the closed union was read member by member before this line was written. Of
+    /// the candidates, <c>ResolveError.ResolverUnavailable</c> is the only one whose normative
+    /// definition actually describes what happened: *"Returned if the FDC3 desktop agent
+    /// implementation is not currently able to handle the request."* (v2.2.3,
+    /// <c>website/docs/api/ref/Errors.md</c>). "Not currently able" is precisely a quota — the
+    /// request is refused now and would succeed later, which is the retryability the design's
+    /// limits table asks for.
+    ///
+    /// The rejected alternatives, for the next reader: <c>ResolverTimeout</c> is specified for
+    /// "a timeout [that] cancels an intent resolution that required user interaction", and the
+    /// same paragraph explicitly redirects the non-UI case here — *"Please use
+    /// `ResolverUnavailable` instead for situations where a resolver UI or similar fails."*
+    /// <c>IntentDeliveryFailed</c> is about a target that could not be reached ("could not be
+    /// delivered to the selected application or instance"), which presumes we tried and we did
+    /// not. The <c>BridgingError</c> members all describe the bridge's own transport
+    /// (<c>AgentDisconnected</c>, <c>NotConnectedToBridge</c>, <c>ResponseToBridgeTimedOut</c>,
+    /// <c>MalformedMessage</c>), none of which happened.
+    ///
+    /// The imprecision that remains is real and is recorded in docs/FDC3-COVERAGE.md: an agent
+    /// cannot tell a quota rejection from the bridge's internal-error path, which uses the same
+    /// literal. The human sentence that WOULD distinguish them ("agent X exceeded its in-flight
+    /// ceiling of N") goes to the log and nowhere near the wire — a bridging frame's error fields
+    /// are typed as the closed union, and inventing a member or bolting on a non-spec field is
+    /// what breaks every agent that validates its frames.
+    /// </summary>
+    private void RejectForQuota(AgentSession session, string requestType, string? requestUuid, QuotaRejection rejection)
+    {
+        var operation = OperationOf(requestType);
+        var reason = rejection == QuotaRejection.Rate ? RequestRejectReasons.RateLimit : RequestRejectReasons.InFlightLimit;
+        diagnostics?.RequestRejected(operation, reason);
+
+        var limit = rejection == QuotaRejection.Rate
+            ? $"{options.MaxRequestsPerSecondPerAgent} request(s)/second"
+            : $"{options.MaxInFlightRequestsPerAgent} in-flight request(s)";
+        log.LogWarning("fdc3 agent `{Name}` (session {Session}) exceeded its quota of {Limit}; refusing {Type}",
+            session.AssignedName ?? "unnamed", session.SessionId, limit, requestType);
+
+        // No requestUuid means no correlation to answer on. Dropping is the only honest outcome —
+        // and the frame was already counted, so the shedding is still visible.
+        if (requestUuid is null) return;
+        SendError(session, IntentMessageTypes.ResponseFor(requestType), ResolveError.ResolverUnavailable, requestUuid,
+            $"per-agent quota exceeded ({limit})");
+    }
+
+    private static string OperationOf(string requestType) => requestType switch
+    {
+        IntentMessageTypes.FindIntentRequest => IntentOperations.FindIntent,
+        IntentMessageTypes.FindIntentsByContextRequest => IntentOperations.FindIntentsByContext,
+        _ => IntentOperations.RaiseIntent,
+    };
+
     /// <summary>
     /// Run one handler on a background task with a uniform failure backstop — and with the
-    /// in-flight counter scoped to exactly that task. The counter belongs HERE rather than in
-    /// each handler because this is the only place that owns the whole lifetime of one
+    /// in-flight counter and the quota lease scoped to exactly that task. Both belong HERE rather
+    /// than in each handler because this is the only place that owns the whole lifetime of one
     /// socket-origin request, including the failure paths.
     /// </summary>
-    private void Background(AgentSession session, string responseType, string operation, string requestUuid, Func<CancellationToken, Task> run, CancellationToken ct) =>
+    private void Background(AgentSession session, string responseType, string operation, string requestUuid, Func<CancellationToken, Task> run, IDisposable lease, CancellationToken ct) =>
+        // Scheduled on CancellationToken.None, not on `ct`: a Task.Run whose token is already
+        // cancelled never invokes its delegate, which would strand the quota slot this request is
+        // holding. The body observes `ct` for the actual shutdown behaviour, so nothing is lost.
         _ = Task.Run(async () =>
         {
+            using var slot = lease;
             using var inFlight = diagnostics?.TrackRequest(IntentDirections.Socket, operation);
             try
             {
@@ -128,7 +244,7 @@ public sealed class IntentRequestRouter(
                 log.LogError(ex, "fdc3 {Type} on session {Session} failed", responseType, session.SessionId);
                 SendError(session, responseType, ResolveError.ResolverUnavailable, requestUuid, "internal error");
             }
-        }, ct);
+        }, CancellationToken.None);
 
     // --- discovery: local + fan-out ------------------------------------------
 
@@ -201,11 +317,14 @@ public sealed class IntentRequestRouter(
 
     // --- raiseIntent: local or forwarded -------------------------------------
 
-    private void RunRaiseIntent(AgentSession session, BridgingFrame frame, string? requestUuid, IAgentPeers peers, CancellationToken ct)
+    private void RunRaiseIntent(AgentSession session, BridgingFrame frame, string? requestUuid, IAgentPeers peers, IDisposable lease, CancellationToken ct)
     {
+        // The lease is released by whichever exit this method takes: each refusal disposes it
+        // before returning, and each spawning branch hands it to MeasureRaiseAsync's finally.
         var payload = frame.Payload.Deserialize<RaiseIntentRequestPayload>(Fdc3Json.Options);
         if (requestUuid is null || payload is null || string.IsNullOrEmpty(payload.App.AppId))
         {
+            lease.Dispose();
             log.LogWarning("fdc3 session {Session} sent a malformed raiseIntentRequest", session.SessionId);
             SendError(session, IntentMessageTypes.RaiseIntentResponse, BridgingError.MalformedMessage, requestUuid ?? "unknown", "malformed raiseIntentRequest (missing app target?)");
             return;
@@ -221,6 +340,7 @@ public sealed class IntentRequestRouter(
             var target = peers.ByAssignedName(targetAgent);
             if (target is null)
             {
+                lease.Dispose();
                 SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.DesktopAgentNotFound, requestUuid, $"no connected agent '{targetAgent}'");
                 return;
             }
@@ -230,20 +350,21 @@ public sealed class IntentRequestRouter(
             // registered around the local raise below.
             if (target.SessionId == session.SessionId)
             {
+                lease.Dispose();
                 SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.TargetAppUnavailable, requestUuid, "an agent cannot raise at itself through the bridge");
                 return;
             }
             var relay = new SocketRelay(this, session, requestUuid);
             var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app };
-            _ = Task.Run(() => MeasureRaiseAsync(targetAgent, relay,
-                () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct)), ct);
+            _ = Task.Run(() => MeasureRaiseAsync(targetAgent, relay, lease,
+                () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct)), CancellationToken.None);
             return;
         }
 
         // Local (container) target: the batch-2 path, unchanged.
         var localRelay = new SocketRelay(this, session, requestUuid);
-        _ = Task.Run(() => MeasureRaiseAsync(options.ContainerAgentName, localRelay,
-            () => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, localRelay, ct)), ct);
+        _ = Task.Run(() => MeasureRaiseAsync(options.ContainerAgentName, localRelay, lease,
+            () => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, localRelay, ct)), CancellationToken.None);
     }
 
     /// <summary>
@@ -256,8 +377,9 @@ public sealed class IntentRequestRouter(
     /// answers the origin with a <c>bridgeErrorResponse</c> completes normally here, and calling
     /// that "ok" would make the error rate permanently zero.
     /// </summary>
-    private async Task MeasureRaiseAsync(string agent, SocketRelay relay, Func<Task> run)
+    private async Task MeasureRaiseAsync(string agent, SocketRelay relay, IDisposable lease, Func<Task> run)
     {
+        using var slot = lease;
         using var inFlight = diagnostics?.TrackRequest(IntentDirections.Socket, IntentOperations.RaiseIntent);
         using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.RaiseActivityName, ActivityKind.Server);
         activity?.SetTag(DiagnosticTags.Direction, IntentDirections.Socket);

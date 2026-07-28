@@ -481,7 +481,7 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm test` / `dotnet test dotnet` | 201 vitest passed + 15 skipped (the live runs) / 292 xunit + 1 skipped |
+| `npm test` / `dotnet test dotnet` | 201 vitest passed + 15 skipped (the live runs) / 311 xunit + 1 skipped |
 
 ### Seeing the numbers (metrics and traces)
 
@@ -606,8 +606,71 @@ close fx-sales, call `create-fx-order` with `targetAppId: fx-sales`, and watch l
 register it as `[container interop-router/fx-sales]` — a child window of the router, accepted on
 the name rule — before the order is quoted.
 
-Health/introspection: `GET /healthz`, `GET /readyz` (transport, topology, registered
-apps, launchable apps, MCP sessions).
+#### Worked example: ask the bridge what it is actually running (`/readyz`)
+
+Two endpoints, and the difference matters: `/healthz` is **liveness** ("the process answers") and
+never consults anything that can legitimately be not-ready, so a supervisor watching it will not
+restart a bridge that is merely waiting for its container. `/readyz` is a **verdict plus the live
+configuration** — and the configuration half is the useful one, because "what the deployed file
+says" and "what this process is running" come apart the moment anyone passes a command-line
+override.
+
+```bash
+curl -s http://localhost:7346/healthz          # {"status":"ok"} — always, while the process lives
+curl -s http://localhost:7346/readyz | jq      # the interesting one
+```
+
+A healthy bridge answers `200`:
+
+```jsonc
+{
+  "status": "ready",
+  "transport": "wshub",                  // "openfin" once it has joined the container's fabric
+  "topology": "kernel",
+  "apps":      [ { "appId": "fx-trader", "tools": 2, "resources": 1 } ],
+  "launchable":[ { "appId": "fx-sales", "intents": ["CreateFxOrder"] } ],
+  "mcpSessions": 1,
+  "fdc3Agents": [ { "name": "acme", "state": "Active", "lastSeen": "2026-07-28T…" } ],
+  "limits":     { "appTtlMs": 15000, "hubMaxFrameBytes": 1048576, "webSocketKeepAliveMs": 15000,
+                  "openFinLicenseKeyConfigured": true },      // a boolean — never the key itself
+  "mcpLimits":  { "defaultToolTimeoutMs": 10000, "samplingTimeoutMs": 60000,
+                  "taskApprovalTimeoutMs": 300000, "maxCompletionValues (spec-fixed)": 100 },
+  "fdc3Limits": { "maxFrameBytes": 1048576, "outboundQueueDepth": 256,
+                  "maxInFlightRequestsPerAgent": 64, "maxRequestsPerSecondPerAgent": 200,
+                  "peerRequestTimeoutMs": 1500, "maxRemoteHops": 4, "authRequired": false }
+}
+```
+
+Every `503` names its cause rather than leaving you to guess, and the body is the same, so you get
+the configuration with the complaint:
+
+```bash
+# --Bridge:Transport=openfin and the runtime never came up, or came up in another realm
+{ "status": "bus disconnected",
+  "reason": "not joined to the OpenFin InterApplicationBus — did the runtime start, …?" }
+
+# Ctrl+C in flight: the drain is closing agent sockets, stop sending work here
+{ "status": "draining", "reason": "the host is shutting down; connections are being closed" }
+
+# --Fdc3:AuthRequired=true with no verifier composed in: the port answers and admits nobody
+{ "status": "surface not ready",
+  "reason": "fdc3: requires authentication but no verifier is configured — every agent handshake will be refused" }
+```
+
+Try the third yourself — `npm run bridge -- --Fdc3:AuthRequired=true` — and note what does *not*
+change: the process starts, `/healthz` is happy, `/mcp` works, and only `/readyz` tells you that
+no FDC3 agent will ever connect. That is the configuration that looks secure and is not.
+
+Two states deliberately stay `ready`, and both are worth knowing before you lean on this endpoint.
+An **empty container** is one: under `Transport=openfin` the .NET adapter starts a runtime itself
+and joins the bus, so a bridge with no desks running is genuinely ready — it has a seat and nothing
+to serve. Read `apps` and `launchable` for that question; the verdict answers *"can I reach the
+fabric"*, not *"is anyone home"*.
+
+A **degraded** agent is the other. It is still in every fan-out and
+recovers on its next frame, so it appears in `fdc3Agents` with `"state": "Degraded"` and changes
+nothing about the verdict — a readiness gate that flapped on one slow peer would be worse than no
+gate. Verdict table and rationale: [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
 ## Notable behaviours to demo
 

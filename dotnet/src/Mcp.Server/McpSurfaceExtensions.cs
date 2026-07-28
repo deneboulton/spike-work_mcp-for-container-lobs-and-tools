@@ -369,14 +369,42 @@ public static class McpSurfaceExtensions
 /// The MCP surface's <see cref="IProtocolSurface"/>: maps /mcp and contributes the MCP
 /// slice of /readyz. The host composes the surface through this and never names an MCP type.
 /// </summary>
-internal sealed class McpProtocolSurface(McpSessionRegistry sessions) : IProtocolSurface
+internal sealed class McpProtocolSurface(McpSessionRegistry sessions, BridgeOptions options) : IProtocolSurface
 {
     public string Name => "mcp";
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints) => endpoints.MapMcp("/mcp");
 
-    public void ContributeReadiness(IDictionary<string, object?> readiness) =>
+    public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
+    {
         readiness["mcpSessions"] = sessions.Count;
+        // The limits an operator can actually change, reported as the process is RUNNING with
+        // them rather than as the file they believe they deployed says. Deadlines first, because
+        // every support question about this surface is eventually a question about which clock
+        // ran out.
+        readiness["mcpLimits"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["defaultToolTimeoutMs"] = options.DefaultToolTimeoutMs,
+            ["snapshotTimeoutMs"] = options.SnapshotTimeoutMs,
+            ["samplingTimeoutMs"] = options.SamplingTimeoutMs,
+            ["defaultSamplingMaxTokens"] = options.DefaultSamplingMaxTokens,
+            ["taskApprovalTimeoutMs"] = options.TaskApprovalTimeoutMs,
+            ["taskRetentionMs"] = options.TaskRetentionMs,
+            ["progressThrottleMs"] = options.ProgressThrottleMs,
+            ["logLevel"] = options.McpLogLevel,
+            // Reported so the number is visible, and flagged so nobody goes looking for the knob:
+            // MCP fixes it at 100 (schema.ts CompleteResult: "Must not exceed 100 items").
+            ["maxCompletionValues (spec-fixed)"] = ResourceTemplateCatalog.MaxCompletionValues,
+        };
+
+        // Always ready, and the reasoning matters more than the verdict: zero connected sessions
+        // is the NORMAL state of this surface — the bridge exists to be dialled into, and a
+        // readiness gate that went red whenever no agent happened to be attached would take the
+        // process out of rotation for the exact condition it is waiting to serve. Nothing else in
+        // the MCP surface can be structurally unable to answer: the route is mapped
+        // unconditionally, and an empty capability registry is an honest empty tools/list.
+        return SurfaceReadiness.Ready;
+    }
 }
 
 /// <summary>

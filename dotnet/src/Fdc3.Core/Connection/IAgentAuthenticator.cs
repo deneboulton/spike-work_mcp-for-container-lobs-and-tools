@@ -34,6 +34,18 @@ public interface IAgentAuthenticator
     /// <summary>Drives <c>hello.payload.authRequired</c>, so an agent knows to send a token.</summary>
     bool AuthRequired { get; }
 
+    /// <summary>
+    /// Whether this implementation can actually verify a token — i.e. whether
+    /// <see cref="AuthenticateAsync"/> has any means of saying yes.
+    ///
+    /// A property rather than something inferred from a type test, because it is the readiness
+    /// surface that asks: <c>AuthRequired</c> true with <c>CanVerify</c> false is the fail-closed
+    /// misconfiguration where the bridge advertises authentication, accepts sockets and refuses
+    /// every one of them, and that is a state <c>/readyz</c> must report rather than one an
+    /// operator discovers from someone else's connection logs.
+    /// </summary>
+    bool CanVerify { get; }
+
     /// <summary>The bridge's own token, offered in <c>hello</c>. Null when we cannot prove who we are.</summary>
     string? BridgeAuthToken { get; }
 
@@ -58,6 +70,9 @@ public interface IAgentAuthenticator
 public sealed class DevOpenAgentAuthenticator(Fdc3BridgeOptions options) : IAgentAuthenticator
 {
     public bool AuthRequired => options.AuthRequired;
+
+    /// <summary>Never: this implementation has no keys. See the type doc — that is the point.</summary>
+    public bool CanVerify => false;
 
     public string? BridgeAuthToken => null;
 

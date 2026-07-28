@@ -605,8 +605,58 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     in-memory receive buffer, so the slow-consumer scenario's drops come from the bridge
     out-producing one session's pump rather than from a stalled far end. The stalled-peer form stays
     proven at unit level against a blocking channel.
-  - [ ] **4c — operational surface.** `/readyz` extension, any limits still hard-coded (the FDC3
-    ones are already options-bound with `ValidateOnStart`; the MCP side is not), and the docs.
+  - [x] **4c — operational surface** (done 2026-07-28, live-verified). Closes batch 4 by making the
+    bridge's operational face honest in three places.
+    **Per-agent quotas** — the last two open rows of the design's limits table (`docs/plans`
+    lines 478–486), decided in this batch rather than left as a documented gap: an in-flight
+    ceiling (64) and a fixed-window requests/sec ceiling (200), options-bound with `[Range]` +
+    `ValidateOnStart`, in a new `AgentQuota` owned by `AgentSession`. Both sit at
+    `IntentRequestRouter.HandleAsync` rather than at frame delivery, and the reasoning is in the
+    code: the only OTHER frames an Active agent sends are responses to requests the bridge itself
+    made, so throttling at the frame layer would turn a cooperative peer into an `errorSource`
+    while protecting nothing — and a quota refusal must be *answered* on a matching `requestUuid`,
+    where the frame layer's only remedy is a close, which says "never again" when a quota means
+    "later". State is per **session**, not per agent name, so a reconnect cannot reset an
+    allowance nor a healthy agent inherit a dead session's. Slots are leases released on every
+    path (both `Task.Run` scheduling tokens became `CancellationToken.None` — a pre-cancelled
+    token skips the delegate and would strand one), with a generation counter making late
+    disposals no-ops; a leaked slot would permanently shrink a healthy agent's capacity, which is
+    worse than the DoS it prevents. **The spec has no rate-limit member**, so the refusal is
+    `ResolveError.ResolverUnavailable` — *"if the FDC3 desktop agent implementation is not
+    currently able to handle the request"* — with `ResolverTimeout` ruled out by the spec's own
+    redirect (*"Please use `ResolverUnavailable` instead"*). The resulting deviation is recorded:
+    a quota refusal is wire-indistinguishable from the internal-error path, so the distinguishing
+    sentence goes to a WARNING log and to `requests.rejected{reason}`.
+    **`/readyz` is now a verdict, not a listing.** `IProtocolSurface.ContributeReadiness` returns a
+    `SurfaceReadiness` so a surface can declare itself unable to serve without the host learning
+    its internals; verdicts are `ready`, `draining` (a new `IHostDrainSignal`, checked first — a
+    draining host's dead bus is a consequence, not the cause), `bus disconnected`, and
+    `surface not ready` prefixed with the surface's name. The body reports the **effective**
+    options-bound limits so config drift is visible, with the OpenFin licence key as a boolean and
+    never the key. Degraded agents stay `ready` deliberately: flapping the process out of rotation
+    for one slow peer is worse than the condition.
+    **The remaining hard-coded knobs** are options-bound — `DefaultSamplingMaxTokens`,
+    `HubMaxFrameBytes`, `WebSocketKeepAliveMs` — while `ResourceTemplateCatalog.MaxCompletionValues`
+    stays a `const` with a much louder "spec-fixed, do not bind" doc.
+    The **MCP spec was not vendored** and the batch could not proceed honestly without it:
+    `spec/mcp/2025-11-25/` now holds the normative schema plus the specification prose, 27 files
+    pinned at commit `c4c367f` with per-file blob SHAs and a re-verification command.
+    Review caught three defects, all fixed: the FDC3 surface named itself in a reason the host
+    already prefixes (`"fdc3: fdc3 requires…"` on the wire, with the README documenting a form no
+    run produced — the test now pins the whole string), a `BridgeHost.overrides` doc claiming one
+    scenario where there are two, and a comment cross-referencing the wrong frame-ceiling option.
+    311 xunit + 1 skipped (was 290), 201 vitest + 15 skipped unchanged (no new wire shape),
+    0-warning build.
+    **Live-verified** against a real bridge: all 19 `fdc3-agent` and all 90 `kernel` tests green
+    with quotas active (the defaults never trip the reference agent), `/readyz` returning its full
+    effective-limits body, and `--Fdc3:AuthRequired=true` producing exactly the documented 503
+    while `/healthz` stayed 200. **The live run corrected a claim the docs had made**: under
+    `Transport=openfin` the .NET adapter launches a runtime itself and joins the IAB, so a bridge
+    with no container running reports **ready**, not `bus disconnected` — that verdict catches a
+    runtime that failed to start or a realm mismatch. `/readyz` answers *"can I reach the fabric"*;
+    *"is anyone home"* is `apps`/`launchable`. Docs: PRODUCTION-READINESS (quota section rewritten
+    to the end state, verdict table, the two states that stay `ready`), ARCHITECTURE, FDC3-COVERAGE,
+    README worked example, FLOWS, SPEC-COVERAGE, APP-TEAMS, PRESENTER.
 - [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3
   support the `Context` and `void` arms of `IntentResult` and answer a `Channel` result as
   unsupported. Add the third arm: a handler that returns a **PrivateChannel** as its intent
@@ -678,6 +728,29 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 
 ### Open, still
 
+- [ ] **A capabilities doc: what each component provides** (Dene, 2026-07-28). A searchable
+  component-by-component inventory — for every assembly and package in the repo (`Platform.Core`,
+  `Platform.Hosting`, `Mcp.Core`, `Mcp.Server`, `Fdc3.Core`, `Fdc3.Server`, `McpBridge.Server`, and
+  the TS packages `interop`, `kernel`, `fdc3-agent`, plus the apps), list what it **owns**: the
+  concepts, seams, wire shapes, registries, options and endpoints that live there. The use case is
+  lookup, not narrative — someone asking *"who owns X?"* (raise loop protection, the error
+  vocabulary, the readiness verdict, agent naming, quota admission) should find the answer by
+  searching one file. Plain formatting; a heading per component and a flat list under it is enough.
+  **Not happy-path only**: each component states its failure modes, what it refuses and how it says
+  so, what it deliberately does NOT own (with a pointer to who does), and its known gaps and
+  deviations — the boundaries and the negatives are the part that makes it worth searching, and the
+  part ARCHITECTURE.md's prose currently buries. Keep it distinct from `ARCHITECTURE.md` (why the
+  design is shaped this way) and `docs/SPEC-COVERAGE.md` / `docs/FDC3-COVERAGE.md` (what of each
+  spec is implemented); this one answers *where does a thing live*. Should be checked against the
+  code when a component's surface changes.
+- [ ] **A `required`-member payload throws instead of answering `MalformedMessage`** (found
+  2026-07-28 by batch 4c). `IntentRequestRouter.HandleAsync` binds request payloads with
+  `System.Text.Json`, which **throws** on a missing `required` member rather than returning null —
+  so the `payload is null` malformed branches are near-dead code, and the exception escapes through
+  `DeliverAsync` to the socket handler. An agent that omits a required member gets no
+  `BridgingError.MalformedMessage` response, which is the one the spec asks for. Fix: bind
+  defensively at that entry and answer on the malformed path; `AgentQuotaTests` currently documents
+  the throwing behaviour with `Assert.ThrowsAny` and should flip to asserting the response.
 - [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
   output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
   our registration wire says what a handler returns — so today the bridge leaves it unset and a

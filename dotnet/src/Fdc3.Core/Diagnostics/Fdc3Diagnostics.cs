@@ -65,6 +65,21 @@ public static class ConnectionRejectReasons
     public const string HandshakeTimeout = "handshake_timeout";
 }
 
+/// <summary>
+/// Why an agent's own request was refused admission — the <see cref="DiagnosticTags.Reason"/>
+/// vocabulary for <c>mcpbridge.fdc3.requests.rejected</c>. Distinct from
+/// <see cref="ConnectionRejectReasons"/> on purpose: those end a socket, these end a request and
+/// leave the agent connected and welcome to try again.
+/// </summary>
+public static class RequestRejectReasons
+{
+    /// <summary>The agent already held <c>Fdc3:MaxInFlightRequestsPerAgent</c> requests.</summary>
+    public const string InFlightLimit = "in_flight_limit";
+
+    /// <summary>The agent had spent <c>Fdc3:MaxRequestsPerSecondPerAgent</c> for the current second.</summary>
+    public const string RateLimit = "rate_limit";
+}
+
 /// <summary>Why a peer failed to contribute to a fan-out or a forwarded raise.</summary>
 public static class PeerFailureReasons
 {
@@ -130,6 +145,26 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
         "mcpbridge.fdc3.requests.active",
         unit: "{request}",
         description: "Intent-surface requests currently being answered, by direction and operation.");
+
+    /// <summary>
+    /// Requests refused admission by a per-agent quota, tagged by operation and
+    /// <see cref="RequestRejectReasons"/>. This is the load-shedding signal: read against
+    /// <see cref="RequestsActive"/> it says whether the bridge is at its ceilings or merely busy.
+    ///
+    /// Deliberately NOT tagged with the agent name, unlike most instruments here. The agent name
+    /// is caller-supplied and its value set is unbounded (the known cardinality gap recorded in
+    /// docs/PRODUCTION-READINESS.md), and this is precisely the instrument an abusive client
+    /// drives hardest — an agent that reconnects under a fresh name on every rejection would mint
+    /// a fresh series per attempt and burn the meter's cardinality budget with the very behaviour
+    /// the quota exists to shed. So the counter answers "is a ceiling firing, and which one"; the
+    /// WARNING log at the rejection site names the offender, once per rejection, where an
+    /// unbounded string is free.
+    /// </summary>
+    public Counter<long> RequestsRejected { get; } = platform.Meter.CreateCounter<long>(
+        "mcpbridge.fdc3.requests.rejected",
+        unit: "{request}",
+        description: "Socket-origin intent requests refused by a per-agent quota, by operation and reason. "
+            + "Not tagged by agent (unbounded cardinality) — the rejection log names the agent.");
 
     /// <summary>End-to-end raise latency, tagged by direction, target (local/remote) and outcome.</summary>
     public Histogram<double> RaiseDuration { get; } = platform.Meter.CreateHistogram<double>(
@@ -224,6 +259,11 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
             _ => "unresponsive",
         }));
     }
+
+    public void RequestRejected(string operation, string reason) =>
+        RequestsRejected.Add(1,
+            new KeyValuePair<string, object?>(DiagnosticTags.Operation, operation),
+            new KeyValuePair<string, object?>(DiagnosticTags.Reason, reason));
 
     public void OutboundDropped(string agent) =>
         OutboundDrops.Add(1, new KeyValuePair<string, object?>(DiagnosticTags.Agent, agent));

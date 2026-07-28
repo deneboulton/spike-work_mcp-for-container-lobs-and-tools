@@ -115,6 +115,8 @@ public sealed class AgentSession : IAsyncDisposable
         _lastSeen = time.GetUtcNow();
         StateEnteredAt = _lastSeen;
 
+        Quota = new AgentQuota(options.MaxInFlightRequestsPerAgent, options.MaxRequestsPerSecondPerAgent, time);
+
         _queueDepth = options.OutboundQueueDepth;
         _outbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(new BoundedChannelOptions(options.OutboundQueueDepth)
         {
@@ -132,6 +134,14 @@ public sealed class AgentSession : IAsyncDisposable
 
     /// <summary>Our handle for this socket. Not the agent's name — that does not exist until step 6.</summary>
     public string SessionId { get; }
+
+    /// <summary>
+    /// This session's admission control (in-flight and rate ceilings). Owned by the session
+    /// rather than by the router, because the thing being bounded is one agent's share of the
+    /// bridge and the session IS the agent for as long as it is connected — which also means the
+    /// capacity is returned by the same teardown that returns everything else it held.
+    /// </summary>
+    public AgentQuota Quota { get; }
 
     /// <summary>
     /// The name the BRIDGE assigned, available only from <see cref="AgentConnectionState.Active"/>
@@ -395,6 +405,11 @@ public sealed class AgentSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        // Return the admission capacity before anything else: background tasks admitted on this
+        // session may still be unwinding, and their leases will be disposed after this point.
+        // ReleaseAll makes those late disposals no-ops (see AgentQuota's generation counter), so
+        // the counter cannot be driven negative by a teardown racing a request's finally.
+        Quota.ReleaseAll();
         _outbound.Writer.TryComplete();
         await _cts.CancelAsync().ConfigureAwait(false);
         try

@@ -1,0 +1,145 @@
+{
+  "spec": "Model Context Protocol",
+  "revision": "2025-11-25",
+  "source": "https://github.com/modelcontextprotocol/modelcontextprotocol",
+  "commit": "c4c367f9f58296a7053f5c78a52fd02bfbb56a49",
+  "retrieved": "2026-07-28",
+  "note": "Verbatim copies of the 2025-11-25 revision: the normative JSON Schema and TypeScript source of truth (schema/2025-11-25/) and the specification prose (docs/specification/2025-11-25/). Every file verified byte-for-byte against its git blob SHA at vendoring time.",
+  "files": [
+    {
+      "path": "docs/specification/2025-11-25/architecture/index.mdx",
+      "size": 5747,
+      "sha": "b97bdb157a9252db329baad21db95622d8b5c298"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/authorization.mdx",
+      "size": 41367,
+      "sha": "fdab66ff6f4675446ec4c937f0211477d7593c37"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/index.mdx",
+      "size": 10943,
+      "sha": "11c6fb758de795fce221f8f0bc13c8fff8a8355d"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/lifecycle.mdx",
+      "size": 9442,
+      "sha": "027b9eddc1360b34192e12c95fcb7042f66b1afd"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/transports.mdx",
+      "size": 15986,
+      "sha": "97b9de42c98d5a168243608febcf370a547b2d34"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/utilities/cancellation.mdx",
+      "size": 2722,
+      "sha": "1ac449d5f3be876d233eb1dfa52d2872e85b3f44"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/utilities/ping.mdx",
+      "size": 1579,
+      "sha": "a5e6981d7cbe7f91d9494c2742a36206a5aa6ce8"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/utilities/progress.mdx",
+      "size": 3088,
+      "sha": "cb5f887fcb1a1f18ff1ea25fd50e5ec0295d343e"
+    },
+    {
+      "path": "docs/specification/2025-11-25/basic/utilities/tasks.mdx",
+      "size": 35943,
+      "sha": "df2005b207ff29b00ca16ebb29813a710c29221c"
+    },
+    {
+      "path": "docs/specification/2025-11-25/changelog.mdx",
+      "size": 5262,
+      "sha": "318e50fcc7b48593976b67a5b2dcd9c3226e321e"
+    },
+    {
+      "path": "docs/specification/2025-11-25/client/elicitation.mdx",
+      "size": 30503,
+      "sha": "d38ca265b96a591bb15a846b6aa6db12c08748e3"
+    },
+    {
+      "path": "docs/specification/2025-11-25/client/roots.mdx",
+      "size": 4138,
+      "sha": "c01206e322dc8b24c5b83f07b89edd61d7ee4c4f"
+    },
+    {
+      "path": "docs/specification/2025-11-25/client/sampling.mdx",
+      "size": 17525,
+      "sha": "d005a2c20b7efae5802468b9e372fb3362220170"
+    },
+    {
+      "path": "docs/specification/2025-11-25/index.mdx",
+      "size": 5419,
+      "sha": "c87c4facc82637943bc62435a9e19fb7c8be73de"
+    },
+    {
+      "path": "docs/specification/2025-11-25/schema.mdx",
+      "size": 456602,
+      "sha": "45f2e2dff70766c2380b245a03bd3fbf9f8d77a0"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/index.mdx",
+      "size": 1593,
+      "sha": "73de4455d95fc9a44438299d875d7f8aaf587ff3"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/prompts.mdx",
+      "size": 6781,
+      "sha": "354c6213b285f07824e990097ac6814d41f56b23"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/resource-picker.png",
+      "size": 14244,
+      "sha": "341174fd31b8d4d00de296e5f0f8b17277425775"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/resources.mdx",
+      "size": 9760,
+      "sha": "8f8341c1b974de227a6380cdbaef2c79b1033912"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/slash-command.png",
+      "size": 7023,
+      "sha": "5afacf78d4f2993e59fc8e9130db43bd167e3343"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/tools.mdx",
+      "size": 13629,
+      "sha": "66512fa45b74f05eefb20f3821b481f3a4f702d8"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/utilities/completion.mdx",
+      "size": 4797,
+      "sha": "c0c66a6c13a67cf78e5d3f76280604e3de806586"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/utilities/logging.mdx",
+      "size": 3785,
+      "sha": "2722ec4341339cf8a6eab3afbb32c827cc347742"
+    },
+    {
+      "path": "docs/specification/2025-11-25/server/utilities/pagination.mdx",
+      "size": 2386,
+      "sha": "2f159f999f24866df45431ac3b94cf05d1687f27"
+    },
+    {
+      "path": "schema/2025-11-25/schema.json",
+      "size": 174323,
+      "sha": "c722dd45ba83610bec2b3f576a7658d5d6dc1553"
+    },
+    {
+      "path": "schema/2025-11-25/schema.mdx",
+      "size": 2316,
+      "sha": "593dabc4b6ed29020cf78d29546d0b131da64415"
+    },
+    {
+      "path": "schema/2025-11-25/schema.ts",
+      "size": 66671,
+      "sha": "850a083fa228bf40af6feca42e23fd26342d3c59"
+    }
+  ]
+}
