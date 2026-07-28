@@ -132,19 +132,24 @@ desk's own FDC3 2.0 handle:
   'zenith' })` returns an `IntentResolution` whose `source` is
   `{ appId: "zenith-charts", instanceId: "chart-1", desktopAgent: "zenith" }` with `intent:
   "ViewChart"`, and the remote handler runs — the external agent logs the raise and answers.
-- **`getResult()` does NOT settle.** This is the gap the assumption warned about, now confirmed
-  rather than suspected. OpenFin builds the resolution's `getResult()` from its own intent-result
-  plumbing, which is keyed on a **local intent listener**; a remote raise deliberately returns
-  before `setIntentTarget` is reached, so nothing ever settles that promise and an awaiting desk
-  hangs. The remote result IS present — it rides the broker's return value and appears as
-  `resolution.result` — but reaching it requires knowing to look there, which is not FDC3.
+- **`getResult()` settles, through a proxy listener.** The run established what the type
+  declarations could not: OpenFin builds the resolution's `getResult()` from its own intent-result
+  plumbing, and that plumbing is keyed on a **local intent listener** — which a remote app, having
+  no window in this container, cannot be. So the kernel fronts it: the broker holds an interop
+  client to its own broker, registers a proxy intent listener per intent name, targets the answered
+  raise at the kernel's own identity, and returns the relayed remote result from that listener.
+  Concurrent raises of the same intent are correlated by a token the broker stamps on the *copy* of
+  the context it targets (FDC3's base context schema is explicitly `"additionalProperties": true`,
+  and the copy is delivered to nothing but the kernel's own listener), so the intent name — which
+  concurrent raises share — is never load-bearing.
 
-So the direction works end to end for discovery and delivery, and the **result leg is incomplete
-under OpenFin specifically**. The honest fix is to give the runtime something local to settle
-against rather than to teach desks a non-standard accessor; tracked in
-[PRODUCTION-READINESS.md](PRODUCTION-READINESS.md). Nothing about the bridge, the wire or the
-peer's behaviour is implicated — the same raise over the bus link returns both phases correctly
-(`packages/kernel/test/remoteIntents.live.test.ts`).
+So the direction works end to end: discovery, delivery and the result leg. A desk uses plain FDC3
+throughout and cannot tell a remote provider from a container one — which is the point, since a
+private accessor on the resolution would have made container apps non-portable FDC3 clients. One
+deviation remains on the failure path: a remote raise that fails **after** resolution
+(`errorPhase: 'result'`, which FDC3 would surface on `getResult()`) rejects `raiseIntent` instead,
+because a failed answer carries no `IntentResolution` to hand back and `source.instanceId` MUST be
+set. The FDC3 error literal is preserved either way.
 
 ## Why raising at a container app needs no app-side change
 

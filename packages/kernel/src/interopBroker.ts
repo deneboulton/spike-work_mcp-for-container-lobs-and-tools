@@ -35,6 +35,9 @@
 import type {
   Fdc3AppIntent,
   Fdc3AppMetadata,
+  Fdc3Context,
+  Fdc3Listener,
+  Fdc3Subset,
   RemoteFindIntent,
   RemoteFindIntentResponse,
   RemoteFindIntentsByContext,
@@ -42,10 +45,65 @@ import type {
   RemoteRaiseIntent,
   RemoteRaiseIntentResponse,
 } from '@platform/interop';
-import { RemoteIntentMessageTypes } from '@platform/interop';
+import { attachNativeFdc3, getOpenFin, RemoteIntentMessageTypes } from '@platform/interop';
 
 /** The bridge's default name for the container's own Desktop Agent (`Fdc3:ContainerAgentName`). */
 export const DEFAULT_CONTAINER_AGENT_NAME = 'openfin-container';
+
+/**
+ * The reserved context field that correlates one remote raise as it passes through the runtime.
+ *
+ * A raise arrives at `handleFiredIntent` and comes back — moments later, through machinery we do
+ * not control — at the proxy intent listener. Nothing the runtime carries between those two points
+ * identifies WHICH raise it is: the intent name is shared by every concurrent raise of the same
+ * intent, and the listener's `source` metadata names the raiser, not the raise. So the broker
+ * stamps its own token onto the context it hands `setIntentTarget`, and the proxy listener reads it
+ * back. FDC3's base context schema is explicitly open (`context.schema.json`: `"additionalProperties":
+ * true`), and this stamped copy is delivered ONLY to the kernel's own listener — `setIntentTarget`
+ * is documented as naming the single recipient ("used to tell the InteropBroker which application
+ * should receive the intent when it is ready", `InteropBroker.d.ts`) — so the raiser's context object
+ * is never mutated and no app ever sees the field.
+ */
+const REMOTE_RAISE_TOKEN = 'platform.remoteRaiseToken';
+
+/**
+ * FDC3's explicit "lack of context" type, used when a raise carried no context at all
+ * (`spec/fdc3/v2.2.3/…/context/nothing.schema.json`: *"Raising an intent without context"*). The
+ * token has to ride SOMETHING context-shaped, and a bare `{ token }` object would be an FDC3
+ * context with no `type` — invalid, and the container's fabric drops those.
+ */
+const NOTHING_CONTEXT_TYPE = 'fdc3.nothing';
+
+/**
+ * How long a remote answer waits to be claimed by the proxy listener before it is swept.
+ *
+ * The runtime normally delivers within milliseconds of `setIntentTarget`; this bound exists so a
+ * delivery that never happens (the target window died, the runtime dropped it) costs one map entry
+ * for a while rather than for the lifetime of the container.
+ */
+const PROXY_DELIVERY_WINDOW_MS = 30_000;
+
+/** The sliver of `fin` that carries this window's own identity — the target a proxied raise uses. */
+interface FinSelf {
+  me?: { uuid?: unknown; name?: unknown };
+}
+
+/**
+ * Read the kernel window's identity from the runtime. Absent off-container (dev browser, vitest),
+ * which is the signal to skip the proxy entirely and leave the broker on its degraded path.
+ */
+function selfIdentity(): { uuid: string; name?: string } | undefined {
+  const me = (getOpenFin() as unknown as FinSelf | undefined)?.me;
+  if (typeof me?.uuid !== 'string' || me.uuid.length === 0) return undefined;
+  return { uuid: me.uuid, ...(typeof me.name === 'string' && me.name.length > 0 ? { name: me.name } : {}) };
+}
+
+/** A remote raise that has already answered, parked until the runtime delivers it to the proxy. */
+interface ProxiedRaise {
+  /** The remote `IntentResult.context`, or `undefined` for the void arm. */
+  result: Fdc3Context | undefined;
+  sweep: ReturnType<typeof setTimeout>;
+}
 
 /**
  * Everything the broker needs from outside itself. Two families:
@@ -124,6 +182,22 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
   // work of our own, so this resolves immediately with the subclass instance.
   return (InteropBroker: any): Promise<any> => {
     class KernelInteropBroker extends InteropBroker {
+      /** Remote answers awaiting collection by the proxy listener, keyed by {@link REMOTE_RAISE_TOKEN}. */
+      private readonly proxiedRaises = new Map<string, ProxiedRaise>();
+
+      /** One proxy intent listener per intent NAME, memoised — see {@link proxyListener}. */
+      private readonly proxyListeners = new Map<string, Promise<Fdc3Listener | undefined>>();
+
+      /** The kernel's own FDC3 handle, attached once on the first remote raise. */
+      private proxyFdc3: Promise<Fdc3Subset | undefined> | undefined;
+
+      /**
+       * Token source. A plain counter is enough because this map has exactly one writer and one
+       * reader, both in this process: the token never crosses a wire, so it needs to be unique
+       * among live raises, not unguessable.
+       */
+      private raiseSeq = 0;
+
       /**
        * `findIntent` for a container app: the container's own apps AND every app the connected
        * Desktop Agents front, as one answer.
@@ -215,10 +289,11 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
             `→ target=${JSON.stringify(target ?? null)}`,
         );
 
-        // A target naming ANOTHER Desktop Agent leaves the container entirely: there is no local
-        // listener to set, so this branch returns before setIntentTarget is ever reached. Naming
-        // our own agent is treated as local, which is what makes the third addressing level
-        // (`desktopAgent`) free for container apps to use uniformly.
+        // A target naming ANOTHER Desktop Agent leaves the container entirely: the work is done by
+        // the bridge, and the only thing still set locally is the kernel's own proxy listener, so
+        // the runtime has a handler to settle `getResult()` from. Naming our own agent is treated
+        // as local, which is what makes the third addressing level (`desktopAgent`) free for
+        // container apps to use uniformly.
         if (targetAgent && targetAgent !== containerAgent) {
           return await this.raiseRemote(intent, explicitAppId, targetAgent, clientIdentity);
         }
@@ -237,14 +312,23 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
 
         // Our OpenFin manifests set uuid === appId, and a classic-app connection's primary
         // identity `name` equals its uuid — so { uuid: appId, name: appId } addresses the app's
-        // real intent listener. Some runtimes reject the paired shape; fall back to { uuid }.
-        try {
-          await super.setIntentTarget(intent, { uuid: appId, name: appId });
-        } catch (err) {
-          activity(`setIntentTarget({uuid,name}) failed for ${appId} (${String(err)}); retrying {uuid}`);
-          await super.setIntentTarget(intent, { uuid: appId });
-        }
+        // real intent listener.
+        await this.targetIntent(intent, { uuid: appId, name: appId });
         return { source: { appId } };
+      }
+
+      /**
+       * Point the runtime at the entity that will handle this intent. Some runtimes reject the
+       * paired `{uuid,name}` shape, so the fallback to `{uuid}` alone is part of the contract for
+       * every caller — a container app on the local path and the kernel's own proxy alike.
+       */
+      private async targetIntent(intent: unknown, identity: { uuid: string; name?: string }): Promise<void> {
+        try {
+          await super.setIntentTarget(intent, identity);
+        } catch (err) {
+          activity(`setIntentTarget({uuid,name}) failed for ${identity.uuid} (${String(err)}); retrying {uuid}`);
+          await super.setIntentTarget(intent, { uuid: identity.uuid });
+        }
       }
 
       /**
@@ -252,10 +336,16 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
        * agent's socket and relays the answer back.
        *
        * Both phases arrive together (the bus settles once — see the collapse note in
-       * `packages/interop/src/protocol/fdc3Remote.ts`), so the resolution and the result are
-       * returned as one object. A failure is thrown with the FDC3 error LITERAL as the message,
-       * because that literal is what an FDC3 caller branches on — the ordinary rejection contract
-       * of `fdc3.raiseIntent`, preserved across a hop it never sees.
+       * `packages/interop/src/protocol/fdc3Remote.ts`), and they then part company again: the
+       * resolution is returned, and the result is handed to the proxy listener that settles
+       * `getResult()` ({@link proxyRemoteResult}).
+       *
+       * A failure is thrown with the FDC3 error LITERAL as the message, because that literal is
+       * what an FDC3 caller branches on — the ordinary rejection contract of `fdc3.raiseIntent`,
+       * preserved across a hop it never sees. It surfaces on the raise even when it happened in the
+       * RESULT phase (`errorPhase: 'result'`, which FDC3 would put on `getResult()`): a failed
+       * answer carries no `IntentResolution` to hand back, so there is nothing to build a
+       * resolution from and rejecting the raise is the only honest reading left.
        */
       private async raiseRemote(intent: any, appId: string | undefined, targetAgent: string, clientIdentity: any): Promise<unknown> {
         if (!hooks?.raiseRemoteIntent) {
@@ -282,24 +372,163 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
           activity(`remote raise of '${intent?.name}' at ${appId}@${targetAgent} failed: ${answer.error} (${answer.errorDetail ?? ''})`);
           throw new Error(answer.error);
         }
+        // The answer is in hand, so the raise now takes the ONE hop that makes it look local to the
+        // runtime: it is handed to the kernel's proxy listener, whose return value is what settles
+        // the raising desk's `getResult()`.
+        await this.proxyRemoteResult(intent, answer.result?.context);
+
         // `source` follows the shape the local branch returns, so a caller that only reads
         // `source.appId` cannot tell the two planes apart — and the live container run confirmed
         // OpenFin builds a correct IntentResolution from it (right appId, instanceId and
-        // desktopAgent), with the remote handler reached.
-        //
-        // `result` is the extra, and it is where this is INCOMPLETE under OpenFin. The runtime
-        // settles `IntentResolution.getResult()` from intent-result plumbing keyed on a LOCAL
-        // intent listener; this branch returns before `setIntentTarget` is reached, so nothing
-        // ever settles it and a desk that awaits `getResult()` hangs. The value below is reachable
-        // as `resolution.result`, but that is not where FDC3 says to look. Confirmed live
-        // 2026-07-27; the fix is a kernel-owned proxy listener that fronts the remote app for the
-        // duration of the raise, so the runtime has something local to settle against — never a
-        // private accessor taught to desks. See docs/PRODUCTION-READINESS.md.
+        // desktopAgent), with the remote handler reached. Nothing non-standard is added to it: the
+        // result reaches the desk through `getResult()`, the only place FDC3 says to look.
         return {
           source: answer.resolution?.source ?? { appId, desktopAgent: targetAgent },
           intent: intent?.name,
-          result: answer.result?.context,
         };
+      }
+
+      /**
+       * The proxy hop. The remote app has no window in this container, so the runtime has no local
+       * intent listener to key its result plumbing on — which is exactly why a remote raise's
+       * `getResult()` used to hang (confirmed live 2026-07-27). The kernel therefore fronts the
+       * remote app itself: it connects an interop client to its OWN broker, registers an intent
+       * listener there, and targets the raise at that listener. The listener returns the remote
+       * result as its own, and the runtime settles the desk's `getResult()` from it — so a remote
+       * raise is indistinguishable from a local one to the desk, which is the whole promise.
+       *
+       * The raise is ALREADY answered by the time we get here, deliberately. Doing the remote work
+       * first buys two things: the `IntentResolution` we return can carry the remote instance's own
+       * `source` (the spec is emphatic that `source.instanceId` MUST be set — a resolution built
+       * before the answer exists could not have one), and the proxy handler never has to run async
+       * work of its own, so no assumption is needed about when the runtime delivers relative to
+       * `setIntentTarget` resolving.
+       *
+       * Degradation is total and silent: off-container, or on a runtime that gives us no FDC3
+       * handle, the raise still succeeds and still returns its resolution — only `getResult()` goes
+       * back to hanging, which is strictly what happened before the proxy existed.
+       *
+       * Three ASSUMPTIONS about the runtime live here, none of them stated in the adapter's own
+       * declarations (`setIntentTarget` is `@experimental` and returns `Promise<void>`): that the
+       * runtime delivers the intent OBJECT passed to `setIntentTarget` rather than a copy it kept
+       * from `handleFiredIntent`, so the stamp survives; that a client connected from the kernel
+       * window is addressable by the kernel's own identity; and that an intent handler's return
+       * value is what settles the raiser's `getResult()` — the same mechanism a container app's
+       * handler already relies on. Only a live container run can confirm them, and each fails
+       * safe: a wrong assumption costs an unsettled `getResult()`, never a wrong result.
+       */
+      private async proxyRemoteResult(intent: any, result: Fdc3Context | undefined): Promise<void> {
+        const name: string | undefined = intent?.name;
+        const me = selfIdentity();
+        if (!name || !me) return;
+        const listener = await this.proxyListener(name);
+        if (!listener) {
+          // On-container (we have an identity) a missing proxy is a degradation an operator needs
+          // to see: the raise still resolves, so the only symptom is a `getResult()` that never
+          // settles — the least diagnosable failure there is if it happens silently.
+          activity(`no proxy listener for '${name}' — the raise resolves but getResult() will not settle`);
+          return;
+        }
+
+        this.raiseSeq += 1;
+        const token = `remote-raise-${this.raiseSeq}`;
+        this.proxiedRaises.set(token, {
+          result,
+          sweep: setTimeout(() => this.proxiedRaises.delete(token), PROXY_DELIVERY_WINDOW_MS),
+        });
+
+        // The stamped context is a COPY: the raiser's own object is never touched, and this copy
+        // travels only as far as the kernel's own listener.
+        const stamped = {
+          ...intent,
+          context: { ...(intent?.context ?? { type: NOTHING_CONTEXT_TYPE }), [REMOTE_RAISE_TOKEN]: token },
+        };
+        try {
+          await this.targetIntent(stamped, me);
+        } catch (err) {
+          // Nothing will ever claim the entry, so release it now rather than waiting for the sweep.
+          this.claim(token);
+          activity(`proxy delivery of '${name}' failed (${String(err)}) — getResult() will not settle for this raise`);
+        }
+      }
+
+      /**
+       * The proxy listener for one intent NAME, registered at most once and reused for the life of
+       * the broker. Per-name rather than per-broker because `addIntentListener` is keyed on the
+       * name — there is no wildcard form in the FDC3 API — and per-name rather than per-raise
+       * because a listener is a resource: registering one per raise would leak one subscription per
+       * raise, and concurrent raises of the same intent are separated by the token, not by having a
+       * listener each.
+       *
+       * EVERY failure to register is memo-busted so the next raise retries, and the distinction
+       * matters more than it looks: `attachNativeFdc3` never throws — it collapses a missing
+       * `fin.Interop`, a `connectSync` that hangs past its 3s timeout, and a handle-less client all
+       * into `undefined`. So the busy-runtime case, the one most likely to be transient, is exactly
+       * the one that arrives as a quiet `undefined` rather than as an exception. Memoising that
+       * would strand every remote raise for the life of the window on a single unlucky moment
+       * during boot.
+       */
+      private proxyListener(intent: string): Promise<Fdc3Listener | undefined> {
+        let pending = this.proxyListeners.get(intent);
+        if (!pending) {
+          pending = this.registerProxyListener(intent);
+          this.proxyListeners.set(intent, pending);
+        }
+        return pending;
+      }
+
+      private async registerProxyListener(intent: string): Promise<Fdc3Listener | undefined> {
+        // `attachNativeFdc3` never throws and answers `undefined` whenever there is no native
+        // fabric, so a kernel outside OpenFin simply never gets a proxy. It is attached lazily
+        // rather than in the constructor because the broker is constructed DURING
+        // `fin.Platform.init` — connecting a client to a broker that is still being installed is a
+        // race we have no need to run, since nothing can raise an intent before init returns.
+        const me = selfIdentity();
+        if (!me) return undefined;
+        this.proxyFdc3 ??= attachNativeFdc3(me.uuid).then((native) => native?.fdc3);
+        const fdc3 = await this.proxyFdc3;
+        if (!fdc3) {
+          // Both memos, not just this listener's: a settled `Promise<undefined>` under `??=` is
+          // never re-evaluated, so leaving it would make one failed attach permanent. Retrying is
+          // cheap off-container — `attachNativeFdc3` short-circuits on `isOpenFin()` with no
+          // timeout — so there is nothing to protect by remembering the failure.
+          this.proxyFdc3 = undefined;
+          this.proxyListeners.delete(intent);
+          return undefined;
+        }
+        try {
+          return await fdc3.addIntentListener(intent, (context) => this.claimProxiedResult(intent, context));
+        } catch (err) {
+          activity(`proxy intent listener for '${intent}' could not be registered (${String(err)})`);
+          this.proxyListeners.delete(intent);
+          return undefined;
+        }
+      }
+
+      /**
+       * The proxy listener's handler: hand back the remote result this delivery correlates to.
+       * Returning it is the whole point — the runtime settles the raising desk's `getResult()` from
+       * an intent handler's return value, and this is the local handler it was missing.
+       */
+      private claimProxiedResult(intent: string, context: unknown): Fdc3Context | undefined {
+        const token = (context as Record<string, unknown> | undefined)?.[REMOTE_RAISE_TOKEN];
+        const claimed = typeof token === 'string' ? this.claim(token) : undefined;
+        if (!claimed) {
+          // Either a delivery arrived after its sweep, or something other than a proxied raise was
+          // targeted at the kernel. Throwing is the honest answer: an intent listener that returns
+          // nothing would silently look like a void result.
+          throw new Error(`no remote answer is waiting for this '${intent}' delivery`);
+        }
+        return claimed.result;
+      }
+
+      /** Take an entry out of the parked set exactly once, cancelling its sweep. */
+      private claim(token: string): ProxiedRaise | undefined {
+        const entry = this.proxiedRaises.get(token);
+        if (!entry) return undefined;
+        this.proxiedRaises.delete(token);
+        clearTimeout(entry.sweep);
+        return entry;
       }
     }
     return Promise.resolve(new KernelInteropBroker());

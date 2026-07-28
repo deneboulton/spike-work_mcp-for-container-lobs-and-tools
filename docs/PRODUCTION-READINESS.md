@@ -44,22 +44,25 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   to `ResolveError.IntentDeliveryFailed` (least-wrong). Revisit when attested-registration refusals
   become reachable for remote agents. Comment: `dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`.
 
-### A remote raise's `getResult()` never settles under OpenFin
+### A LOCAL raise's `getResult()` does not settle either — and predates the remote work
 
-- **Confirmed live, 2026-07-27**, in the real container: a desk's `fdc3.raiseIntent` at a remote
-  app resolves correctly (right `source`, right `instanceId`, right `desktopAgent`) and the remote
-  handler runs and answers — but `IntentResolution.getResult()` hangs. OpenFin settles that promise
-  from intent-result plumbing keyed on a **local intent listener**, and the remote branch of
-  `handleFiredIntent` deliberately returns before `setIntentTarget` is reached, so there is nothing
-  to settle it. The result is not lost: it rides the broker's return value and is reachable as
-  `resolution.result`.
-- **Why it is not a bridge bug:** the identical raise over `platform/fdc3/remote` returns both
-  phases correctly (`packages/kernel/test/remoteIntents.live.test.ts`). The gap is entirely in how
-  a broker answer maps onto the runtime's FDC3 result path.
-- **Production:** give the runtime something local to settle against — a kernel-owned proxy
-  listener that fronts the remote app for the duration of the raise — rather than teaching desks a
-  private accessor, which would make container apps non-portable FDC3 clients. Comment:
-  `KernelInteropBroker.raiseRemote` in `packages/kernel/src/interopBroker.ts`.
+- **Measured, 2026-07-28**, in the real container and confirmed against a stashed baseline (so it
+  is not fallout from the remote path): a desk raising `CreateFxOrder` at a *container* app with a
+  valid payload resolves correctly (`source.appId` right) but its `IntentResolution.getResult()`
+  times out. The remote path, now that it goes through the kernel's proxy listener, is the only one
+  where `getResult()` works — an asymmetry that will surprise anyone who assumes local is the
+  simpler case.
+- **Why:** a desk's intent handlers are registered on the platform's **bus plane**, and the native
+  listener the container attaches is what OpenFin would settle `getResult()` from. The container
+  path returns the handler's result over the bus to the raiser that asked *there*; nothing feeds it
+  back into the runtime's own intent-result plumbing.
+- **Impact today:** none for the demo's own flows — the MCP surface and the platform API both take
+  the bus answer, and no in-repo app awaits a native `getResult()`. It matters for a real desk
+  written against plain FDC3, which is exactly the audience the projection is for.
+- **Production:** have the container's native intent listener return the handler's result, so the
+  local path settles the same way the proxied remote one now does. Tracked as its own item in
+  TASKS.md rather than folded into the FDC3 batches — it is a container-integration fix, not a
+  bridge one.
 
 ### The container's agent name is configured in two places
 

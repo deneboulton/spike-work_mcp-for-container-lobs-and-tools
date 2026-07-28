@@ -491,11 +491,33 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     look. Not a bridge or wire fault — the same raise over the bus link returns both phases. Fix
     (its own item below): a kernel-owned proxy listener fronting the remote app for the duration of
     the raise, never a private accessor taught to desks.
-  - [ ] **3d — settle `getResult()` for a remote raise under OpenFin.** The one gap the live run
-    found. A kernel-owned transient intent listener stands in for the remote app so
-    `setIntentTarget` has something local to resolve against, and the relayed remote result settles
-    it — making a remote raise indistinguishable from a local one to the raising desk, which is the
-    whole promise of the projection. Needs a live container run to close, same as 3c.
+  - [x] **3d — `getResult()` settles for a remote raise** (done 2026-07-28, live-verified). The
+    kernel's broker holds an interop client to its own broker and registers a **proxy intent
+    listener**: a remote-targeted raise is answered over the bridge first, then targeted at the
+    kernel's own identity via `setIntentTarget`, and the proxy listener returns the relayed remote
+    result — which is what OpenFin settles the raising desk's `getResult()` from. Answering before
+    targeting is deliberate: the `IntentResolution` can then carry the remote instance's real
+    `source.instanceId`, which the spec requires. Concurrent raises of the same intent are
+    correlated by a token stamped on the *copy* of the context handed to `setIntentTarget` (base
+    `context.schema.json` is `"additionalProperties": true`, and that copy reaches nothing but the
+    kernel's own listener), so the shared intent name is never load-bearing. The non-standard
+    `result` key is gone from the resolution — `getResult()` is the only route, as FDC3 says.
+    **Live under OpenFin:** `getResult()` returns the remote handler's actual payload; four
+    concurrent same-intent raises each got their own correct result; a rejecting remote handler
+    surfaces `IntentHandlerRejected` and an unconnected agent `DesktopAgentNotFound`; the local
+    raise path is unchanged (verified against a stashed baseline). 209 vitest (+4) + 246 xunit.
+    Remaining deviation, recorded in FDC3-COVERAGE: a post-resolution remote failure rejects
+    `raiseIntent` rather than `getResult()`, because a failed answer carries no `IntentResolution`
+    to hand back and `source.instanceId` MUST be set.
+- [ ] **A local raise's `getResult()` does not settle** (found 2026-07-28 while verifying 3d;
+  **predates all FDC3 work** — confirmed against a stashed baseline, so it is not fallout from the
+  remote path). A desk raising at a *container* app resolves correctly but its
+  `IntentResolution.getResult()` times out, because a desk's handlers live on the bus plane and
+  nothing feeds the handler's result back into the runtime's own intent-result plumbing. Harmless
+  for every in-repo flow (MCP and the platform API both take the bus answer) and invisible until
+  now, but it means the remote path is currently the *only* one where `getResult()` works — an
+  asymmetry a real FDC3-native desk would trip over. Fix: have the container's native intent
+  listener return the handler's result. Container-integration work, not a bridge batch.
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because

@@ -220,10 +220,11 @@ client.registerIntentTool({
 > `desktopAgent`). Raise at one by naming it —
 > `fdc3.raiseIntent(intent, context, { appId, desktopAgent })` — and the platform routes it
 > out for you. There is no platform API for this and nothing to register: it is plain FDC3,
-> and an app written against any Desktop Agent behaves the same here. Two things to know:
-> a rejection carries the ordinary FDC3 error literal (`NoAppsFound`,
-> `IntentHandlerRejected`, …), and if the external link is down you still get the
-> container's own apps rather than a failed call.
+> and an app written against any Desktop Agent behaves the same here. Three things to know:
+> `resolution.getResult()` settles with the remote handler's own answer, so a remote provider
+> needs nothing special from you; a rejection carries the ordinary FDC3 error literal
+> (`NoAppsFound`, `IntentHandlerRejected`, …); and if the external link is down you still get
+> the container's own apps rather than a failed call.
 
 **Stop here** if the agent's call needs to act on screen but you don't yet need to hand
 structured data back for it to reason over. The desks' `create-fx-order` is this method at

@@ -1,5 +1,5 @@
-import { RemoteIntentMessageTypes, type RemoteRaiseIntent } from '@platform/interop';
-import { describe, expect, it } from 'vitest';
+import { RemoteIntentMessageTypes, type Fdc3Context, type RemoteRaiseIntent } from '@platform/interop';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createKernelInteropOverride } from '../src/interopBroker.js';
 import { KernelRegistry } from '../src/registry.js';
 
@@ -16,8 +16,11 @@ import { KernelRegistry } from '../src/registry.js';
 /** Minimal stand-in for the runtime's InteropBroker base class. */
 class FakeInteropBroker {
   readonly targets: Array<Record<string, unknown>> = [];
-  async setIntentTarget(_intent: unknown, target: Record<string, unknown>): Promise<void> {
+  /** The intents as targeted — the proxy leg cares about the context, not just the identity. */
+  readonly targeted: Array<{ intent: any; target: Record<string, unknown> }> = [];
+  async setIntentTarget(intent: unknown, target: Record<string, unknown>): Promise<void> {
     this.targets.push(target);
+    this.targeted.push({ intent, target });
   }
 }
 
@@ -127,14 +130,18 @@ describe('kernel broker: raising at another Desktop Agent', () => {
       { uuid: 'interop-router', name: 'fx-trader' },
     );
 
-    // Nothing was targeted locally: a remote raise never reaches setIntentTarget.
+    // Off-container there is no proxy to target, and the raise still answers — the degradation
+    // the broker keeps for the dev browser and for these headless tests.
     expect(broker.targets).toHaveLength(0);
     expect(sent?.app).toEqual({ appId: 'blotter', desktopAgent: 'zenith' });
     // The raiser is attributed from the identity the runtime stamped — `name`, because a
     // launch-on-intent desk is a child window of the router and carries its appId there.
     expect(sent?.source).toEqual({ appId: 'fx-trader' });
+    // The resolution names the remote instance and nothing else: the result is not smuggled onto
+    // it, because FDC3 says to look on `getResult()`.
     expect(result.source).toEqual(remoteApp('blotter', 'zenith'));
-    expect(result.result).toEqual({ type: 'fdc3.chart', status: 'shown' });
+    expect(result.intent).toBe('ViewChart');
+    expect(result.result).toBeUndefined();
   });
 
   it('treats the container’s own agent name as local', async () => {
@@ -184,6 +191,169 @@ describe('kernel broker: raising at another Desktop Agent', () => {
     await expect(
       noLink.handleFiredIntent({ name: 'ViewChart', metadata: { target: { appId: 'blotter', desktopAgent: 'zenith' } } }, {}),
     ).rejects.toThrow(/no bridge link/);
+  });
+});
+
+/**
+ * The proxy leg (Stage 5 batch 3d). Under OpenFin the runtime settles a raiser's `getResult()`
+ * from what a LOCAL intent listener returns, so a raise that leaves the container has nothing to
+ * settle it. The kernel fronts the remote app with a listener of its own; these tests own the two
+ * things that can go wrong with that — the wrong result reaching a raise, and a listener leaking
+ * per raise.
+ *
+ * The container is faked at `globalThis.fin`, which is the same seam `attachNativeFdc3` probes, so
+ * the real attach/probe path runs rather than a stubbed one.
+ */
+const KERNEL_IDENTITY = { uuid: 'platform-kernel', name: 'platform-kernel' };
+
+interface FakeContainer {
+  /** The proxy handlers the kernel registered, by intent name. */
+  handlers: Map<string, (context: Record<string, unknown>) => unknown>;
+  /** Every `addIntentListener` call, so a per-raise leak would show up as duplicates. */
+  registrations: string[];
+  /** How many interop clients the kernel has connected — one per attach ATTEMPT. */
+  connects: number;
+}
+
+/**
+ * @param handleReadyAfter how many connects answer with NO FDC3 handle before one succeeds. The
+ * default (0) is a runtime that is ready immediately; a non-zero value reproduces the
+ * still-initialising runtime, which `attachNativeFdc3` reports as a quiet `undefined` rather than
+ * an exception.
+ */
+function installFakeContainer({ handleReadyAfter = 0 } = {}): FakeContainer {
+  const container: FakeContainer = { handlers: new Map(), registrations: [], connects: 0 };
+  const fdc3 = {
+    addIntentListener: async (intent: string, handler: (context: Record<string, unknown>) => unknown) => {
+      container.registrations.push(intent);
+      container.handlers.set(intent, handler);
+      return { unsubscribe: () => undefined };
+    },
+    raiseIntent: async () => {
+      throw new Error('the kernel never raises through its own client');
+    },
+  };
+  (globalThis as { fin?: unknown }).fin = {
+    me: KERNEL_IDENTITY,
+    Interop: {
+      connectSync: () => {
+        container.connects += 1;
+        const ready = container.connects > handleReadyAfter;
+        return { ...(ready ? { getFDC3Sync: () => fdc3 } : {}), disconnect: async () => undefined };
+      },
+    },
+  };
+  return container;
+}
+
+/** The context the kernel handed `setIntentTarget` for the nth proxied raise. */
+const stampedContext = (broker: any, nth = 0): Record<string, unknown> => broker.targeted[nth].intent.context;
+
+describe('kernel broker: the proxy listener that settles a remote getResult()', () => {
+  afterEach(() => {
+    delete (globalThis as { fin?: unknown }).fin;
+  });
+
+  const chartResult = (status: string): Fdc3Context => ({ type: 'fdc3.chart', status });
+
+  const remoteBroker = async (results: Fdc3Context[]) => {
+    let call = 0;
+    const factory = createKernelInteropOverride({
+      raiseRemoteIntent: async () => ({
+        resolution: { intent: 'ViewChart', source: remoteApp('blotter', 'zenith') },
+        result: { context: results[Math.min(call++, results.length - 1)] },
+        source: { desktopAgent: 'zenith' },
+      }),
+    });
+    return await factory(FakeInteropBroker);
+  };
+
+  const raise = (broker: any, context: Record<string, unknown>) =>
+    broker.handleFiredIntent(
+      { name: 'ViewChart', context, metadata: { target: { appId: 'blotter', desktopAgent: 'zenith' } } },
+      { uuid: 'interop-router', name: 'fx-trader' },
+    );
+
+  it('targets the kernel itself, and its listener returns the remote result', async () => {
+    const container = installFakeContainer();
+    const broker = await remoteBroker([chartResult('shown')]);
+
+    const context = { type: 'fdc3.instrument', ticker: 'AAPL' };
+    const resolution = await raise(broker, context);
+
+    // The raise IS targeted now — at the kernel window, whose listener stands in for the remote app.
+    expect(broker.targets).toEqual([KERNEL_IDENTITY]);
+    expect(container.registrations).toEqual(['ViewChart']);
+    // The desk's own context reaches the listener intact; the token rides a COPY, so the object
+    // the desk still holds never grows a field it did not write.
+    expect(stampedContext(broker)).toMatchObject(context);
+    expect(Object.keys(context)).toEqual(['type', 'ticker']);
+    expect(resolution.source).toEqual(remoteApp('blotter', 'zenith'));
+
+    // What the runtime does next: deliver to the local listener and settle getResult() from what
+    // that listener returns.
+    expect(container.handlers.get('ViewChart')!(stampedContext(broker))).toEqual(chartResult('shown'));
+  });
+
+  it('gives each concurrent raise of the SAME intent its own result', async () => {
+    const container = installFakeContainer();
+    const broker = await remoteBroker([chartResult('first'), chartResult('second')]);
+
+    await raise(broker, { type: 'fdc3.instrument', ticker: 'AAPL' });
+    await raise(broker, { type: 'fdc3.instrument', ticker: 'MSFT' });
+
+    // Two raises, ONE listener: the listener is a resource keyed on the intent name, and the two
+    // deliveries are told apart by the token stamped on each context — never by the intent name,
+    // which they share, nor by arrival order, which the runtime does not promise.
+    expect(container.registrations).toEqual(['ViewChart']);
+    const handler = container.handlers.get('ViewChart')!;
+    expect(handler(stampedContext(broker, 1))).toEqual(chartResult('second'));
+    expect(handler(stampedContext(broker, 0))).toEqual(chartResult('first'));
+  });
+
+  it('answers a delivery that correlates to nothing with a rejection, not a silent void result', async () => {
+    const container = installFakeContainer();
+    const broker = await remoteBroker([chartResult('shown')]);
+    await raise(broker, { type: 'fdc3.instrument' });
+    const handler = container.handlers.get('ViewChart')!;
+
+    handler(stampedContext(broker));
+    // A result is claimed exactly once; a repeat (or anything else targeted at the kernel) has no
+    // answer waiting, and a listener that returned nothing would look like a legitimate void.
+    expect(() => handler(stampedContext(broker))).toThrow(/no remote answer is waiting/);
+    expect(() => handler({ type: 'fdc3.instrument' })).toThrow(/no remote answer is waiting/);
+  });
+
+  it('never targets the proxy when the remote raise failed', async () => {
+    installFakeContainer();
+    const factory = createKernelInteropOverride({
+      raiseRemoteIntent: async () => ({ error: 'IntentHandlerRejected', errorPhase: 'result' as const }),
+    });
+    const broker = await factory(FakeInteropBroker);
+
+    await expect(raise(broker, { type: 'fdc3.instrument' })).rejects.toThrow('IntentHandlerRejected');
+    expect(broker.targets).toHaveLength(0);
+  });
+
+  it('retries the attach after a runtime that answered without an FDC3 handle', async () => {
+    // The expensive failure mode, and the one easiest to write a test that MISSES: `attachNativeFdc3`
+    // never throws — a runtime that is merely busy comes back as a quiet `undefined` — so the memo
+    // has to be busted on the no-handle path, not just in the catch. The container here is present
+    // from the start (so the proxy is genuinely attempted) but yields no handle until the second
+    // raise, which is what a still-initialising `fin.Platform.init` looks like.
+    const container = installFakeContainer({ handleReadyAfter: 1 });
+    const broker = await remoteBroker([chartResult('shown')]);
+
+    await raise(broker, { type: 'fdc3.instrument', ticker: 'AAPL' });
+    expect(broker.targets).toHaveLength(0); // degraded: the raise still resolved, getResult() cannot
+    expect(container.connects).toBe(1);
+
+    await raise(broker, { type: 'fdc3.instrument', ticker: 'MSFT' });
+
+    // The retry happened — a memoised failure would have left this at one connect and no target.
+    expect(container.connects).toBe(2);
+    expect(broker.targets).toEqual([KERNEL_IDENTITY]);
+    expect(container.handlers.get('ViewChart')!(stampedContext(broker))).toEqual(chartResult('shown'));
   });
 });
 

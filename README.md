@@ -248,6 +248,7 @@ const appIntent = await fdc3.findIntent('ViewChart', { type: 'fdc3.instrument', 
 
 // Pick the remote one and raise at it — the `desktopAgent` is the whole difference.
 const resolution = await fdc3.raiseIntent('ViewChart', context, { appId: 'blotter', desktopAgent: 'zenith' });
+const chart = await resolution.getResult(); // the remote handler's own answer
 ```
 
 What makes that one list rather than two: the kernel **is** the container's interop broker, so
@@ -260,7 +261,12 @@ answer comes back as one bus response. A peer that does not answer in time is di
 `errorSource` — narrated on the kernel's activity feed — and never blocks the desk. The
 remote app is never registered anywhere: it stays invisible to the MCP surface, structurally.
 
-Verified headlessly (`dotnet test dotnet` + `npm test`); the live OpenFin run is outstanding.
+`getResult()` is the third line above, and it works for the same reason the first two do — the
+kernel owns the seam. OpenFin settles that promise from a **local** intent listener, so the kernel
+fronts the remote app with a proxy listener of its own and hands the relayed remote result back
+through it. A desk therefore never needs a non-standard accessor to reach a remote result, which is
+what keeps it a portable FDC3 client.
+
 FLOWS "Container app raises at a remote agent" and
 [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) have the detail, including the one knowing
 deviation (both raise phases arrive together on this leg).
