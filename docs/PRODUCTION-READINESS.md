@@ -44,25 +44,27 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   to `ResolveError.IntentDeliveryFailed` (least-wrong). Revisit when attested-registration refusals
   become reachable for remote agents. Comment: `dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`.
 
-### A LOCAL raise's `getResult()` does not settle either — and predates the remote work
+### A reloaded kernel window stops delivering intents, silently
 
-- **Measured, 2026-07-28**, in the real container and confirmed against a stashed baseline (so it
-  is not fallout from the remote path): a desk raising `CreateFxOrder` at a *container* app with a
-  valid payload resolves correctly (`source.appId` right) but its `IntentResolution.getResult()`
-  times out. The remote path, now that it goes through the kernel's proxy listener, is the only one
-  where `getResult()` works — an asymmetry that will surprise anyone who assumes local is the
-  simpler case.
-- **Why:** a desk's intent handlers are registered on the platform's **bus plane**, and the native
-  listener the container attaches is what OpenFin would settle `getResult()` from. The container
-  path returns the handler's result over the bus to the raiser that asked *there*; nothing feeds it
-  back into the runtime's own intent-result plumbing.
-- **Impact today:** none for the demo's own flows — the MCP surface and the platform API both take
-  the bus answer, and no in-repo app awaits a native `getResult()`. It matters for a real desk
-  written against plain FDC3, which is exactly the audience the projection is for.
-- **Production:** have the container's native intent listener return the handler's result, so the
-  local path settles the same way the proxied remote one now does. Tracked as its own item in
-  TASKS.md rather than folded into the FDC3 batches — it is a container-integration fix, not a
-  bridge one.
+- **Measured 2026-07-28** by controlled experiment in the real container. On a freshly launched
+  container a desk's `fdc3.raiseIntent` at a container app delivers and its
+  `IntentResolution.getResult()` settles with the handler's result. Reload the kernel's provider
+  window (`location.reload()`) and the identical raise is **never delivered**: no handler runs, no
+  broker activity is logged, and `getResult()` hangs. Relaunching the container restores it.
+- **Why it is more than a dev annoyance:** the interop broker is installed once, by
+  `fin.Platform.init({ interopOverride })`, and every app's interop client is bound to that
+  installation. A provider window that reloads — or crashes and is restarted by the runtime — leaves
+  apps holding clients wired to a broker that is no longer the live one. Nothing reports this; the
+  raise simply resolves and then nothing happens, which is the least diagnosable failure shape
+  there is.
+- **Production:** apps need to detect a provider restart and re-attach (the runtime's platform
+  lifecycle events are the hook), and the kernel should refuse to serve — loudly — if it finds it is
+  a second broker for a platform that already had one. Neither is built; the demo's answer is
+  "relaunch the container", recorded here and in CLAUDE.md's run gotchas so it is not rediscovered
+  as a phantom bug in whatever feature happens to be under test.
+- **How it was found:** as a phantom bug, exactly as predicted. A reloaded kernel made a *local*
+  `getResult()` look permanently broken, and that non-finding was briefly written into this file
+  before a fresh-container run disproved it.
 
 ### The container's agent name is configured in two places
 
