@@ -539,7 +539,8 @@ try {
   const result = await client.requestSampling({
     messages: [{ role: 'user', text: `Summarise this blotter:\n${rowsAsText}` }],
     systemPrompt: 'You are a concise FX trading-desk assistant.',  // optional
-    maxTokens: 400,                                                // optional (bridge defaults it)
+    maxTokens: 400,                          // optional — falls back to Bridge:DefaultSamplingMaxTokens
+                                             // (a ceiling the client MAY undershoot, never a quota)
   });
   render(result.text);                       // also: result.model?, result.stopReason?
 } catch (err) {

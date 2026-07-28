@@ -245,9 +245,33 @@ itself is the primary liveness authority, with a TTL as the backstop for half-op
 | One peer's answer to a bridge request | 1.5 s | `Fdc3:PeerRequestTimeoutMs` |
 | A forwarded raise's total budget | 60 s | `Fdc3:ForwardRaiseTimeoutMs` |
 | Remote-raise chain length | 4 hops | `Fdc3:MaxRemoteHops` |
+| In-flight socket-origin requests per agent | 64 | `Fdc3:MaxInFlightRequestsPerAgent` |
+| Socket-origin requests/second per agent | 200 | `Fdc3:MaxRequestsPerSecondPerAgent` |
 
-Rate limits and in-flight caps beyond these structural bounds are still absent — see
-[PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
+The last two are **per agent session**, admitted at the entry to an intent request and released on
+every exit including exceptions and teardown. They bound what an agent may *initiate*; a frame an
+agent sends in reply to a bridge-initiated request (its answer to a fan-out) is never throttled,
+because that would make a cooperative peer an `errorSource` for cooperating. The live values are on
+`/readyz` under `fdc3Limits`.
+
+**Deviation — a quota refusal is sent as `ResolveError.ResolverUnavailable`, which is imprecise.**
+FDC3's error vocabulary has no member meaning "rate limited", "too many requests" or "try again":
+the closed union (`common.schema.json#/$defs/ErrorMessages`) was read member by member and the only
+one whose normative definition fits is `ResolverUnavailable` — *"Returned if the FDC3 desktop agent
+implementation is not currently able to handle the request"* (`api/ref/Errors.md`). "Not currently
+able" is exactly a quota: refused now, would succeed later. The near misses, for the record:
+`ResolverTimeout` is specified for a timeout *"that required user interaction"* and its own text
+redirects the non-UI case here (*"Please use `ResolverUnavailable` instead…"*);
+`IntentDeliveryFailed` presumes a target we tried and did not reach; every `BridgingError` member
+describes the bridge's own transport, none of which failed.
+
+What that costs an agent: **a quota refusal is indistinguishable on the wire from the bridge's
+internal-error path**, which uses the same literal. Closing the gap properly is a standards-track
+change, not a private one — inventing a literal or adding a field to a bridging frame is what
+breaks every agent that validates them (the same reasoning that keeps hop history off the wire).
+Until then the distinguishing information lives where it can be honest: a WARNING log naming the
+agent and the ceiling, and `mcpbridge.fdc3.requests.rejected` tagged `reason=in_flight_limit` or
+`rate_limit`.
 
 Several of these are exercised at the assembled host by `dotnet/tests/McpBridge.Server.Tests`, with a
 misbehaving agent connected alongside a healthy one — the frame ceiling at both places it is
@@ -306,4 +330,14 @@ a bridge response, and a **minimum 5 second wait** before retrying a connection.
 
 `GET /readyz` reports `fdc3Agents` — each connected agent's assigned name, state and last-seen
 timestamp. Per-agent state rather than a count, because "three connected" and "three connected,
-one degraded" are different situations and only one of them is fine.
+one degraded" are different situations and only one of them is fine. Alongside it, `fdc3Limits`
+carries every bound in the table above as the process is *actually* running it (plus `authRequired`
+and `duplicateNamePolicy` as postures) — the answer to "which config is live?", which is not
+reliably the same question as "what is in appsettings.json?".
+
+A degraded agent is reported, not escalated: the surface's readiness verdict stays `ready`, because
+a degraded agent is one this bridge is still serving. The one FDC3 state that *does* take `/readyz`
+to 503 is `Fdc3:AuthRequired=true` with no verifier composed in — the endpoint accepts sockets,
+advertises `authRequired`, and refuses every handshake, which is the configuration that looks
+secure and is not. Verdict table: [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md), *"Health and
+readiness"*.

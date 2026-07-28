@@ -58,13 +58,19 @@ them as their own — even minimized-to-side — windows keeps their timers aliv
   "apps": [ { "appId": "fx-trader", "tools": 2, "resources": 1 },
             { "appId": "capability-gallery", "tools": … } ],
   "launchable": [ { "appId": "fx-sales", "intents": ["CreateFxOrder"] } ],
-  "mcpSessions": 0
+  "mcpSessions": 0,
+  "limits": { … }, "mcpLimits": { … }, "fdc3Limits": { … }   // the tunables, as actually running
 }
 ```
 
 Confirm: `topology: "kernel"`, `fx-trader` and `capability-gallery` under `apps`, and
 `fx-sales` under `launchable` (not `apps`). If fx-sales is under `apps`, its window is open —
 close it.
+
+If you get a **503** instead, the body's `status` and `reason` name the cause outright —
+`bus disconnected` (the container is not up, or is in another security realm), `draining` (an
+earlier bridge is still shutting down), or `surface not ready`. Do not proceed until it is `ready`;
+a 503 here is the same fault that will otherwise surface mid-demo as a call that times out.
 
 **4. Connect your on-screen client.**
 

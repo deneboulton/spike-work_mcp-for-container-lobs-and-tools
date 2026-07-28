@@ -29,11 +29,8 @@ namespace Mcp.Server;
 /// is a pure text completion, so this broker sends plain text messages and never populates
 /// them — see ARCHITECTURE "Sampling: the inverted arrow".</para>
 /// </summary>
-public sealed class McpSamplingBroker(McpSessionRegistry sessions) : ISamplingBroker
+public sealed class McpSamplingBroker(McpSessionRegistry sessions, BridgeOptions options) : ISamplingBroker
 {
-    // The MCP CreateMessageRequest requires maxTokens; default when the desk didn't cap it.
-    private const int DefaultMaxTokens = 1024;
-
     public async Task<SamplingOutcome> CompleteAsync(SamplingRequest request, CancellationToken ct)
     {
         var candidates = sessions.AllWithSequence();
@@ -55,7 +52,10 @@ public sealed class McpSamplingBroker(McpSessionRegistry sessions) : ISamplingBr
                 Content = [new TextContentBlock { Text = m.Text }],
             })],
             SystemPrompt = request.SystemPrompt,
-            MaxTokens = request.MaxTokens ?? DefaultMaxTokens,
+            // Required by the schema, so there is always a number here: the desk's own cap when it
+            // set one, the deployment's policy default (Bridge:DefaultSamplingMaxTokens) when it
+            // did not. The client MAY sample fewer — this is a ceiling, never a quota to spend.
+            MaxTokens = request.MaxTokens ?? options.DefaultSamplingMaxTokens,
         };
 
         var result = await server.SampleAsync(mcpRequest, ct).ConfigureAwait(false);

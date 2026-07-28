@@ -168,6 +168,9 @@ builder.Services.AddSingleton<IControlPlane, ControlPlane>();
 // MCP surface's (registered by AddMcpSurface, resolved through the ISamplingBroker seam).
 builder.Services.AddSingleton<ISamplingCoordinator, SamplingCoordinator>();
 builder.Services.AddSingleton<WebSocketHubHandler>();
+// The host's own readiness input, behind a seam so it is answerable (and assertable) without
+// reaching into the ASP.NET lifetime at the endpoint — see IHostDrainSignal.
+builder.Services.TryAddSingleton<IHostDrainSignal, HostLifetimeDrainSignal>();
 
 // The two protocol front ends. The composition root is the only place that may know both
 // exist; each owns its own services, endpoints and lifecycle behind these calls. Registered
@@ -182,7 +185,12 @@ builder.Services.AddHostedService<BridgeWorker>();
 
 var app = builder.Build();
 
-app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
+// One WebSocket policy for every socket this host accepts (the dev bus hub and /fdc3 alike) —
+// it is a Kestrel-level setting, so it cannot be per-surface even if it wanted to be.
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromMilliseconds(app.Services.GetRequiredService<BridgeOptions>().WebSocketKeepAliveMs),
+});
 
 // Dev-mode platform bus: frontend apps connect here when not running under OpenFin. This is
 // the bus transport, not a protocol surface — it stays a host concern alongside the seat.
@@ -206,29 +214,114 @@ foreach (var surface in app.Services.GetServices<IProtocolSurface>())
     surface.MapEndpoints(app);
 }
 
+// Liveness stays pure: "this process is running and its request pipeline answers". It must NOT
+// consult the bus, the surfaces or anything that can be legitimately not-ready, or a supervisor
+// would restart a bridge that is merely waiting for the container to come up.
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/readyz", (IBusConnection bus, ICapabilityRegistry registry, ILaunchDirectory launchables, IEnumerable<IProtocolSurface> surfaces, BridgeOptions options) =>
+
+// ---------------------------------------------------------------------------
+// /readyz — a VERDICT with its cause, plus the configuration the process is actually running.
+//
+// Three things this endpoint is deliberately shaped by:
+//
+//   Every not-ready answer NAMES ITS CAUSE. A 503 whose body is a bare status turns a
+//   diagnosis into a search, and the two failure modes here look identical from outside
+//   (nothing works) while needing opposite responses — "wait, the container is not up yet"
+//   versus "your auth configuration cannot admit anyone".
+//
+//   The BODY IS THE SAME whether ready or not. An operator hitting a 503 needs the effective
+//   limits and the transport more than one hitting a 200 does, so the report is built first
+//   and the verdict decorates it.
+//
+//   The host still names no surface's internals. Surfaces write their own keys and return
+//   their own verdict (IProtocolSurface.ContributeReadiness); the host aggregates. Adding a
+//   third protocol remains one AddXSurface() call.
+// ---------------------------------------------------------------------------
+app.MapGet("/readyz", (
+    IBusConnection bus,
+    ICapabilityRegistry registry,
+    ILaunchDirectory launchables,
+    IEnumerable<IProtocolSurface> surfaces,
+    IHostDrainSignal drain,
+    BridgeOptions options) =>
 {
-    if (!bus.IsConnected)
-    {
-        return Results.Json(new { status = "bus disconnected" }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
-    // Host owns the neutral keys; each surface contributes its own (mcpSessions, fdc3Agents)
-    // so the readiness report stays complete without the host naming a surface's registries.
-    var readiness = new Dictionary<string, object?>
+    var readiness = new Dictionary<string, object?>(StringComparer.Ordinal)
     {
         ["status"] = "ready",
         ["transport"] = options.Transport,
         ["topology"] = options.Topology,
         ["apps"] = registry.LiveByApp().Select(a => new { a.AppId, tools = a.Tools.Count, resources = a.Resources.Count }),
         ["launchable"] = launchables.All().Select(l => new { l.AppId, l.Intents }),
+        // Host-level knobs only; each surface reports its own under its own key. Booleans and
+        // bounds, never key material — the OpenFin licence key is reported as "is one set?".
+        ["limits"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["heartbeatIntervalMs"] = options.HeartbeatIntervalMs,
+            ["appTtlMs"] = options.AppTtlMs,
+            ["sweepIntervalMs"] = options.SweepIntervalMs,
+            ["helloIntervalMs"] = options.HelloIntervalMs,
+            ["hubMaxFrameBytes"] = options.HubMaxFrameBytes,
+            ["webSocketKeepAliveMs"] = options.WebSocketKeepAliveMs,
+            ["openFinRuntimeVersion"] = options.OpenFinRuntimeVersion,
+            ["openFinSecurityRealm"] = options.OpenFinSecurityRealm,
+            ["openFinLicenseKeyConfigured"] = !string.IsNullOrEmpty(options.OpenFinLicenseKey),
+        },
     };
+
+    // Surfaces contribute detail even when the host has already decided against readiness: the
+    // report is a diagnosis aid, and withholding the FDC3 limits from the very 503 caused by an
+    // FDC3 limit would be perverse.
+    var notReady = new List<string>();
     foreach (var surface in surfaces)
     {
-        surface.ContributeReadiness(readiness);
+        var verdict = surface.ContributeReadiness(readiness);
+        if (!verdict.IsReady) notReady.Add($"{surface.Name}: {verdict.Reason}");
     }
+
+    // Draining outranks everything. Once ApplicationStopping has fired the process is on its way
+    // out — the FDC3 drain is closing agent sockets and the MCP sessions are going with it — so
+    // continuing to answer "ready" is how a rolling restart drops the requests it was supposed to
+    // shift elsewhere. Reported before the bus check because a draining host's bus going down is
+    // the CONSEQUENCE, and naming a consequence as the cause is a wasted investigation.
+    if (drain.IsDraining)
+    {
+        return NotReady(readiness, "draining", "the host is shutting down; connections are being closed");
+    }
+
+    // The bus is the bridge's only route to the container: endpoints up and a seat on nothing is
+    // the failure this verdict exists for.
+    //
+    // Be precise about what it does and does NOT detect under Transport=openfin, because the
+    // intuitive reading is wrong. The .NET adapter LAUNCHES a runtime if one is not already up
+    // and joins the InterApplicationBus on its own, so a bridge started with no container
+    // running still connects and still reports ready. What this catches is a fabric the bridge
+    // cannot reach at all — the runtime failing to start, or a security-realm mismatch that puts
+    // it on a bus nobody else is on. "Are the container's apps actually there?" is a different
+    // question, answered by `apps` and `launchable` being empty in the body below.
+    if (!bus.IsConnected)
+    {
+        return NotReady(readiness, "bus disconnected", options.Transport.Equals("openfin", StringComparison.OrdinalIgnoreCase)
+            ? "not joined to the OpenFin InterApplicationBus — did the runtime start, and is it in the configured security realm?"
+            : "the platform bus seat is not connected");
+    }
+
+    if (notReady.Count > 0)
+    {
+        return NotReady(readiness, "surface not ready", string.Join("; ", notReady));
+    }
+
     return Results.Ok(readiness);
 });
+
+// Stamp the verdict onto the already-built report. `status` is the machine's half (a stable
+// short literal a script can branch on) and `reason` the human's — the same split the FDC3
+// error path draws, and for the same reason: one of them is an API and the other is prose.
+static IResult NotReady(Dictionary<string, object?> readiness, string status, string reason)
+{
+    readiness["status"] = status;
+    readiness["reason"] = reason;
+    return Results.Json(readiness, statusCode: StatusCodes.Status503ServiceUnavailable);
+}
 
 try
 {

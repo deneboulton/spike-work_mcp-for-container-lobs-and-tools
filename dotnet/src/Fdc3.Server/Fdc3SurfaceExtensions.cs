@@ -79,7 +79,7 @@ public static class Fdc3SurfaceExtensions
 /// The FDC3 surface's <see cref="IProtocolSurface"/>: maps /fdc3 (when enabled) and
 /// contributes the per-agent slice of /readyz.
 /// </summary>
-internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessionRegistry agents) : IProtocolSurface
+internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessionRegistry agents, IAgentAuthenticator auth) : IProtocolSurface
 {
     public string Name => "fdc3";
 
@@ -115,10 +115,61 @@ internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessi
         });
     }
 
-    public void ContributeReadiness(IDictionary<string, object?> readiness) =>
+    public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
+    {
         // Per-agent state, not just a count: "three connected" and "three connected, one
         // degraded" are different operational situations and only one of them is fine.
         readiness["fdc3Agents"] = agents.Connected
             .Select(a => new { a.Name, state = a.State.ToString(), a.LastSeen })
             .ToList();
+
+        // The per-agent bulkheads this process is ACTUALLY enforcing. An operator reading a
+        // rejected raise or a closed socket needs the live numbers, not the ones in the
+        // appsettings.json they think they shipped — every one of these is overridable on the
+        // command line, which is exactly how the numbers and the belief come apart.
+        //
+        // Nothing secret goes in here. `authRequired` is a boolean posture, not a credential;
+        // the authenticator's keys (when a real one replaces the dev-open default) are its own
+        // and never surface on an unauthenticated endpoint.
+        readiness["fdc3Limits"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["enabled"] = options.Enabled,
+            ["authRequired"] = options.AuthRequired,
+            ["duplicateNamePolicy"] = options.DuplicateNamePolicy,
+            ["maxFrameBytes"] = options.MaxFrameBytes,
+            ["outboundQueueDepth"] = options.OutboundQueueDepth,
+            ["maxInFlightRequestsPerAgent"] = options.MaxInFlightRequestsPerAgent,
+            ["maxRequestsPerSecondPerAgent"] = options.MaxRequestsPerSecondPerAgent,
+            ["maxRemoteHops"] = options.MaxRemoteHops,
+            ["handshakeTimeoutMs"] = options.HandshakeTimeoutMs,
+            ["agentTtlMs"] = options.AgentTtlMs,
+            ["degradedGraceMs"] = options.DegradedGraceMs,
+            ["peerRequestTimeoutMs"] = options.PeerRequestTimeoutMs,
+            ["forwardRaiseTimeoutMs"] = options.ForwardRaiseTimeoutMs,
+            ["drainTimeoutMs"] = options.DrainTimeoutMs,
+        };
+
+        // THE ONE STATE THIS SURFACE CALLS NOT-READY: auth demanded, and nothing that can grant
+        // it. DevOpenAgentAuthenticator fails closed by design when `Fdc3:AuthRequired=true` with
+        // no verifier composed in, so the endpoint is mapped, accepts sockets, sends `hello` with
+        // `authRequired: true` — and refuses every single handshake. That is the configuration
+        // that "looks secure and is not", and it is worth a 503 precisely because every other
+        // signal about it looks healthy: the port answers, the process is up, and the agents that
+        // cannot connect are somebody else's logs.
+        //
+        // What is deliberately NOT here: degraded agents. A degraded agent is one this bridge is
+        // still serving — it stays in fan-out, its grace period is running, and it recovers on
+        // its next frame. Gating readiness on it would flap the whole process out of rotation
+        // every time one peer had a slow second, which is a worse outcome than the condition.
+        // The per-agent states above are the report; they are not the verdict.
+        // The reason names the condition, never this surface: the host prefixes every
+        // not-ready reason with the surface's own Name, so naming ourselves here would put
+        // "fdc3" on the wire twice.
+        if (options.Enabled && options.AuthRequired && !auth.CanVerify)
+        {
+            return SurfaceReadiness.NotReady(
+                "requires authentication but no verifier is configured — every agent handshake will be refused");
+        }
+        return SurfaceReadiness.Ready;
+    }
 }

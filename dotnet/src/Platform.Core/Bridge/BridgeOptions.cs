@@ -76,6 +76,48 @@ public sealed record BridgeOptions
     public int SamplingTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
+    /// The <c>maxTokens</c> the bridge puts on a <c>sampling/createMessage</c> when the desk did
+    /// not cap its own request. The field is REQUIRED by the MCP schema — "The requested maximum
+    /// number of tokens to sample (to prevent runaway completions)" — and it is a request, not a
+    /// contract: "The client MAY choose to sample fewer tokens than the requested maximum"
+    /// (spec/mcp/2025-11-25 schema.ts, <c>CreateMessageRequestParams.maxTokens</c>). So this is a
+    /// cost/latency policy the DEPLOYMENT owns, not a protocol constant — which is why it is an
+    /// option rather than the constant it used to be.
+    ///
+    /// 1024 fits the demo's blotter summary with room to spare. Raising it does not make answers
+    /// better, only longer and slower; a desk that genuinely needs more should say so per request,
+    /// because it is the one that knows.
+    /// </summary>
+    [Range(1, 200_000)]
+    public int DefaultSamplingMaxTokens { get; init; } = 1024;
+
+    /// <summary>
+    /// Per-frame byte ceiling on the dev platform bus hub (<c>ws://…/bus</c>) — a frame larger
+    /// than this closes that socket with <c>MessageTooBig</c>.
+    ///
+    /// Deliberately a SECOND option carrying the same 1 MiB default as
+    /// <c>Fdc3BridgeOptions.MaxFrameBytes</c>, not a shared one. They bound two different
+    /// transports with two different populations: this one faces the container's own frontend
+    /// apps over a dev-mode fabric that does not exist under OpenFin at all, while the FDC3
+    /// ceiling faces arbitrary local processes speaking an external standard. A deployment that
+    /// wants to let its own desks send bigger snapshots has no business simultaneously widening
+    /// what an unauthenticated agent may push at the bridge, and one knob would force it to.
+    /// </summary>
+    [Range(1024, 16 * 1024 * 1024)]
+    public int HubMaxFrameBytes { get; init; } = 1024 * 1024;
+
+    /// <summary>
+    /// How often Kestrel sends a WebSocket ping on every socket the host accepts (the bus hub and
+    /// the FDC3 endpoint alike). Its job is to keep intermediaries from reaping an idle
+    /// connection and to surface a dead peer as a socket error eventually — it is NOT the FDC3
+    /// liveness mechanism, which is <c>Fdc3:AgentTtlMs</c> plus the degraded grace, and it must
+    /// stay well below any of them or a half-open socket would be reported after the state
+    /// machine has already given up on it.
+    /// </summary>
+    [Range(1_000, 300_000)]
+    public int WebSocketKeepAliveMs { get; init; } = 15_000;
+
+    /// <summary>
     /// How long a task-augmented invocation waits for its deferred terminal result — the
     /// human approval window. Deliberately a DIFFERENT clock from
     /// <see cref="DefaultToolTimeoutMs"/>: that budget bounds the app answering the intent

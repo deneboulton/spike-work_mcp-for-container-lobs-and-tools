@@ -43,6 +43,21 @@ public static class IntentMessageTypes
     /// </summary>
     public static bool IsResponse(string type) => type is
         FindIntentResponse or FindIntentsByContextResponse or RaiseIntentResponse or RaiseIntentResultResponse;
+
+    /// <summary>
+    /// The response type that answers <paramref name="requestType"/>. A raise maps to
+    /// <see cref="RaiseIntentResponse"/> — the FIRST of its two phases — because this exists for
+    /// answering a request that was refused before anything ran, and a refusal before phase one
+    /// cannot be reported on phase two. ("The bridge should respond… with the type set to match
+    /// the request message type" — agent-bridging spec, *Handling Malformed Messages*.)
+    /// </summary>
+    public static string ResponseFor(string requestType) => requestType switch
+    {
+        FindIntentRequest => FindIntentResponse,
+        FindIntentsByContextRequest => FindIntentsByContextResponse,
+        RaiseIntentRequest => RaiseIntentResponse,
+        _ => throw new ArgumentOutOfRangeException(nameof(requestType), requestType, "not an intent-surface request type"),
+    };
 }
 
 /// <summary>

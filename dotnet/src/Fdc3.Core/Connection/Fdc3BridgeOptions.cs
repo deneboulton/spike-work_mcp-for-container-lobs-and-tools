@@ -105,6 +105,44 @@ public sealed record Fdc3BridgeOptions
     public int MaxFrameBytes { get; init; } = Protocol.BridgingFrameCodec.DefaultMaxFrameBytes;
 
     /// <summary>
+    /// How many socket-origin intent requests one agent may have being answered at once.
+    ///
+    /// What it bounds: dispatch slots and the background tasks behind them, so one agent cannot
+    /// monopolise the bridge's capacity to answer everyone else. What it does NOT bound: memory
+    /// (<see cref="MaxFrameBytes"/> and <see cref="OutboundQueueDepth"/> do that), nor the work a
+    /// container app performs on the far side of a raise, nor anything an agent sends in REPLY to
+    /// a bridge-initiated request — a peer answering a fan-out is doing what we asked of it and
+    /// must never be throttled for it.
+    ///
+    /// 64 because the ceiling has to sit comfortably above the longest-lived legitimate request,
+    /// and that is a forwarded raise waiting on a human (<see cref="ForwardRaiseTimeoutMs"/>, a
+    /// minute by default). An agent fronting a desktop's worth of apps might plausibly have a
+    /// handful of approvals outstanding at once; sixty-four is two orders of magnitude above any
+    /// workflow this repo's own reference agent produces, which is the point — a quota that a
+    /// well-behaved client can trip is a quota that gets turned off.
+    /// </summary>
+    [Range(1, 10_000)]
+    public int MaxInFlightRequestsPerAgent { get; init; } = 64;
+
+    /// <summary>
+    /// How many socket-origin intent requests one agent may start per second. Blunt abuse
+    /// control: the ceiling that answers a peer which is not slow, not broken and not
+    /// memory-hungry, but simply asking questions faster than the desktop can be worth asking.
+    ///
+    /// What it does NOT bound: burstiness across a window boundary (the window is fixed — see
+    /// <see cref="AgentQuota"/>), and again nothing an agent sends in reply to us. Note the
+    /// relationship with <see cref="MaxInFlightRequestsPerAgent"/>: neither implies the other,
+    /// because a request can be cheap-and-frequent (discovery) or slow-and-scarce (a raise
+    /// awaiting an approval), and a single control would have to be wrong for one of them.
+    ///
+    /// 200/s because legitimate FDC3 traffic is human-paced — a discovery per user gesture, a
+    /// raise per decision — so any agent approaching this number is looping, and a loop is worth
+    /// shedding well before it costs every other agent its latency.
+    /// </summary>
+    [Range(1, 100_000)]
+    public int MaxRequestsPerSecondPerAgent { get; init; } = 200;
+
+    /// <summary>
     /// Budget for a graceful drain at host shutdown: stop accepting, let queued frames flush,
     /// then close. Shutdown should be an event agents are told about, not one they infer from
     /// a dead socket.

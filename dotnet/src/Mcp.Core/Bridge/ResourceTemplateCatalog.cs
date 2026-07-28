@@ -69,7 +69,20 @@ public sealed class ResourceTemplateCatalog(
     BridgeOptions options,
     ILogger<ResourceTemplateCatalog> log) : IResourceTemplateCatalog
 {
-    /// <summary>MCP caps completion results at 100 values (Completion.Total may still exceed it).</summary>
+    /// <summary>
+    /// SPEC-FIXED, AND DELIBERATELY NOT AN OPTION. MCP states the cap normatively, in both halves
+    /// of the specification: <c>CompleteResult.completion.values</c> is "An array of completion
+    /// values. Must not exceed 100 items." (spec/mcp/2025-11-25 schema.ts), and the prose repeats
+    /// it — "Maximum 100 items per response" (server/utilities/completion.mdx). It is not a
+    /// tuning knob this deployment owns; raising it emits a response no conforming client is
+    /// obliged to accept, and lowering it silently truncates for no benefit that
+    /// <c>Completion.Total</c>/<c>hasMore</c> does not already express.
+    ///
+    /// Every other limit in this process is options-bound with <c>[Range]</c> and
+    /// <c>ValidateOnStart</c>. This one is a <c>const</c> for exactly that contrast: the shape of
+    /// the declaration is the argument. If you came here to make it configurable, the change you
+    /// actually want is to a different revision of MCP.
+    /// </summary>
     public const int MaxCompletionValues = 100;
 
     private sealed record Provider(CapabilityRegistration App, ResourceTemplateDefinition Template);

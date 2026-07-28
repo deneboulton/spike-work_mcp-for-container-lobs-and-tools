@@ -16,13 +16,15 @@ would have become code.
 | Spec | Version | Retrieved | Source |
 | --- | --- | --- | --- |
 | FDC3 | `v2.2.3` | 2026-07-26 | [finos/FDC3@v2.2.3](https://github.com/finos/FDC3/tree/v2.2.3) |
+| MCP | `2025-11-25` | 2026-07-28 | [modelcontextprotocol@c4c367f](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/c4c367f9f58296a7053f5c78a52fd02bfbb56a49) |
 
-`fdc3/v2.2.3/MANIFEST.json` records every file with its size and **git blob SHA**; all 274
-files were verified byte-for-byte against those SHAs at vendoring time. Re-verify at any
-time:
+Each version directory carries a `MANIFEST.json` recording every file with its size and **git
+blob SHA**; every file was verified byte-for-byte against those SHAs at vendoring time (274 FDC3
+files, 27 MCP files). Re-verify at any time:
 
 ```bash
-node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const m=JSON.parse(fs.readFileSync('spec/fdc3/v2.2.3/MANIFEST.json','utf8'));let bad=0;for(const f of m.files){const b=fs.readFileSync(p.join('spec/fdc3/v2.2.3',f.path));const h=cp.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');if(h!==f.sha){bad++;console.log('MISMATCH',f.path)}}console.log('checked',m.files.length,'mismatches:',bad)"
+# swap the root for spec/mcp/2025-11-25 to check the other one
+node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const root='spec/fdc3/v2.2.3';const m=JSON.parse(fs.readFileSync(p.join(root,'MANIFEST.json'),'utf8'));let bad=0;for(const f of m.files){const b=fs.readFileSync(p.join(root,f.path));const h=cp.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');if(h!==f.sha){bad++;console.log('MISMATCH',f.path)}}console.log('checked',m.files.length,'mismatches:',bad)"
 ```
 
 ### The high-value parts
@@ -42,6 +44,13 @@ node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const m=J
 - **`website/docs/agent-bridging/`** — the normative prose the schemas cannot express:
   loopback binding, the 4475–4575 port range and discovery-by-scanning, the 1500ms/3000ms/5s
   timeout guidance, bridge-assigned agent naming and `meta.source.desktopAgent` overwriting.
+- **`mcp/2025-11-25/schema/2025-11-25/schema.ts`** — MCP's *source of truth* (the JSON Schema
+  beside it is generated from it), and the place to settle any question about a field's
+  required-ness, its meaning or a fixed bound: `CreateMessageRequestParams.maxTokens` is
+  "requested", not guaranteed; `CompleteResult.completion.values` "must not exceed 100 items".
+- **`mcp/2025-11-25/docs/specification/2025-11-25/`** — the normative prose, including the
+  utilities pages (completion, logging, pagination, progress, tasks) and the two
+  server-initiated flows this repo implements (sampling, elicitation).
 
 ## The rule
 

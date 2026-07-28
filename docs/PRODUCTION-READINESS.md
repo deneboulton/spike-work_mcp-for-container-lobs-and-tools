@@ -110,7 +110,11 @@ guaranteed against another".
   through two cooperating agents.
 - **Production:** the honest fix is a standards-track one (a bridging-level correlation or hop
   field), not a private extension — a non-spec field on a conformant frame would break every agent
-  that validates it. Until then, per-agent in-flight caps and rate limits (below) are the mitigation.
+  that validates it. Until then the mitigation is the per-agent quotas
+  (`Fdc3:MaxInFlightRequestsPerAgent` / `MaxRequestsPerSecondPerAgent`, *"Per-agent quotas"*
+  below): they do not detect the cycle, but they bound how fast it can spin and how much of the
+  bridge's dispatch capacity it can hold while doing so, which turns an unbounded amplifier into a
+  bounded nuisance visible on `mcpbridge.fdc3.requests.rejected`.
 
 ### Co-hosted `/fdc3` port, not the scan range
 
@@ -132,18 +136,42 @@ guaranteed against another".
   `NormalClosure` and a stated reason inside `Fdc3:DrainTimeoutMs`, so a connected agent learns the
   bridge is going rather than inferring it — which is what makes a deliberate reconnect possible.
 
-### No rate limiting or per-agent quotas beyond the structural bounds
+### Per-agent quotas: memory, capacity and rate are all bounded
 
-- **Demo-grade:** per-agent frame-size (`MaxFrameBytes`) and outbound-queue (`OutboundQueueDepth`)
-  bounds give memory isolation, and both are now asserted at the assembled host — the frame ceiling
-  is enforced twice (mid-message at the transport, and again at the codec for a frame that arrives
-  whole), and a refused enqueue demotes the session wherever it happens. Nothing caps request rate
-  or in-flight count per agent, so **a hostile agent's remaining leverage is CPU and fan-out slots,
-  not memory**: it can keep every peer answering questions it invented for as long as it can send
-  them.
-- **Production:** add requests/sec and max-in-flight quotas per agent. This is the one control from
-  the design's limits table that batch 4 did not close, and it is the mitigation the
-  remote-raise loop note below leans on.
+Every control in the design's limits table is enforced except one (duplicate `requestUuid`, above),
+and each bounds a different resource:
+
+| Resource | Control | What a breach costs the offender |
+|---|---|---|
+| Memory, per frame | `Fdc3:MaxFrameBytes` | its socket, closed with `FrameTooLarge` |
+| Memory, per socket | `Fdc3:OutboundQueueDepth` | `Degraded`, then closed if sustained |
+| Dispatch capacity | `Fdc3:MaxInFlightRequestsPerAgent` | that request, refused; the agent stays connected |
+| Request rate | `Fdc3:MaxRequestsPerSecondPerAgent` | that request, refused; the allowance returns next second |
+| Time, per peer | `Fdc3:PeerRequestTimeoutMs` / `ForwardRaiseTimeoutMs` | becomes an `errorSource`; the caller is never blocked |
+| Cycle length | `Fdc3:MaxRemoteHops` | the raise, refused |
+
+- **What the two quotas bound, and what they do not.** Both are **per agent session**, admitted at
+  the entry to a socket-origin intent request (`IntentRequestRouter.HandleAsync`) and released in a
+  `finally` on every path — success, refusal, exception, deadline, and session teardown. They
+  therefore bound one agent's share of *dispatch*, not memory (the two bounds above do that) and
+  not the work a container app performs on the far side of a raise. They deliberately do **not**
+  apply to frames an agent sends in *reply* to a bridge-initiated request: a peer answering a
+  fan-out is doing what we asked of it, and throttling that would turn healthy peers into
+  `errorSources`. Comment: the `WHERE THE PER-AGENT QUOTAS SIT` block in
+  `dotnet/src/Fdc3.Core/Intents/IntentRequestRouter.cs`.
+- **Demo-grade — a refusal is honest about *that* it happened, not about *why*.** FDC3's error
+  vocabulary has no member meaning "rate limited": a quota refusal is sent as
+  `ResolveError.ResolverUnavailable` ("not currently able to handle the request"), which is also
+  what the bridge's internal-error path uses, so an agent cannot tell them apart on the wire. The
+  distinguishing sentence goes to the log and to `mcpbridge.fdc3.requests.rejected`, tagged by
+  reason. Recorded as a deviation in `docs/FDC3-COVERAGE.md`.
+- **Demo-grade — the rate window is fixed, not sliding.** An agent can send up to 2× the ceiling
+  across a window boundary. For a control whose stated purpose is blunt abuse control that burst
+  does not matter, and the alternative costs a per-request timestamp buffer whose size the abusive
+  agent chooses. Comment: `dotnet/src/Fdc3.Core/Connection/AgentQuota.cs`.
+- **Production:** the defaults (64 in flight, 200/s) are sized so nothing legitimate trips them,
+  which means they shed only runaway loops. A deployment with a known agent roster should tighten
+  them towards its measured traffic — they are options, reported live on `/readyz`.
 
 ### No TLS story
 
@@ -155,6 +183,51 @@ guaranteed against another".
 - One bridge process, one container. Secrets and the placeholder OpenFin licence key in manifests
   are demo values. A real deployment provisions these properly and revisits the single-instance
   assumption.
+
+### Health and readiness: `/healthz` is liveness, `/readyz` is a verdict
+
+Two endpoints, and the split is load-bearing: conflating them is how a supervisor restarts a bridge
+that was only waiting for its container to start.
+
+- **`GET /healthz`** — pure liveness. `200 {"status":"ok"}` whenever the process is up and its
+  request pipeline answers. It consults nothing that can legitimately be not-ready.
+- **`GET /readyz`** — a verdict plus the configuration the process is *actually running*. `200` with
+  `"status":"ready"`, or `503` with a `status` a script can branch on and a `reason` a human can
+  act on. The body is identical either way, because an operator debugging a 503 needs the transport
+  and the limits more than one reading a 200 does.
+
+| `status` | Code | Means |
+|---|---|---|
+| `ready` | 200 | bus joined, no surface objecting |
+| `draining` | 503 | shutdown has begun; stop sending work here |
+| `bus disconnected` | 503 | no seat on the platform bus — endpoints up, nothing behind them. Under `Transport=openfin` that means the runtime failed to start or is in another security realm |
+| `surface not ready` | 503 | a protocol surface reports it cannot serve, prefixed with its name. Today the only such state is `fdc3: requires authentication but no verifier is configured` — `AuthRequired=true` against the fail-closed default authenticator, which accepts sockets and refuses every handshake |
+
+**`/readyz` answers "can I reach the fabric", not "is anyone home".** Under `Transport=openfin` the
+.NET adapter launches a runtime if none is up and joins the InterApplicationBus itself, so a bridge
+started with no desks running reports `ready` — correctly: it has a seat and nothing to serve.
+Whether the container's apps are actually there is `apps` and `launchable`, and an alert that wants
+"the desks are gone" must read those rather than the verdict.
+
+**Degraded agents are `ready`, deliberately.** A degraded agent is one the bridge is still serving:
+it stays in fan-out, its grace period is running, and it recovers on its next frame. Flapping the
+whole process out of rotation because one peer had a slow second is worse than the condition. The
+per-agent states are reported in `fdc3Agents`; they are not the verdict.
+
+**The body reports effective limits**, so config drift is visible rather than assumed — `limits`
+(host: heartbeat/TTL/sweep, `hubMaxFrameBytes`, `webSocketKeepAliveMs`, OpenFin runtime/realm, and
+`openFinLicenseKeyConfigured` as a **boolean, never the key**), `mcpLimits` (the deadlines, the
+sampling token default, and `maxCompletionValues (spec-fixed)` flagged so nobody tries to tune it),
+and `fdc3Limits` (frame ceiling, queue depth, both quotas, hop count, every timeout, and
+`authRequired` as a posture rather than a credential). Everything here is a bound or a boolean;
+no key material is reported on an unauthenticated endpoint.
+
+Verdicts are asserted in `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs`.
+
+- **Demo-grade:** the endpoints are unauthenticated, which is right for loopback and wrong for
+  anything else — the body names the topology, the connected agents and every tuned limit.
+- **Production:** put `/readyz` behind the same boundary as the rest of the surface if the bridge is
+  ever exposed beyond loopback, and wire the verdict to whatever supervises the process.
 
 ### Observability: instrumented in-process, but the trace stops at the .NET boundary
 
@@ -170,6 +243,7 @@ OpenTelemetry package appears below the composition root. Published today:
 | `mcpbridge.fdc3.requests.active` | in-flight intent work, per direction (socket-origin vs container-origin) |
 | `mcpbridge.fdc3.raise.duration`, `.fanout.duration` | what the caller waited for |
 | `mcpbridge.fdc3.peer.answer.duration`, `.peer.failures` | **which hop spent the budget** — per peer agent, by name |
+| `mcpbridge.fdc3.requests.rejected` | which per-agent quota is firing (in-flight vs rate) — load shedding, read against `requests.active` |
 | `mcpbridge.fdc3.outbound.drops` | what the slow-consumer isolation bound actually cost |
 | `mcpbridge.mcp.sessions.active`, `.tool.calls`, `.tool.duration` | the MCP surface, sliceable by the same tag keys |
 
@@ -196,7 +270,9 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients
   keep getting wrong" is worth answering); `mcpbridge.agent` carries the bridge-assigned agent
   name, whose charset and length are bounded by `AgentNames.Sanitize` but whose *value set* is
-  not, so an agent reconnecting under fresh names mints fresh series. The OTel SDK's default
+  not, so an agent reconnecting under fresh names mints fresh series. (`requests.rejected` is
+  deliberately NOT tagged by agent for exactly this reason — it is the instrument an abusive
+  client drives hardest, so its offender goes to the log instead.) The OTel SDK's default
   per-stream cardinality limit means this is not an OOM — it is worse to diagnose: once a typo
   loop or a port scanner has burned the budget, genuine series fold into `otel.metric.overflow`
   and the instrument quietly stops answering its question, `peer.answer.duration` included. A

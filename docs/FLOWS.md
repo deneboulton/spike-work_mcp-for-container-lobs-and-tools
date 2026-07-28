@@ -878,6 +878,50 @@ a bounded `route` on the bus message (`Fdc3:MaxRemoteHops`), a self-target refus
 cycle a route cannot see, because it crosses the socket — bridge-internal in-flight state that
 refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled.
 
+## Per-agent quota refusal (Stage 5 batch 4c — shedding, not evicting)
+
+What to notice: **a quota refusal is an answer, not a disconnection.** The greedy agent keeps its
+socket, its name and its place in everyone's fan-out; it is told *this request* cannot be served
+right now, on the response type its request asked for, and is free to retry. That is the whole
+distinction between the two families of control at this seam — the frame layer's ceilings
+(undecodable, oversized, pre-handshake) close the socket because their breach means "never again",
+while the router's ceilings refuse a request because theirs mean "later". Note also the second
+half of the diagram: the healthy agent is admitted in the same instant, because the ceiling is
+per **session**, not per bridge.
+
+The literal on the wire is `ResolveError.ResolverUnavailable` — *"not currently able to handle the
+request"*, and FDC3 has no member that means "rate limited". The human sentence that would say
+which ceiling fired never crosses the socket; it goes to the log and to
+`mcpbridge.fdc3.requests.rejected` (docs/FDC3-COVERAGE.md records the deviation).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as Greedy agent
+    participant H as Healthy agent
+    participant D as AgentSessionRegistry.DeliverAsync
+    participant R as IntentRequestRouter
+    participant Q as AgentQuota (per session)
+
+    Note over D: frame-layer ceilings first — size, decodability,<br/>handshake state. Their remedy is closing the socket.
+    G->>D: findIntentRequest (nth in flight)
+    D->>R: HandleAsync (an intent-surface REQUEST)
+    R->>Q: TryAdmit
+    Q-->>R: QuotaRejection.InFlight
+    R-->>G: findIntentResponse {error: ResolverUnavailable}<br/>meta.errorSources:[openfin-container]
+    Note over R: WARNING log names the agent and the ceiling;<br/>requests.rejected{reason=in_flight_limit}++
+
+    H->>D: findIntentRequest
+    D->>R: HandleAsync
+    R->>Q: TryAdmit (H's OWN quota)
+    Q-->>R: lease
+    R->>R: fan-out / local catalog…
+    R-->>H: findIntentResponse {appIntent}
+    R->>Q: lease.Dispose() — in a finally, on every path
+
+    Note over G,Q: A response an agent sends BACK (its answer to our fan-out)<br/>never passes through TryAdmit: throttling a cooperative peer<br/>would turn it into an errorSource for cooperating.
+```
+
 ## Topic reference
 
 | Topic | Kind | Carries |
