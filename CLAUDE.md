@@ -94,5 +94,11 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 - Dev-browser caveat: a launch-on-intent `window.open` can navigate the Interop
   Router's own tab (killing the router seat → invocations time out). Reopen
   `router.html` to recover.
+- **Never `location.reload()` the kernel window under OpenFin** — the interop broker
+  is installed once by `fin.Platform.init`, and apps' interop clients stay bound to
+  that installation, so a reload silently stops delivering intents to apps: no
+  handler runs, nothing is logged, `getResult()` just hangs. It looks exactly like a
+  product bug and has already cost one bogus finding. Relaunch the container instead,
+  and re-run any measurement taken after a reload.
 - Demo entry points: `npm run demo` (app-direct) / `npm run demo:kernel` (kernel
   topology; bridge takes `--Bridge:Topology=kernel`).

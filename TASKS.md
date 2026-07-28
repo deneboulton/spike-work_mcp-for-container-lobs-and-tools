@@ -425,7 +425,8 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   intent surface is a projection"). **Still open:** live run in both topologies under real OpenFin;
   the earlier "declared populations with provenance" clause belongs to batch 3 (inside → out) and
   is not needed for outside → in.
-- [ ] **3 — Inside → out** (discovery model revised — Dene, 2026-07-27). **Spec finding:** FDC3
+- [x] **3 — Inside → out** (done 2026-07-28, all four sub-batches live-verified under OpenFin).
+  (discovery model revised — Dene, 2026-07-27). **Spec finding:** FDC3
   bridging has **no `addIntentListener` message** — the plan's declared-populations model (remote
   apps registering into `CapabilityRegistry` under the bridge's instanceId) relied on a message
   that does not exist in v2.2.3. The bridging spec's only discovery mechanism is **`findIntent`
@@ -457,8 +458,8 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     `IntentHandlerRejected`, `DesktopAgentNotFound`, and `findIntentsByContext`. 5 live tests; 15
     vitest total in the package. This is the conformance proof for 3a's hub machinery over real
     sockets, with no code shared with the bridge.
-  - [~] **3c — container app initiates** (code-complete + headless/live-bus verified 2026-07-27;
-    the OpenFin container run is the one thing outstanding, shared with batch 2). The container is
+  - [x] **3c — container app initiates** (done 2026-07-27; live-verified under OpenFin the same
+    day, and the one gap that run found is closed by 3d below). The container is
     now a first-class asker: a new bus link `platform/fdc3/remote` (`fdc3.remote.findIntent` /
     `…findIntentsByContext` / `…raiseIntent`), TS zod (`packages/interop/src/protocol/fdc3Remote.ts`)
     ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways, served by
@@ -509,15 +510,17 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     Remaining deviation, recorded in FDC3-COVERAGE: a post-resolution remote failure rejects
     `raiseIntent` rather than `getResult()`, because a failed answer carries no `IntentResolution`
     to hand back and `source.instanceId` MUST be set.
-- [ ] **A local raise's `getResult()` does not settle** (found 2026-07-28 while verifying 3d;
-  **predates all FDC3 work** — confirmed against a stashed baseline, so it is not fallout from the
-  remote path). A desk raising at a *container* app resolves correctly but its
-  `IntentResolution.getResult()` times out, because a desk's handlers live on the bus plane and
-  nothing feeds the handler's result back into the runtime's own intent-result plumbing. Harmless
-  for every in-repo flow (MCP and the platform API both take the bus answer) and invisible until
-  now, but it means the remote path is currently the *only* one where `getResult()` works — an
-  asymmetry a real FDC3-native desk would trip over. Fix: have the container's native intent
-  listener return the handler's result. Container-integration work, not a bridge batch.
+- [ ] **A reloaded kernel window stops delivering intents, silently** (found 2026-07-28). On a
+  fresh container a local raise delivers and `getResult()` settles with the handler's result;
+  reload the kernel's provider window and the identical raise is never delivered — no handler, no
+  broker activity, a hanging `getResult()` — until the container is relaunched. The broker is
+  installed once by `fin.Platform.init`, and apps' interop clients stay bound to that installation,
+  so a provider reload (or a runtime-restarted provider) strands them with no error anywhere. Fix:
+  apps re-attach on a provider-restart lifecycle event, and the kernel refuses loudly if it finds a
+  broker already installed. Container-integration work, not a bridge batch; the run gotcha is in
+  CLAUDE.md so it is not rediscovered as a phantom bug.
+  *(This replaces an earlier "a local raise's `getResult()` never settles" item, which was this
+  same reload artifact measured on a poisoned container. A fresh-container run disproved it.)*
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
