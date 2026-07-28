@@ -171,6 +171,49 @@ public sealed class IntentFanoutTests
     }
 
     /// <summary>
+    /// The REQUEST direction of the same rule, <c>agent-bridging/spec.md:861</c>: *"It is the
+    /// Bridge's responsibility to validate all messages that flow to and from Desktop Agents. When
+    /// a request message is malformed the bridge MUST send a bridge error response message with
+    /// `BridgingError.MalformedMessage` error to the sender."*
+    ///
+    /// Every one of these payloads is missing a member the schema marks required, which is the
+    /// malformation that matters and the one that used to escape. <c>Deserialize&lt;T&gt;</c>
+    /// returns null for a JSON <c>null</c> but THROWS for a missing <c>required</c> member, so the
+    /// `payload is null` guard these branches were written around never saw the real case: the
+    /// throw unwound through the receive loop and killed the socket instead. The agent that broke
+    /// the protocol got a dead connection, and the MUST above went unanswered — a conformance
+    /// failure in the very branch written to answer someone else's.
+    ///
+    /// A Theory over all three request types on purpose: the bug was identical in each, so a fix
+    /// applied to the one that was noticed would have left the other two.
+    /// </summary>
+    [Theory]
+    [InlineData("findIntentRequest", "findIntentResponse")]
+    [InlineData("findIntentsByContextRequest", "findIntentsByContextResponse")]
+    [InlineData("raiseIntentRequest", "raiseIntentResponse")]
+    public async Task A_request_missing_a_required_member_is_refused_with_MalformedMessage(string requestType, string responseType)
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+
+        await registry.DeliverAsync(origin, Frames.Utf8($$"""
+            { "type": "{{requestType}}", "payload": { },
+              "meta": { "requestUuid": "bad-1", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+            """), CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, responseType);
+        Assert.Equal("bad-1", RequestUuid(response));
+        Assert.Equal("MalformedMessage", response.GetProperty("payload").GetProperty("error").GetString());
+
+        // And the socket is still usable afterwards, which is the half a thrown bind destroyed:
+        // one bad frame is that agent's problem with that request, not the end of its connection.
+        // Matched by uuid, not just by type: for the findIntent row the refusal above is itself a
+        // findIntentResponse, so a type-only wait would re-match the frame we just asserted on.
+        await registry.DeliverAsync(origin, FindIntentReq("ViewChart", "good-1"), CancellationToken.None);
+        await originCh.WaitForFrameAsync("findIntentResponse", f => RequestUuid(f) == "good-1");
+    }
+
+    /// <summary>
     /// <c>agent-bridging/spec.md:863</c>: *"Where responses to requests from other agents are
     /// malformed, the bridge MUST send a bridge error response message with
     /// `BridgingError.MalformedMessage` to the sender and record `BridgingError.MalformedMessage`

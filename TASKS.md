@@ -743,14 +743,27 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
   design is shaped this way) and `docs/SPEC-COVERAGE.md` / `docs/FDC3-COVERAGE.md` (what of each
   spec is implemented); this one answers *where does a thing live*. Should be checked against the
   code when a component's surface changes.
-- [ ] **A `required`-member payload throws instead of answering `MalformedMessage`** (found
-  2026-07-28 by batch 4c). `IntentRequestRouter.HandleAsync` binds request payloads with
-  `System.Text.Json`, which **throws** on a missing `required` member rather than returning null —
-  so the `payload is null` malformed branches are near-dead code, and the exception escapes through
-  `DeliverAsync` to the socket handler. An agent that omits a required member gets no
-  `BridgingError.MalformedMessage` response, which is the one the spec asks for. Fix: bind
-  defensively at that entry and answer on the malformed path; `AgentQuotaTests` currently documents
-  the throwing behaviour with `Assert.ThrowsAny` and should flip to asserting the response.
+- [x] **A `required`-member payload throws instead of answering `MalformedMessage`** (found
+  2026-07-28 by batch 4c, fixed the same day). `System.Text.Json` returns null for a JSON `null`
+  but **throws** for a missing `required` member, so every `payload is null` guard on this wire
+  looked like coverage while missing the only malformation that matters. On the request side the
+  throw unwound through `DeliverAsync` and killed the socket, so an agent that omitted a required
+  member got a dead connection instead of the `BridgingError.MalformedMessage` that
+  `agent-bridging/spec.md:861` makes a MUST — a conformance failure in the very branch written to
+  answer someone else's.
+  The fix is one defensive bind, `Fdc3Json.TryBind`, sited next to the wire conventions so it is
+  the default rather than a call-site precaution. `PeerIntentBroker.Binds` had already worked this
+  out privately in batch 4b; that local copy now delegates, and the **six** other raw
+  `Deserialize` calls that had the same bug are converted — three request binds in
+  `IntentRequestRouter`, two fan-out collation callbacks, and four in `RemoteIntentGateway` (the
+  container-origin path, where an unbindable peer answer could fail a fan-out that had other
+  peers' good answers in hand). Only `JsonException` is caught: that is a verdict about the peer,
+  and anything else is a fault in us.
+  314 xunit + 1 skipped (was 311), 0 warnings. Mutation-checked — disabling the catch turns six
+  tests red, including the two pre-existing response-direction conformance tests that now route
+  through the shared helper. New `IntentFanoutTests` Theory covers all three request types (the
+  bug was identical in each, so a fix applied to the noticed one would have left the others) and
+  asserts the socket stays usable afterwards. Docs: FDC3-COVERAGE.
 - [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
   output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
   our registration wire says what a handler returns — so today the bridge leaves it unset and a

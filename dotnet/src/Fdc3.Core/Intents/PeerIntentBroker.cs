@@ -452,20 +452,10 @@ public sealed class PeerIntentBroker(
     /// <see cref="JsonElement"/> and re-serialising our own record would silently drop any field
     /// the peer sent that our record does not model.
     ///
-    /// <see cref="JsonException"/> is caught rather than allowed to propagate because a missing
-    /// <c>required</c> member throws instead of yielding null, and this runs on the peer's receive
-    /// loop: an escape here would cost an unrelated agent its socket. A malformed payload is a
-    /// verdict to return, never an exception to raise.
+    /// The defensive bind itself is <see cref="Fdc3Json.TryBind{T}"/>, which is where the reason
+    /// a raw <c>Deserialize</c> is wrong on this wire is written down. This wrapper exists only to
+    /// express the discard: callers here want the verdict, not the value.
     /// </summary>
-    private static bool Binds<T>(JsonElement payload)
-    {
-        try
-        {
-            return payload.Deserialize<T>(Fdc3Json.Options) is not null;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+    private static bool Binds<T>(JsonElement payload) where T : class =>
+        Fdc3Json.TryBind<T>(payload, out _);
 }
