@@ -313,6 +313,18 @@ and never a filter that could drop a field we do not model. Tests:
 `IntentFanoutTests.A_malformed_resolution_from_the_target_is_refused_not_relayed` and
 `…A_malformed_result_from_the_target_is_refused_after_a_good_resolution`.
 
+**And to every inbound request**, which is the same sentence's first half: *"When a request message
+is malformed the bridge MUST send a bridge error response message with `BridgingError.MalformedMessage`
+error to the sender"* (`agent-bridging/spec.md`). All three request types answer that way, and the
+malformation that counts is a missing **required** member — so binding is `Fdc3Json.TryBind`, never a
+raw `Deserialize`. The distinction is not stylistic: `Deserialize<T>` returns null for a JSON `null`
+but *throws* for a missing `required` member, so a `payload is null` guard looks like coverage while
+missing the only case that matters. Both directions now bind through the one helper, and the request
+side is pinned by a Theory over all three types
+(`IntentFanoutTests.A_request_missing_a_required_member_is_refused_with_MalformedMessage`), which also
+asserts the socket survives — one bad frame is that agent's problem with that request, not the end of
+its connection.
+
 *Mind the spelling.* The TypeScript enum key is `ResponseTimedOut` and the wire value is
 `"ResponseToBridgeTimedOut"` (`agent-bridging/spec.md`: `ResponseTimedOut =
 'ResponseToBridgeTimedOut'`). Bridging prose cites the key; `api.schema.json` and every generated

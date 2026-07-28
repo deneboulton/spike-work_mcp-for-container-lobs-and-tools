@@ -54,9 +54,9 @@ public sealed class RemoteIntentGateway(
 
         await peers.FanOutAsync(IntentMessageTypes.FindIntentRequest, payload, Ask(), collation, (resp, agent) =>
         {
-            var body = resp.Payload.Deserialize<FindIntentSuccessResponsePayload>(Fdc3Json.Options);
-            if (body?.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
-            return body is not null;
+            if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
+            if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
+            return true;
         }, ct).ConfigureAwait(false);
 
         return new RemoteFindIntentResponse
@@ -79,8 +79,7 @@ public sealed class RemoteIntentGateway(
 
         await peers.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, payload, Ask(), collation, (resp, agent) =>
         {
-            var body = resp.Payload.Deserialize<FindIntentsByContextSuccessResponsePayload>(Fdc3Json.Options);
-            if (body is null) return false;
+            if (!Fdc3Json.TryBind<FindIntentsByContextSuccessResponsePayload>(resp.Payload, out var body)) return false;
             foreach (var ai in body.AppIntents)
             {
                 if (!byIntent.TryGetValue(ai.Intent.Name, out var list)) byIntent[ai.Intent.Name] = list = [];
@@ -234,7 +233,7 @@ public sealed class RemoteIntentGateway(
 
         public void Resolution(JsonElement payload, DesktopAgentIdentifier source)
         {
-            var body = payload.Deserialize<RaiseIntentSuccessResponsePayload>(Fdc3Json.Options);
+            Fdc3Json.TryBind<RaiseIntentSuccessResponsePayload>(payload, out var body);
             lock (_gate)
             {
                 _resolution = body?.IntentResolution;
@@ -244,7 +243,7 @@ public sealed class RemoteIntentGateway(
 
         public void Result(JsonElement payload, DesktopAgentIdentifier source)
         {
-            var body = payload.Deserialize<RaiseIntentResultSuccessResponsePayload>(Fdc3Json.Options);
+            Fdc3Json.TryBind<RaiseIntentResultSuccessResponsePayload>(payload, out var body);
             lock (_gate)
             {
                 // A peer that answers with an unreadable result payload has still HANDLED the

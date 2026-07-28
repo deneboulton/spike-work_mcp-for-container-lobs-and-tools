@@ -218,14 +218,17 @@ public sealed class AgentQuotaTests
 
         await WaitUntil(() => session.Quota.InFlight == 0, "every settled request to release its slot");
 
-        // The other exit that must not strand a slot: a request that never reaches a background
-        // task at all. A payload missing a required member throws out of the bind (System.Text.Json
-        // treats `required` as an exception, not a null), so the release has to be a `finally` and
-        // not a line at the bottom of the happy path.
-        await Assert.ThrowsAnyAsync<Exception>(() => registry.DeliverAsync(session, Frames.Utf8("""
+        // The other exit that must not strand a slot: a request refused before any background task
+        // exists. A payload missing a required member is bound defensively (Fdc3Json.TryBind), so
+        // this is an answered refusal rather than a throw — and the slot still has to come back
+        // from the `finally` rather than from the bottom of the happy path.
+        await registry.DeliverAsync(session, Frames.Utf8("""
             { "type": "findIntentRequest", "payload": { },
               "meta": { "requestUuid": "bad-1", "timestamp": "2026-07-28T10:00:00.000Z" } }
-            """), CancellationToken.None).AsTask());
+            """), CancellationToken.None);
+        await channel.WaitForFrameAsync(
+            IntentMessageTypes.FindIntentResponse,
+            f => f.GetProperty("meta").GetProperty("requestUuid").GetString() == "bad-1");
         Assert.Equal(0, session.Quota.InFlight);
     }
 

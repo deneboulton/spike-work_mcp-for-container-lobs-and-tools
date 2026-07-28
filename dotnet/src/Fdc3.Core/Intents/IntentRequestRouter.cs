@@ -90,8 +90,7 @@ public sealed class IntentRequestRouter(
             {
                 case IntentMessageTypes.FindIntentRequest:
                 {
-                    var payload = frame.Payload.Deserialize<FindIntentRequestPayload>(Fdc3Json.Options);
-                    if (requestUuid is null || payload is null)
+                    if (requestUuid is null || !Fdc3Json.TryBind<FindIntentRequestPayload>(frame.Payload, out var payload))
                     {
                         log.LogWarning("fdc3 session {Session} sent a malformed findIntentRequest", session.SessionId);
                         if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentRequest");
@@ -106,8 +105,7 @@ public sealed class IntentRequestRouter(
                 }
                 case IntentMessageTypes.FindIntentsByContextRequest:
                 {
-                    var payload = frame.Payload.Deserialize<FindIntentsByContextRequestPayload>(Fdc3Json.Options);
-                    if (requestUuid is null || payload is null)
+                    if (requestUuid is null || !Fdc3Json.TryBind<FindIntentsByContextRequestPayload>(frame.Payload, out var payload))
                     {
                         log.LogWarning("fdc3 session {Session} sent a malformed findIntentsByContextRequest", session.SessionId);
                         if (requestUuid is not null) SendError(session, IntentMessageTypes.FindIntentsByContextResponse, BridgingError.MalformedMessage, requestUuid, "malformed findIntentsByContextRequest");
@@ -260,9 +258,12 @@ public sealed class IntentRequestRouter(
         var find = new FindIntentRequestPayload { Intent = intent, Context = context, ResultType = resultType };
         await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers), collation, (resp, agent) =>
         {
-            var body = resp.Payload.Deserialize<FindIntentSuccessResponsePayload>(Fdc3Json.Options);
-            if (body?.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
-            return body is not null;
+            // A peer whose answer does not bind is not consumed (false), so it collates as an
+            // errorSource like any other unusable reply — one malformed peer never costs the
+            // others their contribution.
+            if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
+            if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
+            return true;
         }, ct).ConfigureAwait(false);
 
         if (apps.Count == 0 && collation.ErrorSources.Count == 0)
@@ -298,9 +299,11 @@ public sealed class IntentRequestRouter(
         var find = new FindIntentsByContextRequestPayload { Context = context, ResultType = resultType };
         await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers), collation, (resp, agent) =>
         {
-            var body = resp.Payload.Deserialize<FindIntentsByContextSuccessResponsePayload>(Fdc3Json.Options);
-            if (body is not null) Merge(body.AppIntents, agent);
-            return body is not null;
+            // Same contract as findIntent's collation above: an unbindable peer answer is not
+            // consumed, so it becomes an errorSource rather than an exception out of the fan-out.
+            if (!Fdc3Json.TryBind<FindIntentsByContextSuccessResponsePayload>(resp.Payload, out var body)) return false;
+            Merge(body.AppIntents, agent);
+            return true;
         }, ct).ConfigureAwait(false);
 
         var appIntents = byIntent
@@ -321,8 +324,9 @@ public sealed class IntentRequestRouter(
     {
         // The lease is released by whichever exit this method takes: each refusal disposes it
         // before returning, and each spawning branch hands it to MeasureRaiseAsync's finally.
-        var payload = frame.Payload.Deserialize<RaiseIntentRequestPayload>(Fdc3Json.Options);
-        if (requestUuid is null || payload is null || string.IsNullOrEmpty(payload.App.AppId))
+        if (requestUuid is null
+            || !Fdc3Json.TryBind<RaiseIntentRequestPayload>(frame.Payload, out var payload)
+            || string.IsNullOrEmpty(payload.App.AppId))
         {
             lease.Dispose();
             log.LogWarning("fdc3 session {Session} sent a malformed raiseIntentRequest", session.SessionId);
