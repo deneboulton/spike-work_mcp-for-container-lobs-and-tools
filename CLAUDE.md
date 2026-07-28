@@ -102,3 +102,34 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   and re-run any measurement taken after a reload.
 - Demo entry points: `npm run demo` (app-direct) / `npm run demo:kernel` (kernel
   topology; bridge takes `--Bridge:Topology=kernel`).
+
+## Live verification under real OpenFin (how to actually prove a container claim)
+
+Unit suites and the `*.live.test.ts` runs prove wire shapes; neither proves what the
+OpenFin runtime does. When a claim is about the *container* — an intent reaching a real
+desk, `getResult()`, the interop broker — drive the real windows. The recipe, which is
+not obvious and takes a while to rediscover:
+
+1. **Temporarily** add `--remote-debugging-port=9222` to `runtime.arguments` in every
+   `manifests/*.json` (the runtime is shared per security realm, so they must match).
+   `git checkout manifests/` when done — never commit it.
+2. Dev servers first (`npm run dev:apps`), then launch in order, waiting for each:
+   `platform-kernel` → `interop-router` → desks (`npx openfin-cli --launch --config …`).
+3. Bridge **last**, on the container's own fabric:
+   `dotnet run --project dotnet/src/McpBridge.Server -- --Bridge:Topology=kernel --Bridge:Transport=openfin`
+   (drop `--Bridge:Topology` for app-direct). Without `--Bridge:Transport=openfin` the
+   bridge sits on its dev ws hub and the container never joins it — `/readyz` reports
+   `transport`, so check it rather than assuming.
+4. Drive a window over CDP: `GET http://localhost:9222/json/list`, pick the target by
+   URL, connect to its `webSocketDebuggerUrl`, and send `Runtime.evaluate` with
+   `awaitPromise: true, returnByValue: true`. A desk's FDC3 handle is
+   `fin.Interop.connectSync('platform-kernel', {}).getFDC3Sync('2.0')` — the same handle
+   the app's own boot obtains, so calls go through the real broker.
+5. **Always bound in-page promises** (`Promise.race` with a timeout) — an unsettled
+   `getResult()` otherwise hangs the CDP call with no diagnosis.
+6. Assert on the **desk's own DOM**, not just the response. A raise that "succeeded"
+   and a ticket that actually appeared are different claims, and a careless substring
+   check will match a currency-pair button rather than an order.
+
+Always start from a **freshly launched** container (see the reload gotcha above), and
+re-run anything measured on a container you have reloaded.
