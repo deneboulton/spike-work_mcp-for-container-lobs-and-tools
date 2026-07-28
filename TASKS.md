@@ -619,24 +619,12 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   channel, and the FDC3-COVERAGE entry flipping Channel results from ❌ to ✅. Update
   docs/FDC3-COVERAGE.md and the ARCHITECTURE note when it lands.
 
-### Open, still
+### Conformance defects found by batch 4b (both fixed)
 
-- [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
-  output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
-  our registration wire says what a handler returns — so today the bridge leaves it unset and a
-  `findIntent` that specifies a `resultType` matches no container app, because the spec's filter is
-  a MUST and claiming unverifiable support is the worse failure. Fix: an optional `resultType` on
-  the intent binding (TS zod + C# records + golden parity both ways), populated by app teams,
-  surfaced on `AppMetadata`, and used for the filter. Until then result-typed discovery genuinely
-  cannot see this container. *(Found 2026-07-28: the field was being filled with the binding's
-  INPUT context type, i.e. every desk claimed to return what it consumes.)*
-- [ ] **Standard-context per-type validation for a bridged raise.** Today `IntentCatalog.RaiseAsync`
-  enforces only the base `context.schema.json` rule (an object with a non-empty string `type`), and
-  leans on the *target's* registered `inputSchema` for the real gate — which is sound for a raise at
-  a container app and does nothing for one aimed at a remote app, whose schema we never see. The
-  vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
-  repo and the decision to validate against them (unknown types degrading to the base schema) was
-  taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
+Writing the chaos suite surfaced two places where the bridge did not match the vendored spec.
+Neither was a bug in the suite; both were live defects an agent that validates its frames would
+have hit. Recorded here rather than under "Open, still" because they are closed.
+
 - [x] **`meta.errorDetails` carries an FDC3 error literal, not prose** (done 2026-07-28,
   live-verified). Found by batch 4b's chaos suite. The bridge wrote human sentences ("no response
   before the peer deadline") into `meta.errorDetails`, where the vendored schema requires a member
@@ -687,6 +675,25 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   turns exactly them red), and phase-split because the two arms fail into different FDC3 error
   spaces. 292 xunit + 1 skipped. Live: 19 `fdc3-agent` + 90 `kernel` green — the two-agent live
   test performs a real forwarded raise, which is what proves the new bind does not reject
+
+### Open, still
+
+- [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
+  output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
+  our registration wire says what a handler returns — so today the bridge leaves it unset and a
+  `findIntent` that specifies a `resultType` matches no container app, because the spec's filter is
+  a MUST and claiming unverifiable support is the worse failure. Fix: an optional `resultType` on
+  the intent binding (TS zod + C# records + golden parity both ways), populated by app teams,
+  surfaced on `AppMetadata`, and used for the filter. Until then result-typed discovery genuinely
+  cannot see this container. *(Found 2026-07-28: the field was being filled with the binding's
+  INPUT context type, i.e. every desk claimed to return what it consumes.)*
+- [ ] **Standard-context per-type validation for a bridged raise.** Today `IntentCatalog.RaiseAsync`
+  enforces only the base `context.schema.json` rule (an object with a non-empty string `type`), and
+  leans on the *target's* registered `inputSchema` for the real gate — which is sound for a raise at
+  a container app and does nothing for one aimed at a remote app, whose schema we never see. The
+  vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
+  repo and the decision to validate against them (unknown types degrading to the base schema) was
+  taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
   legitimate traffic. Docs: FDC3-COVERAGE.
 - [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
