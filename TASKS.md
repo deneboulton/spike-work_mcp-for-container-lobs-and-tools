@@ -609,7 +609,15 @@ actually handled as it crosses the libraries.
   and **the boundary types** — what is in-process, what crosses a process, what rides the
   IAB, what crosses a loopback socket. The boundary distinction is the part usually lost,
   and it is what makes the trust and liveness stories legible.
-- [ ] **Diagram 2 — how FDC3/interop concerns are mapped inside the container.** The
+- [x] **Diagram 2 — how FDC3/interop concerns are mapped inside the container** (done 2026-07-28,
+  [docs/DIAGRAMS.md](docs/DIAGRAMS.md)). Names the three vocabularies (native FDC3, bridged FDC3,
+  our envelopes), colours who holds which, and marks the four translation boundaries: T1 the
+  platform client's dual-wiring of one tool spec onto both planes, T2 the kernel broker (including
+  3d's proxy listener and the `fdc3.remote.*` bus leg), T3 the bridged dialect stopping at
+  `Fdc3.Core` by compiler-enforced assembly graph, T4 FDC3 → `Invocation` before anything goes
+  inward. Includes the visual reading of "the satellite never speaks FDC3": no arrow from the .NET
+  host reaches an app window or the native fabric. Diagrams 1 and 3 remain.
+  Original spec: The
   container already speaks native FDC3 (Stages 4A/4B), and that mapping lives in several
   places without ever being drawn: the kernel's `interopOverride` broker
   (`handleFiredIntent` → `setIntentTarget`), the router's native raise binding, the platform
