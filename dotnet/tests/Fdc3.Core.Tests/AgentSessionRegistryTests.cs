@@ -499,4 +499,121 @@ public class AgentSessionRegistryTests
         Assert.Single(witness.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate),
             u => u.GetProperty("payload").TryGetProperty("removeAgent", out _));
     }
+
+    /// <summary>
+    /// Degrading is per-DIRECTION, and an inbound frame only clears one of them.
+    ///
+    /// An agent that floods the bridge while never draining its own socket is the adversarial
+    /// case: every frame it sends refreshes its liveness TTL, so the silence backstop never
+    /// fires for it. If an inbound frame also cleared a queue-overflow degradation, that agent
+    /// would flip back to Active on every hop, reset the degraded grace forever, and stay in the
+    /// population — bounded in memory, but a permanent bogus errorSource in every other agent's
+    /// discovery. So a frame received proves the peer is TALKING; recovery additionally requires
+    /// evidence it is LISTENING, which is the queue having moved.
+    /// </summary>
+    [Fact]
+    public async Task An_agent_degraded_by_a_full_queue_does_not_recover_merely_by_talking()
+    {
+        var clock = NewClock();
+        var options = TestOptions.Default with { OutboundQueueDepth = 1 };
+        await using var registry = Frames.Registry(options, clock);
+
+        // A consumer whose pump parks inside its first send, so everything after it accumulates
+        // in the bounded queue and nowhere else.
+        var channel = new FakeAgentChannel { Block = true };
+        var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await registry.DeliverAsync(session, Frames.Handshake("deaf"), CancellationToken.None);
+
+        // Fill the queue past its bound. The refusal is what demotes the session — the verdict
+        // lives in TrySend, so it is drawn on whichever path refused, not only on a broadcast.
+        await BlockUntilQueueRefusesAsync(session);
+        Assert.Equal(AgentConnectionState.Degraded, session.State);
+
+        // It keeps talking. That is not evidence of anything the degradation was about.
+        await registry.DeliverAsync(session, Frames.Handshake("deaf", requestUuid: "req-2"), CancellationToken.None);
+        Assert.Equal(AgentConnectionState.Degraded, session.State);
+
+        // Once it starts reading again, the queue drains and the next frame recovers it: degraded
+        // is a state to leave, not a sentence.
+        channel.Release();
+        await channel.WaitForSendsAsync(2);
+        await registry.DeliverAsync(session, Frames.Handshake("deaf", requestUuid: "req-3"), CancellationToken.None);
+        Assert.Equal(AgentConnectionState.Active, session.State);
+    }
+
+    /// <summary>
+    /// The other half of that rule, and the one that protects a HEALTHY agent. Recovery on an
+    /// inbound frame is no use to an agent with nothing to say: a fan-out storm briefly overruns
+    /// it, it drains the queue immediately, and then it sits idle — no frame arrives, nothing
+    /// recovers it, and the grace period closes a perfectly live agent for having been outrun once.
+    ///
+    /// So the sweep recovers a drained queue too. What keeps that from resurrecting a half-open
+    /// socket is <c>LastSeen</c>, not a flag recording why the session degraded: an agent degraded
+    /// by SILENCE is past its TTL by definition, so it cannot match this branch, while one degraded
+    /// by overflow has been heard from within the TTL. One condition, both cases, no extra state.
+    /// </summary>
+    [Fact]
+    public async Task An_idle_agent_degraded_by_a_transient_overrun_is_recovered_by_the_sweep()
+    {
+        var clock = NewClock();
+        var options = TestOptions.Default with { OutboundQueueDepth = 1 };
+        await using var registry = Frames.Registry(options, clock);
+
+        var channel = new FakeAgentChannel { Block = true };
+        var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await registry.DeliverAsync(session, Frames.Handshake("quiet"), CancellationToken.None);
+
+        await BlockUntilQueueRefusesAsync(session);
+        Assert.Equal(AgentConnectionState.Degraded, session.State);
+
+        // It starts reading again — but says nothing further, which is what "idle" looks like.
+        channel.Release();
+        await channel.WaitForSendsAsync(2);
+
+        // Well inside the TTL, so this agent is silent-but-recent rather than silent-past-its-TTL.
+        clock.Advance(TimeSpan.FromMilliseconds(options.AgentTtlMs / 2));
+        await registry.SweepAsync(CancellationToken.None);
+
+        Assert.Equal(AgentConnectionState.Active, session.State);
+        Assert.Contains(registry.Connected, a => a.Name == "quiet");
+    }
+
+    /// <summary>
+    /// The guard on that recovery: a half-open socket must still die on schedule. Same sweep, same
+    /// drained queue — the only difference is that this agent has not been heard from inside the
+    /// TTL, and that difference alone must be enough to keep it out of the recovery branch.
+    /// </summary>
+    [Fact]
+    public async Task The_sweep_does_not_recover_an_agent_degraded_by_silence()
+    {
+        var clock = NewClock();
+        await using var registry = Frames.Registry(TestOptions.Default, clock);
+
+        var channel = new FakeAgentChannel();
+        var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await registry.DeliverAsync(session, Frames.Handshake("halfopen"), CancellationToken.None);
+
+        // Past the TTL with an empty outbound queue: the shape that would wrongly match a
+        // recovery keyed on the queue alone.
+        clock.Advance(TimeSpan.FromMilliseconds(TestOptions.Default.AgentTtlMs + 1));
+        await registry.SweepAsync(CancellationToken.None);
+        Assert.Equal(AgentConnectionState.Degraded, session.State);
+
+        // And it stays degraded until the grace closes it, rather than being recovered by the
+        // very next sweep.
+        clock.Advance(TimeSpan.FromMilliseconds(TestOptions.Default.DegradedGraceMs + 1));
+        await registry.SweepAsync(CancellationToken.None);
+        Assert.DoesNotContain(registry.Connected, a => a.Name == "halfopen");
+    }
+
+    /// <summary>Queue frames until the bound refuses one, so the test never guesses at capacity.</summary>
+    private static async Task BlockUntilQueueRefusesAsync(AgentSession session)
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            if (!session.TrySend(new { type = "noop", payload = new { }, meta = new { } })) return;
+            await Task.Yield();
+        }
+        Assert.Fail("the outbound bound never refused a frame");
+    }
 }

@@ -92,25 +92,28 @@ public sealed record IntentResult
 }
 
 /// <summary>
-/// <c>api.schema.json#/definitions/ResolveError</c>, verbatim and complete. Strings rather than
-/// a C# enum for the same reason <see cref="BridgingError"/> is: they travel as the exact
-/// literals a client branches on, and an enum would invite a converter between us and the spec.
-/// The subset this surface actually raises is mapped in <c>Fdc3ErrorMap</c>.
+/// <c>api.schema.json#/definitions/ResolveError</c>, verbatim and complete. Named groupings of
+/// <see cref="ResponseErrorDetail"/> rather than a C# enum: they travel as the exact literals a
+/// client branches on, and an enum would invite a converter between us and the spec. They are
+/// <see cref="ResponseErrorDetail"/>-typed rather than <c>const string</c> so that the phase
+/// they belong to is visible at the call site while the wire field stays closed to prose —
+/// see the header of <c>ResponseErrorDetail.cs</c>. The subset this surface actually raises is
+/// mapped in <c>Fdc3ErrorMap</c>.
 /// </summary>
 public static class ResolveError
 {
-    public const string DesktopAgentNotFound = "DesktopAgentNotFound";
-    public const string IntentDeliveryFailed = "IntentDeliveryFailed";
-    public const string MalformedContext = "MalformedContext";
-    public const string NoAppsFound = "NoAppsFound";
-    public const string ResolverTimeout = "ResolverTimeout";
-    public const string ResolverUnavailable = "ResolverUnavailable";
-    public const string TargetAppUnavailable = "TargetAppUnavailable";
-    public const string TargetInstanceUnavailable = "TargetInstanceUnavailable";
-    public const string UserCancelledResolution = "UserCancelledResolution";
-    public const string ApiTimeout = "ApiTimeout";
-    public const string InvalidArguments = "InvalidArguments";
-    public const string IntentListenerConflict = "IntentListenerConflict";
+    public static readonly ResponseErrorDetail DesktopAgentNotFound = ResponseErrorDetail.From("DesktopAgentNotFound");
+    public static readonly ResponseErrorDetail IntentDeliveryFailed = ResponseErrorDetail.From("IntentDeliveryFailed");
+    public static readonly ResponseErrorDetail MalformedContext = ResponseErrorDetail.From("MalformedContext");
+    public static readonly ResponseErrorDetail NoAppsFound = ResponseErrorDetail.From("NoAppsFound");
+    public static readonly ResponseErrorDetail ResolverTimeout = ResponseErrorDetail.From("ResolverTimeout");
+    public static readonly ResponseErrorDetail ResolverUnavailable = ResponseErrorDetail.From("ResolverUnavailable");
+    public static readonly ResponseErrorDetail TargetAppUnavailable = ResponseErrorDetail.From("TargetAppUnavailable");
+    public static readonly ResponseErrorDetail TargetInstanceUnavailable = ResponseErrorDetail.From("TargetInstanceUnavailable");
+    public static readonly ResponseErrorDetail UserCancelledResolution = ResponseErrorDetail.From("UserCancelledResolution");
+    public static readonly ResponseErrorDetail ApiTimeout = ResponseErrorDetail.From("ApiTimeout");
+    public static readonly ResponseErrorDetail InvalidArguments = ResponseErrorDetail.From("InvalidArguments");
+    public static readonly ResponseErrorDetail IntentListenerConflict = ResponseErrorDetail.From("IntentListenerConflict");
 }
 
 /// <summary>
@@ -120,7 +123,7 @@ public static class ResolveError
 /// </summary>
 public static class ResultError
 {
-    public const string IntentHandlerRejected = "IntentHandlerRejected";
-    public const string NoResultReturned = "NoResultReturned";
-    public const string ApiTimeout = "ApiTimeout";
+    public static readonly ResponseErrorDetail IntentHandlerRejected = ResponseErrorDetail.From("IntentHandlerRejected");
+    public static readonly ResponseErrorDetail NoResultReturned = ResponseErrorDetail.From("NoResultReturned");
+    public static readonly ResponseErrorDetail ApiTimeout = ResponseErrorDetail.From("ApiTimeout");
 }

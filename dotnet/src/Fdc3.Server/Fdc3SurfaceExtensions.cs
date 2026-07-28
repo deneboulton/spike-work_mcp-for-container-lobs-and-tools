@@ -1,4 +1,5 @@
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Intents;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -36,6 +37,11 @@ public static class Fdc3SurfaceExtensions
             .ValidateOnStart();
         services.AddSingleton(sp => sp.GetRequiredService<IOptions<Fdc3BridgeOptions>>().Value);
 
+        // This surface's instruments, created on the bridge's single Meter/ActivitySource (the
+        // host registers BridgeDiagnostics). The connection layer, the peer broker and both
+        // intent entry points pick it up through their optional constructor parameter — optional
+        // so the FDC3 core still stands up, and still tests, with no telemetry at all.
+        services.AddSingleton<Fdc3Diagnostics>();
         // Authentication is a seam, and the default implementation is dev-open — read its docs
         // before shipping anything (docs/PRODUCTION-READINESS.md tracks the JWT switch).
         services.AddSingleton<IAgentAuthenticator, DevOpenAgentAuthenticator>();

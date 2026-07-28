@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Platform.Core.Bus;
+using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
 
 namespace Platform.Core.Bridge;
@@ -42,25 +44,88 @@ public interface IInvocationDispatcher
 }
 
 /// <summary>
+/// The measurement both dispatchers share, written once so the two topologies cannot end up
+/// reporting the same event under different tags — which would make "did the kernel hop cost
+/// us anything?" unanswerable, the one comparison the topology split exists to allow.
+///
+/// The span wraps the delivery only. It is the LAST span of the trace by design: the container
+/// legs (kernel → router → app) are correlated by invocation id in the logs, not by a
+/// propagated trace context, because our bus envelopes carry no <c>traceparent</c>. See
+/// ARCHITECTURE.md — that is a decision, not an omission.
+/// </summary>
+internal static class DispatchInstrumentation
+{
+    public static async Task<JsonElement> MeasureAsync(
+        BridgeDiagnostics? diagnostics,
+        string topology,
+        ResolvedInvocation invocation,
+        Func<Task<JsonElement>> deliver)
+    {
+        if (diagnostics is null) return await deliver().ConfigureAwait(false);
+
+        var binding = invocation.Binding.Type;
+        var target = invocation.TargetAppId;
+        var active = new KeyValuePair<string, object?>(DiagnosticTags.Topology, topology);
+        using var activity = diagnostics.StartDispatch(topology, binding, target);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = DiagnosticOutcomes.Ok;
+        diagnostics.DispatchActive.Add(1, active);
+        try
+        {
+            return await deliver().ConfigureAwait(false);
+        }
+        catch (PlatformBusException ex)
+        {
+            // A blown deadline and a handler that threw are different operational facts and the
+            // p99 must not blur them: one says the container is slow, the other that it is broken.
+            outcome = ex.Code == ErrorCodes.Timeout ? DiagnosticOutcomes.Timeout : DiagnosticOutcomes.Error;
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // Ahead of the generic arm on purpose: a withdrawn call is not a broken one. This is
+            // the ordinary shape of an MCP tasks/cancel, a client that hung up mid-call, and host
+            // shutdown — all three would otherwise inflate the container's error rate.
+            outcome = DiagnosticOutcomes.Cancelled;
+            throw;
+        }
+        catch
+        {
+            outcome = DiagnosticOutcomes.Error;
+            throw;
+        }
+        finally
+        {
+            diagnostics.DispatchActive.Add(-1, active);
+            diagnostics.RecordDispatch(activity, topology, binding, target, outcome,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+}
+
+/// <summary>
 /// App-direct delivery: the bridge is a first-class peer on the platform bus and
 /// raises the intent (or hits the request topic) itself. This was the only
 /// dispatcher before the kernel topology existed — extracting it unchanged is the
 /// proof that the topology swap is a delivery concern, not a re-architecture.
 /// </summary>
-public sealed class DirectInvocationDispatcher(IBusConnection bus) : IInvocationDispatcher
+public sealed class DirectInvocationDispatcher(IBusConnection bus, BridgeDiagnostics? diagnostics = null) : IInvocationDispatcher
 {
+    /// <summary>The <see cref="DiagnosticTags.Topology"/> value this dispatcher reports under — the same literal <c>BridgeOptions.Topology</c> selects it by.</summary>
+    private const string TopologyTag = "app-direct";
+
     public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
         // App-direct emits NO progress by design: there is no kernel/router hop to
         // narrate — the bridge raises the intent or hits the request topic itself, in
         // one bus round-trip. That asymmetry with the kernel topology is intentional and
         // documented (ARCHITECTURE.md), so `progress` is deliberately unused here.
-        return invocation.Binding.Type switch
+        return DispatchInstrumentation.MeasureAsync(diagnostics, TopologyTag, invocation, () => invocation.Binding.Type switch
         {
             "intent" => RaiseIntentAsync(invocation, ct),
             "request" => bus.RequestAsync(invocation.Binding.Topic!, invocation.Arguments, invocation.Timeout, ct),
             _ => throw new PlatformBusException(ErrorCodes.Internal, $"unsupported binding '{invocation.Binding.Type}'"),
-        };
+        });
     }
 
     private Task<JsonElement> RaiseIntentAsync(ResolvedInvocation invocation, CancellationToken ct)
@@ -98,9 +163,12 @@ public sealed class DirectInvocationDispatcher(IBusConnection bus) : IInvocation
 /// most specific error (the app's, then the router's) is the one that wins the
 /// race back to the MCP client, not an opaque outer-hop timeout.
 /// </summary>
-public sealed class KernelIngressDispatcher(IBusConnection bus) : IInvocationDispatcher
+public sealed class KernelIngressDispatcher(IBusConnection bus, BridgeDiagnostics? diagnostics = null) : IInvocationDispatcher
 {
     private static readonly TimeSpan OuterGrace = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>The <see cref="DiagnosticTags.Topology"/> value this dispatcher reports under.</summary>
+    private const string TopologyTag = "kernel";
 
     public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
     {
@@ -127,19 +195,22 @@ public sealed class KernelIngressDispatcher(IBusConnection bus) : IInvocationDis
         // into the neutral InvocationProgress shape the caller wants. Progress arrives
         // on the SAME ingress correlation as the eventual response (kernel → bridge),
         // and the bus routes it to this onProgress sink without settling the request.
-        if (progress is null)
+        return DispatchInstrumentation.MeasureAsync(diagnostics, TopologyTag, invocation, () =>
         {
-            return bus.RequestAsync(Topics.KernelIngress, message, invocation.Timeout + OuterGrace, ct);
-        }
-        return bus.RequestAsync(
-            Topics.KernelIngress,
-            message,
-            invocation.Timeout + OuterGrace,
-            onProgress: frame =>
+            if (progress is null)
             {
-                var parsed = PlatformJson.Deserialize<InvocationProgress>(frame);
-                if (parsed is not null) progress.Report(parsed);
-            },
-            ct);
+                return bus.RequestAsync(Topics.KernelIngress, message, invocation.Timeout + OuterGrace, ct);
+            }
+            return bus.RequestAsync(
+                Topics.KernelIngress,
+                message,
+                invocation.Timeout + OuterGrace,
+                onProgress: frame =>
+                {
+                    var parsed = PlatformJson.Deserialize<InvocationProgress>(frame);
+                    if (parsed is not null) progress.Report(parsed);
+                },
+                ct);
+        });
     }
 }

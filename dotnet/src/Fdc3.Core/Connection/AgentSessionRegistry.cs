@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
@@ -96,6 +97,11 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     // present, Active agents' intent-surface frames are delegated to it rather than dropped.
     private readonly IIntentRequestRouter? _intents;
 
+    // Optional for the same reason the router is: the connection layer must stand up without it,
+    // and every test that constructs a registry would otherwise have to supply telemetry it does
+    // not assert on.
+    private readonly Fdc3Diagnostics? _diagnostics;
+
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentSession> _byName = new(StringComparer.Ordinal);
     private readonly ChannelsState.Snapshot _channels = new();
@@ -106,13 +112,15 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         IAgentAuthenticator auth,
         TimeProvider time,
         ILogger<AgentSessionRegistry> log,
-        IIntentRequestRouter? intents = null)
+        IIntentRequestRouter? intents = null,
+        Fdc3Diagnostics? diagnostics = null)
     {
         _options = options;
         _auth = auth;
         _time = time;
         _log = log;
         _intents = intents;
+        _diagnostics = diagnostics;
     }
 
     public IReadOnlyList<ConnectedAgent> Connected =>
@@ -124,7 +132,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
 
     public ValueTask<AgentSession> AcceptAsync(IAgentChannel channel, CancellationToken ct)
     {
-        var session = new AgentSession(channel, _options, _time, _log);
+        var session = new AgentSession(channel, _options, _time, _log, _diagnostics);
         _sessions[session.SessionId] = session;
 
         session.TrySend(new HelloMessage
@@ -158,7 +166,10 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
             var reason = decoded.Rejection == FrameRejection.TooLarge
                 ? AgentCloseReason.FrameTooLarge
                 : AgentCloseReason.ProtocolError;
-            await RemoveAsync(session, reason, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            _diagnostics?.ConnectionRejected(decoded.Rejection == FrameRejection.TooLarge
+                ? ConnectionRejectReasons.FrameTooLarge
+                : ConnectionRejectReasons.ProtocolError);
+            await RemoveAsync(session, reason, BridgingError.MalformedMessage.Value, ct).ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
         }
 
@@ -171,6 +182,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                 if (bridging.Type != ConnectionStepTypes.Handshake)
                 {
                     _log.LogWarning("fdc3 session {Session} sent `{Type}` before handshaking", session.SessionId, bridging.Type);
+                    _diagnostics?.ConnectionRejected(ConnectionRejectReasons.ProtocolError);
                     await RemoveAsync(session, AgentCloseReason.ProtocolError, "expected handshake", ct).ConfigureAwait(false);
                     return AgentFrameOutcome.Closed;
                 }
@@ -218,7 +230,8 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         if (handshake is null)
         {
             _log.LogWarning("fdc3 session {Session} sent a handshake that does not match the schema", session.SessionId);
-            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            _diagnostics?.ConnectionRejected(ConnectionRejectReasons.MalformedHandshake);
+            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage.Value, ct).ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
         }
 
@@ -228,6 +241,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         var auth = await _auth.AuthenticateAsync(handshake.Payload.AuthToken, ct).ConfigureAwait(false);
         if (!auth.Succeeded)
         {
+            _diagnostics?.ConnectionRejected(ConnectionRejectReasons.AuthFailed);
             await RejectAsync(session, handshake.Meta.RequestUuid, auth.FailureMessage ?? "authentication failed", ct)
                 .ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
@@ -292,11 +306,16 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
             // thing to rely on.
             _log.LogWarning("fdc3 session {Session} refused: name `{Requested}` is already assigned",
                 session.SessionId, handshake.Payload.RequestedName);
+            _diagnostics?.ConnectionRejected(ConnectionRejectReasons.DuplicateName);
             await RejectAsync(session, handshake.Meta.RequestUuid, "the requested agent name is unavailable", ct)
                 .ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
         }
 
+        // Counted here, after the announcement, because "accepted" means joined-and-announced —
+        // the same moment the population becomes visible to every other agent.
+        _diagnostics?.ConnectionAccepted();
+        _diagnostics?.AgentJoined();
         _log.LogInformation("fdc3 agent `{Name}` connected on session {Session} (requested `{Requested}`, provider {Provider})",
             name, session.SessionId, handshake.Payload.RequestedName, handshake.Payload.ImplementationMetadata.Provider);
         return AgentFrameOutcome.Accepted;
@@ -383,6 +402,11 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
             return;
         }
 
+        // Symmetrical with AgentJoined, which is raised at the announcement: the connected
+        // up-down counter tracks the ANNOUNCED population, so a session that never joined must
+        // not decrement it — that is how such a counter drifts negative over a long run.
+        _diagnostics?.AgentLeft(reason);
+
         // Step 7. Bulk departure: the agent and everything it fronted leave together, and
         // every remaining agent is told in the same breath. Uncancellable for the reason in
         // the method doc — the session is already out of the tables, so the only way to be
@@ -443,6 +467,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                     // An accepted socket that never handshakes is a slot held by anyone able to
                     // open a TCP connection. The spec bounds neither step, so we do.
                     _log.LogWarning("fdc3 session {Session} did not complete the handshake in time", session.SessionId);
+                    _diagnostics?.ConnectionRejected(ConnectionRejectReasons.HandshakeTimeout);
                     session.Transition(AgentConnectionState.Rejected);
                     await RemoveAsync(session, AgentCloseReason.ProtocolError, "handshake timeout", ct).ConfigureAwait(false);
                     break;
@@ -459,6 +484,24 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                     // cheaper than flapping a live agent's whole population out of discovery.
                     _log.LogInformation("fdc3 agent `{Name}` is silent past its TTL; degraded", session.AssignedName);
                     session.Transition(AgentConnectionState.Degraded);
+                    break;
+
+                case AgentConnectionState.Degraded when session.ChannelOpen
+                        && now - session.LastSeen < ttl
+                        && session.TryRecoverDrainedQueue():
+                    // The counterpart to MarkSeen's recovery, for the agent that has nothing to
+                    // say. A transient overrun degrades a perfectly healthy agent; if it then goes
+                    // quiet — which idle is, not dead — no inbound frame ever arrives to recover
+                    // it, and the grace below would close it 30s later for the crime of being
+                    // briefly outrun by a fan-out storm.
+                    //
+                    // `LastSeen` inside the TTL is what makes this safe to do without tracking WHY
+                    // the session degraded: an agent degraded by SILENCE is past its TTL by
+                    // definition (that is the case above), so it can never match here and a
+                    // half-open socket still dies on schedule. Only an overflow-degraded session
+                    // that has been heard from recently can recover, and only once its queue is
+                    // actually empty.
+                    _log.LogInformation("fdc3 agent `{Name}` drained its send queue; recovered", session.AssignedName);
                     break;
 
                 case AgentConnectionState.Degraded when session.DegradedSince is { } since && now - since >= grace:
@@ -487,32 +530,27 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     {
         foreach (var session in _byName.Values)
         {
+            // Read the state BEFORE the attempt: a refused enqueue is what demotes the session
+            // (see AgentSession.TrySend), so asking afterwards would always find it Degraded and
+            // turn the first refusal into a close. What separates "slow" from "gone" is whether
+            // it was ALREADY degraded when this frame was refused.
             if (session.TrySend(update)) continue;
 
-            if (session.State == AgentConnectionState.Degraded)
-            {
-                // Already degraded and still not draining its queue: this one is gone. Close it
-                // out of band — we are inside a fan-out and must not await a teardown here.
-                _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue while degraded; closing", session.AssignedName);
-                // Observed, not abandoned: this runs after the registry may already be disposed
-                // (host shutdown racing a fan-out), and an unobserved throw there would vanish.
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await RemoveAsync(session, AgentCloseReason.Unresponsive, "outbound queue overflow", CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _log.LogDebug("fdc3 out-of-band teardown of {Session} failed: {Error}", session.SessionId, ex.Message);
-                    }
-                });
-                continue;
-            }
-
+            // NOTE what this loop deliberately does NOT do: close the agent. A refused enqueue
+            // demotes it (AgentSession.TrySend) and the sweep's grace period is the SINGLE closer.
+            //
+            // An earlier shape closed here when the session was already Degraded — "refused twice
+            // means gone". That was defensible only while a queue overflow could be reached from
+            // this loop alone, so the two refusals were separated by however far apart joins and
+            // leaves happen. Once every send path draws the same verdict, the two collapse into
+            // the same instant: one fan-out storm briefly overruns a HEALTHY agent's queue, a
+            // third agent happens to join while it is still full, and the agent is torn down
+            // having had none of its grace. A closer that fires in microseconds is not a grace
+            // period, and evicting a live agent's whole population is the worse failure.
+            //
+            // The demotion is the operator-facing half kept here, because the connection fan-out
+            // is where an overflowing agent is most worth naming in a log.
             _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue; degraded", session.AssignedName);
-            session.Transition(AgentConnectionState.Degraded);
         }
     }
 
@@ -551,7 +589,13 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         if (isError
             && frame.Meta.TryGetProperty("errorDetails", out var details)
             && details.ValueKind == JsonValueKind.Array
-            && details.GetArrayLength() > 0)
+            && details.GetArrayLength() > 0
+            // The element's KIND is checked, not just the array's. `GetString()` throws on any
+            // other ValueKind, and this is peer-controlled text on a non-conforming agent's frame
+            // — `"errorDetails": [42]` from a connected peer would otherwise escape the receive
+            // loop as an unhandled InvalidOperationException. It costs that peer its own socket
+            // rather than the bridge, but a field documented as untrusted has to be read like it.
+            && details[0].ValueKind == JsonValueKind.String)
         {
             detail = details[0].GetString();
         }

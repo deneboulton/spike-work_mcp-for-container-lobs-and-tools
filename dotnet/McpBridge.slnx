@@ -12,5 +12,6 @@
     <Project Path="tests/Platform.Core.Tests/Platform.Core.Tests.csproj" />
     <Project Path="tests/Mcp.Core.Tests/Mcp.Core.Tests.csproj" />
     <Project Path="tests/Fdc3.Core.Tests/Fdc3.Core.Tests.csproj" />
+    <Project Path="tests/McpBridge.Server.Tests/McpBridge.Server.Tests.csproj" />
   </Folder>
 </Solution>

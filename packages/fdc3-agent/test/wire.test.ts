@@ -9,6 +9,7 @@ import {
   RaiseIntentRequestPayloadSchema,
   RaiseIntentResultSuccessResponsePayloadSchema,
   RaiseIntentSuccessResponsePayloadSchema,
+  ResponseErrorDetailSchema,
 } from '../src/index.js';
 
 /**
@@ -75,11 +76,39 @@ describe('intent wire — golden parity with the C# records', () => {
         responseUuid: 'res-3',
         timestamp: '2026-07-27T10:00:00.000Z',
         errorSources: [{ desktopAgent: 'openfin-container' }],
-        errorDetails: ["'nope' does not resolve intent 'CreateFxOrder'"],
+        errorDetails: ['TargetAppUnavailable'],
       },
     };
     const parsed = BridgeErrorResponseMessageSchema.parse(frame);
     expect(parsed.payload.error).toBe('TargetAppUnavailable');
+    // One error source, so one verdict, and it is the same literal the payload carries.
+    expect(parsed.meta.errorDetails).toEqual(['TargetAppUnavailable']);
+  });
+
+  it('rejects prose in errorDetails — the items are ErrorMessages, not messages', () => {
+    // `common.schema.json#/$defs/BridgeResponseErrorDetails` items are
+    // `api/common.schema.json#/$defs/ErrorMessages`. This agent is the repo's INDEPENDENT check
+    // that the bridge's frames are schema-legal, so it has to be the one that says no — a
+    // reference agent that accepts anything cannot witness anything.
+    const frame = {
+      type: 'raiseIntentResponse',
+      payload: { error: 'TargetAppUnavailable' },
+      meta: {
+        requestUuid: 'req-4',
+        responseUuid: 'res-4',
+        timestamp: '2026-07-27T10:00:00.000Z',
+        errorSources: [{ desktopAgent: 'openfin-container' }],
+        errorDetails: ["'nope' does not resolve intent 'CreateFxOrder'"],
+      },
+    };
+    expect(() => BridgeErrorResponseMessageSchema.parse(frame)).toThrow();
+  });
+
+  it('spells the bridging timeout member with its wire value, not its enum key', () => {
+    // agent-bridging/spec.md declares `ResponseTimedOut = 'ResponseToBridgeTimedOut'`, and
+    // ref/findIntent.md names the member by its KEY. The wire carries the value.
+    expect(ResponseErrorDetailSchema.safeParse('ResponseToBridgeTimedOut').success).toBe(true);
+    expect(ResponseErrorDetailSchema.safeParse('ResponseTimedOut').success).toBe(false);
   });
 
   it('requires `app` on a raiseIntent request (bridged raises are pre-targeted)', () => {

@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Diagnostics;
 
 namespace Fdc3.Core.Intents;
 
@@ -50,8 +53,13 @@ public interface IRaiseRelay
     /// Terminal failure. <paramref name="afterResolution"/> distinguishes the error spaces: before
     /// a resolution the failure belongs to phase 1 (a <c>ResolveError</c>), after it to phase 2
     /// (a <c>ResultError</c>).
+    ///
+    /// The two arguments are two different audiences and only one of them is addressable on a
+    /// bridging socket: <paramref name="fdc3Error"/> is the closed-vocabulary literal a client
+    /// branches on, <paramref name="detail"/> is the human explanation for a log or for our own
+    /// remote-intent response. An implementation must never widen the second into the first.
     /// </summary>
-    void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source);
+    void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source);
 }
 
 /// <summary>The outbound half of the intent surface: ask peers, forward a raise to one.</summary>
@@ -89,13 +97,19 @@ public interface IPeerIntentBroker
 /// <summary>
 /// Accumulates the spec's partial-result trio (<c>sources</c> / <c>errorSources</c> /
 /// <c>errorDetails</c>) under a lock, since peers answer in parallel.
+///
+/// <c>errorDetails</c> is a list of <see cref="ResponseErrorDetail"/> and not of strings, which
+/// is what stops a collation site from doing the natural thing and appending its own account of
+/// what went wrong: the spec says these items are <c>ErrorMessages</c> — the closed error
+/// vocabulary — and pairs them positionally with <see cref="ErrorSources"/>, so the array is a
+/// machine-readable per-agent verdict, not a place to write.
 /// </summary>
 public sealed class IntentCollation
 {
     public readonly object Gate = new();
     public readonly List<DesktopAgentIdentifier> Sources = [];
     public readonly List<DesktopAgentIdentifier> ErrorSources = [];
-    public readonly List<string> ErrorDetails = [];
+    public readonly List<ResponseErrorDetail> ErrorDetails = [];
 
     /// <summary>A single-source collation for a purely-local answer (the container alone).</summary>
     public static IntentCollation Container(string containerName)
@@ -107,15 +121,32 @@ public sealed class IntentCollation
 
     public IReadOnlyList<DesktopAgentIdentifier>? SourcesOrNull => Sources.Count > 0 ? Sources : null;
     public IReadOnlyList<DesktopAgentIdentifier>? ErrorSourcesOrNull => ErrorSources.Count > 0 ? ErrorSources : null;
-    public IReadOnlyList<string>? ErrorDetailsOrNull => ErrorDetails.Count > 0 ? ErrorDetails : null;
+    public IReadOnlyList<ResponseErrorDetail>? ErrorDetailsOrNull => ErrorDetails.Count > 0 ? ErrorDetails : null;
 }
 
 /// <inheritdoc cref="IPeerIntentBroker"/>
 public sealed class PeerIntentBroker(
     Fdc3BridgeOptions options,
     TimeProvider time,
-    ILogger<PeerIntentBroker> log) : IPeerIntentBroker
+    ILogger<PeerIntentBroker> log,
+    Fdc3Diagnostics? diagnostics = null) : IPeerIntentBroker
 {
+    /// <summary>
+    /// The origin, derived rather than passed: a container-origin ask holds no socket, so it has
+    /// no session to exclude. Deriving it keeps the seam's signature free of a telemetry-only
+    /// parameter that both call sites would have to remember to set correctly.
+    /// </summary>
+    private static string DirectionOf(PeerAsk ask) =>
+        ask.ExcludeSessionId is null ? IntentDirections.Container : IntentDirections.Socket;
+
+    /// <summary>The <see cref="DiagnosticTags.Operation"/> value for one of the three request types.</summary>
+    private static string OperationOf(string requestType) => requestType switch
+    {
+        IntentMessageTypes.FindIntentRequest => IntentOperations.FindIntent,
+        IntentMessageTypes.FindIntentsByContextRequest => IntentOperations.FindIntentsByContext,
+        _ => IntentOperations.RaiseIntent,
+    };
+
     public async Task FanOutAsync<TPayload>(
         string requestType,
         TPayload payload,
@@ -129,17 +160,76 @@ public sealed class PeerIntentBroker(
         var targets = ask.Peers.ActivePeersExcept(ask.ExcludeSessionId ?? string.Empty);
         if (targets.Count == 0) return;
         var deadline = TimeSpan.FromMilliseconds(options.PeerRequestTimeoutMs);
+        var operation = OperationOf(requestType);
+        var direction = DirectionOf(ask);
+
+        // The fan-out is measured at BOTH grains on purpose. The span and the collation
+        // histogram record what the asking client waited for; the per-peer histogram inside
+        // AskPeerAsync records who made it wait. Only the second can answer "which hop spent the
+        // budget", and only the first is what a caller experienced — reporting one without the
+        // other leaves the obvious follow-up question unanswerable.
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.FanOutActivityName, ActivityKind.Client);
+        activity?.SetTag(DiagnosticTags.Direction, direction);
+        activity?.SetTag(DiagnosticTags.Operation, operation);
+        activity?.SetTag("mcpbridge.fdc3.peer_count", targets.Count);
+        var started = time.GetTimestamp();
 
         await Task.WhenAll(targets.Select(async peer =>
         {
-            var agentId = Agent(peer.AssignedName!);
-            var resp = await AskPeerAsync(peer, requestType, payload!, ask.AskerAgentName, deadline, ct).ConfigureAwait(false);
+            var agentName = peer.AssignedName!;
+            var agentId = Agent(agentName);
+            var (resp, sent) = await AskPeerAsync(peer, requestType, payload!, ask.AskerAgentName, deadline, operation, ct).ConfigureAwait(false);
             lock (collation.Gate)
             {
                 if (resp is null || resp.IsError || !onSuccess(resp, agentId))
                 {
                     collation.ErrorSources.Add(agentId);
-                    collation.ErrorDetails.Add(resp?.ErrorDetail ?? "no response before the peer deadline");
+                    // What goes on the wire is a verdict from the spec's own vocabulary, one per
+                    // error source, and the three ways a peer can fail a fan-out are three
+                    // different members of it:
+                    //
+                    //   no frame at all  → BridgingError.ResponseToBridgeTimedOut. Exactly the
+                    //     case agent-bridging/ref/findIntent.md names: "an agent that was
+                    //     connected times out… the appropriate error… should be added to
+                    //     `meta.errorDetails`". (A full send queue lands here too — the asking
+                    //     client's experience is identical, and the queue depth is the operator's
+                    //     fact, recorded on the peer_failed counter instead.)
+                    //   an error frame  → the peer's OWN literal, sanitised. It knows why its
+                    //     handler failed and we do not; re-deriving one here would overwrite the
+                    //     only agent's opinion that is worth anything.
+                    //   an unreadable success payload → BridgingError.MalformedMessage. The
+                    //     peer answered and we could not bind it, which is a protocol fault, not
+                    //     a resolution outcome.
+                    //
+                    // The peer's prose — the half that actually explains — is logged here rather
+                    // than relayed, because there is no conformant field on a bridging response
+                    // to carry it and a bridge that invents one stops being usable by agents that
+                    // validate.
+                    var verdict = resp is null
+                        ? BridgingError.ResponseToBridgeTimedOut
+                        : resp.IsError
+                            ? ErrorLiteralOf(resp)
+                            : BridgingError.MalformedMessage;
+                    collation.ErrorDetails.Add(verdict);
+                    // The wire literal and the log line answer different questions, and a
+                    // queue-full peer is where they come apart: `ResponseToBridgeTimedOut` is
+                    // right on the wire (the asking client's experience is exactly a peer that
+                    // did not answer, and spec.md's timeout rule covers an agent that "stops
+                    // responding, but doesn't fully disconnect"), but telling an operator a
+                    // deadline elapsed when no request ever left the bridge sends them to look
+                    // at the peer's latency instead of at its socket.
+                    log.LogWarning("fdc3 peer `{Agent}` failed {Operation} as `{Verdict}`: {Detail}",
+                        agentName, operation, verdict,
+                        resp?.ErrorDetail ?? (sent ? "no response before the peer deadline" : "send queue full; request never sent"));
+
+                    // A peer that answered but unusably is a different fault from one that never
+                    // answered, and only the first is the peer's protocol bug rather than its
+                    // latency. AskPeerAsync already counted the non-answers it saw.
+                    if (resp is not null)
+                    {
+                        diagnostics?.PeerFailed(agentName, operation,
+                            resp.IsError ? PeerFailureReasons.Error : PeerFailureReasons.Malformed);
+                    }
                 }
                 else
                 {
@@ -147,6 +237,8 @@ public sealed class PeerIntentBroker(
                 }
             }
         })).ConfigureAwait(false);
+
+        diagnostics?.FanOutCollated(direction, operation, time.GetElapsedTime(started).TotalMilliseconds);
     }
 
     /// <summary>
@@ -170,25 +262,50 @@ public sealed class PeerIntentBroker(
     public static IReadOnlyList<AppMetadata> Stamp(IEnumerable<AppMetadata> apps, DesktopAgentIdentifier agent) =>
         apps.Select(a => a.DesktopAgent is null ? a with { DesktopAgent = agent.DesktopAgent } : a).ToList();
 
-    /// <summary>Send one request to one peer and await its single response (null on timeout / full queue).</summary>
-    private async Task<AgentResponseFrame?> AskPeerAsync<TPayload>(
-        AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, CancellationToken ct)
+    /// <summary>
+    /// What one peer did with one bridge-initiated request. <c>Response</c> is null unless the peer
+    /// answered; <c>Sent</c> distinguishes the two ways that happens, because they are opposite
+    /// operational facts wearing the same null: <c>Sent = true</c> means the peer held the whole
+    /// budget and said nothing, <c>Sent = false</c> means its queue was full and the request never
+    /// left the bridge. Collapsing them is how a log line comes to report a deadline that never
+    /// ran — the wire literal may legitimately be the same, the diagnosis never is.
+    /// </summary>
+    private readonly record struct PeerAskResult(AgentResponseFrame? Response, bool Sent);
+
+    /// <summary>Send one request to one peer and await its single response.</summary>
+    private async Task<PeerAskResult> AskPeerAsync<TPayload>(
+        AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, string operation, CancellationToken ct)
     {
         var uuid = Guid.NewGuid().ToString();
+        var agentName = peer.AssignedName!;
         var tcs = new TaskCompletionSource<AgentResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = peer.AwaitResponses(uuid, resp => { tcs.TrySetResult(resp); return true; });
 
         if (!peer.TrySend(BridgeRequest(requestType, payload, uuid, askerName)))
         {
-            return null; // queue full — an errorSource, not a stall
+            // Queue full — an errorSource, not a stall. Deliberately NOT recorded as a latency:
+            // nothing was ever asked, so a zero here would drag the peer's distribution down and
+            // hide the very slowness that filled its queue.
+            diagnostics?.PeerFailed(agentName, operation, PeerFailureReasons.QueueFull);
+            return new PeerAskResult(null, Sent: false);
         }
+        // The clock starts at the send, not at registration: what we want to attribute to this
+        // peer is the time it held the budget, which begins when the request is on its way.
+        var started = time.GetTimestamp();
         try
         {
-            return await tcs.Task.WaitAsync(deadline, time, ct).ConfigureAwait(false);
+            var response = await tcs.Task.WaitAsync(deadline, time, ct).ConfigureAwait(false);
+            diagnostics?.PeerAnswered(agentName, operation, time.GetElapsedTime(started).TotalMilliseconds);
+            return new PeerAskResult(response, Sent: true);
         }
         catch (TimeoutException)
         {
-            return null;
+            // A peer that spent the whole budget and said nothing IS the answer to "which hop
+            // spent it", so its non-answer is recorded as a full-budget observation as well as a
+            // counted failure — otherwise the histogram would make the silent peer look fastest.
+            diagnostics?.PeerAnswered(agentName, operation, time.GetElapsedTime(started).TotalMilliseconds);
+            diagnostics?.PeerFailed(agentName, operation, PeerFailureReasons.Timeout);
+            return new PeerAskResult(null, Sent: true);
         }
     }
 
@@ -200,8 +317,18 @@ public sealed class PeerIntentBroker(
         CancellationToken ct)
     {
         var fwdUuid = Guid.NewGuid().ToString();
-        var targetAgent = Agent(target.AssignedName!);
+        var agentName = target.AssignedName!;
+        var targetAgent = Agent(agentName);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The hop into another agent is a span of its own, nested under whatever the origin
+        // started (the socket-origin raise, or the container's remote-raise). That nesting IS the
+        // forwarded-raise chain as a trace — for the part of it that lives in this process.
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.ForwardActivityName, ActivityKind.Client);
+        activity?.SetTag(DiagnosticTags.Agent, agentName);
+        activity?.SetTag(DiagnosticTags.Direction, DirectionOf(ask));
+        activity?.SetTag(DiagnosticTags.Operation, IntentOperations.RaiseIntent);
+        var started = time.GetTimestamp();
 
         // Two racers write here: the peer's receive loop (the response callback) and this method's
         // own deadline. Both are interlocked, because the window is small but the consequences are
@@ -223,14 +350,41 @@ public sealed class PeerIntentBroker(
                 done.TrySetResult();
                 return true;
             }
+            // Both success arms are BOUND before they are relayed, never passed through on the
+            // strength of their `type` alone. spec.md:861 makes this the bridge's job in the
+            // broadest terms — "It is the Bridge's responsibility to validate all messages that
+            // flow to and from Desktop Agents" — and :863 says what to do when one fails: "Where
+            // responses to requests from other agents are malformed, the bridge MUST send a bridge
+            // error response message with `BridgingError.MalformedMessage` to the sender and record
+            // `BridgingError.MalformedMessage` as the error response from the responder".
+            //
+            // The fan-out path already did this through its onSuccess bind. Relaying here instead
+            // meant a target agent's malformed payload was handed to the ORIGIN, so the peer that
+            // broke the protocol was diagnosed at the innocent agent — which is precisely the
+            // shape of failure a bridge exists to absorb.
             if (resp.Type == IntentMessageTypes.RaiseIntentResponse)
             {
+                if (!Binds<RaiseIntentSuccessResponsePayload>(resp.Payload))
+                {
+                    if (Settle()) relay.Failed(BridgingError.MalformedMessage, "the target agent's intentResolution did not bind", afterResolution: false, targetAgent);
+                    done.TrySetResult();
+                    return true;
+                }
                 Volatile.Write(ref resolutionSeen, 1);
                 relay.Resolution(resp.Payload, targetAgent);
                 return false; // keep waiting for the result
             }
             if (resp.Type == IntentMessageTypes.RaiseIntentResultResponse)
             {
+                // AfterResolution() rather than a literal false: a malformed RESULT arriving after
+                // a good resolution is a second-phase failure, and the origin's error space
+                // depends on which phase it is being told about.
+                if (!Binds<RaiseIntentResultSuccessResponsePayload>(resp.Payload))
+                {
+                    if (Settle()) relay.Failed(BridgingError.MalformedMessage, "the target agent's intentResult did not bind", AfterResolution(), targetAgent);
+                    done.TrySetResult();
+                    return true;
+                }
                 if (Settle()) relay.Result(resp.Payload, targetAgent);
                 done.TrySetResult();
                 return true;
@@ -240,6 +394,8 @@ public sealed class PeerIntentBroker(
 
         if (!target.TrySend(BridgeRequest(IntentMessageTypes.RaiseIntentRequest, payload, fwdUuid, ask.AskerAgentName)))
         {
+            diagnostics?.PeerFailed(agentName, IntentOperations.RaiseIntent, PeerFailureReasons.QueueFull);
+            activity?.SetStatus(ActivityStatusCode.Error, "target agent queue full");
             if (Settle()) relay.Failed(ResolveError.IntentDeliveryFailed, "target agent queue full", afterResolution: false, targetAgent);
             return;
         }
@@ -250,9 +406,17 @@ public sealed class PeerIntentBroker(
         catch (TimeoutException)
         {
             log.LogWarning("fdc3 forwarded raise to `{Agent}` timed out after {Timeout}ms", target.AssignedName, options.ForwardRaiseTimeoutMs);
+            diagnostics?.PeerFailed(agentName, IntentOperations.RaiseIntent, PeerFailureReasons.Timeout);
+            activity?.SetStatus(ActivityStatusCode.Error, "the target agent did not respond in time");
             if (Settle()) relay.Failed(BridgingError.ResponseToBridgeTimedOut, "the target agent did not respond in time", AfterResolution(), targetAgent);
         }
         catch (OperationCanceledException) { /* shutdown */ }
+        finally
+        {
+            // The forwarded leg is a per-peer answer like any other: it is exactly the hop whose
+            // share of a multi-hop budget we want attributable to the agent that spent it.
+            diagnostics?.PeerAnswered(agentName, IntentOperations.RaiseIntent, time.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
     private BridgeRequestMessage BridgeRequest<TPayload>(string type, TPayload payload, string requestUuid, string sourceAgent) => new()
@@ -271,8 +435,37 @@ public sealed class PeerIntentBroker(
 
     internal static DesktopAgentIdentifier Agent(string name) => new() { DesktopAgent = name };
 
-    private static string ErrorLiteralOf(AgentResponseFrame resp) =>
-        resp.Payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String && e.GetString() is { } literal
-            ? literal
-            : ResolveError.IntentDeliveryFailed;
+    /// <summary>
+    /// A peer's own <c>payload.error</c>, sanitised. Carried through rather than re-derived — the
+    /// remote agent knows why its handler failed — but never relayed unchecked: a peer that sends
+    /// a non-member would otherwise make OUR response non-conformant, and the defect would have
+    /// moved one hop rather than been contained.
+    /// </summary>
+    private static ResponseErrorDetail ErrorLiteralOf(AgentResponseFrame resp) =>
+        ResponseErrorDetail.FromPeer(
+            resp.Payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null,
+            ResolveError.IntentDeliveryFailed);
+
+    /// <summary>
+    /// Would this payload bind to the shape its message type promises? A validity question only —
+    /// the bound value is discarded, because the relay forwards the peer's original
+    /// <see cref="JsonElement"/> and re-serialising our own record would silently drop any field
+    /// the peer sent that our record does not model.
+    ///
+    /// <see cref="JsonException"/> is caught rather than allowed to propagate because a missing
+    /// <c>required</c> member throws instead of yielding null, and this runs on the peer's receive
+    /// loop: an escape here would cost an unrelated agent its socket. A malformed payload is a
+    /// verdict to return, never an exception to raise.
+    /// </summary>
+    private static bool Binds<T>(JsonElement payload)
+    {
+        try
+        {
+            return payload.Deserialize<T>(Fdc3Json.Options) is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 }

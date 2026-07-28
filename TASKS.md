@@ -534,6 +534,79 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
   *cross-agent* robustness can only be proven once several agents and both directions exist.
+  - [x] **4a — observability** (done 2026-07-28, live-verified). The repo had **zero**
+    instrumentation before this. One `Meter` + one `ActivitySource` (`OpenFin.McpBridge`), owned by
+    `Platform.Core/Diagnostics/BridgeDiagnostics.cs` and instrumented with the **BCL only** — the
+    OpenTelemetry SDK appears in `McpBridge.Server.csproj` and nowhere else, subscribing by name.
+    That split is the same posture that keeps `Platform.Core` free of the MCP SDK: the core states
+    facts about itself, the composition root decides who hears them. Neutral instruments at the
+    shared seams (resolution verdicts, dispatch duration/in-flight by topology/binding/target);
+    FDC3 gets the cross-agent set that justifies the batch — connections and rejections **by
+    reason**, per-direction in-flight, raise and fan-out collation latency, outbound-queue drops,
+    and **`mcpbridge.fdc3.peer.answer.duration` tagged by agent name**, which is the instrument
+    that answers *which hop spent the budget*; MCP gets sessions and tool calls on the same tag
+    keys. Spans stop at the .NET boundary by decision (Dene, 2026-07-28) — **no `traceparent` on
+    our envelopes or on FDC3 frames**, because bridging shapes are spec-fixed and a non-standard
+    field breaks conformance for every agent that validates them, so the container legs stay
+    correlated by invocation id. Export is OTel + OTLP (Dene's call), with a console exporter as
+    the zero-infrastructure way to read the numbers; nothing exports by default. Review caught two
+    real defects: cancellation was recorded as `error` on both surfaces (an MCP `tasks/cancel` is
+    the ordinary shape of a human-gated approval, so it would have made an error-rate alert
+    useless — now a distinct `cancelled` outcome, span left `Unset`), and the container-origin
+    raise measured straight-line rather than in a `finally`, so a raise that threw was the one
+    raise the histogram never heard about. 267 xunit (+15) + 195 vitest unchanged, 0-warning
+    build. **Live-verified:** OTLP on with no collector listening ran 45s with zero error lines
+    (the thing that decides whether this is safe to leave on); and with real agent traffic the
+    instruments emitted real values — `peer.answer.duration{agent=zenith,operation=findIntent}`
+    2.6ms, `resolution.count{capability=create-fx-order,outcome=resolved}` — with all 15
+    `fdc3-agent` and all 90 `kernel` live tests green against the instrumented bridge. Known gap,
+    recorded in PRODUCTION-READINESS: three tag values (`tool`, `capability`, `agent`) are
+    caller-supplied and unbounded-cardinality. Docs: PRODUCTION-READINESS (instrument table + the
+    honest gaps), ARCHITECTURE (instruments in the core / SDK at the root, and why the trace
+    stops), README ("Seeing the numbers").
+  - [x] **4b — the isolation/chaos suite** (done 2026-07-28). The repo's first server-level test
+    project, `dotnet/tests/McpBridge.Server.Tests`, drives the assembled host through
+    `WebApplicationFactory<Program>` and its real `WebSocketClient` with several wire-speaking fake
+    agents connected at once. Nine scenarios: hostile agent alongside a healthy one (**the isolation
+    claim, now asserted rather than assumed** — the healthy caller completes discovery and a
+    forwarded raise inside its budget while another floods the bridge), slow consumer hitting the
+    queue bound, half-open socket via `FakeTimeProvider`, agent dying mid-raise (fails the caller
+    fast with `BridgingError.AgentDisconnected`), a peer that never answers (partial results at the
+    deadline, named in `errorSources`), duplicate agent name under **both** policies, duplicate
+    `requestUuid`, oversized frame, and an announced, bounded shutdown drain.
+    **Writing it found two production bugs, which is what the batch is for.** The outbound queue's
+    liveness verdict existed only on the connection-broadcast path, so an agent that kept *talking*
+    while never *reading* was never demoted — still in every fan-out, caught only by the silence TTL
+    it was busy refreshing; the verdict moved into `AgentSession.TrySend` so all four callers draw
+    it. And `MarkSeen` recovered a queue-overflow degradation on any inbound frame, which would have
+    let that same agent flip itself back to `Active` forever.
+    **Review then caught that the first fix introduced a liveness regression** — `Broadcast` closed
+    a session out of band on a refusal-while-degraded, which was safe only while the two refusals
+    were far apart in time; once every path demotes, a fan-out storm briefly overrunning a *healthy*
+    agent plus a join landing in the same window would close a live agent with none of its grace.
+    The out-of-band escalation is gone: **the sweep's `DegradedGraceMs` is the single closer.** The
+    sweep also now *recovers* an overflow-degraded session whose queue has drained, guarded by
+    `LastSeen` inside the TTL — which distinguishes overflow-degradation from silence-degradation
+    without tracking a cause, so a half-open socket still dies on schedule. That guard is
+    mutation-checked: removing it turns two tests red.
+    284 xunit + 2 skipped (was 267), 0-warning build; the chaos suite ran 11× green across the
+    batch. Live re-verified after the liveness changes: 15 `fdc3-agent` + 90 `kernel` live tests
+    against a real bridge, clean log.
+    **Two findings deliberately left for you to schedule**, each carrying a skipped test that
+    asserts the CORRECT behaviour: (1) `meta.errorDetails` carries prose where the vendored schema
+    requires an FDC3 error literal (`BridgeResponseErrorDetails.items` → `ErrorMessages`, a `oneOf`
+    over the error enums — verified verbatim), so **an agent that validates bridging frames rejects
+    every error response we send**; the fix is a wire change touching both languages' golden tests
+    and the reference agent. (2) A repeated agent-supplied `requestUuid` is dispatched twice —
+    caller-facing idempotency, not a security hole, blocked on the fact that FDC3 has no error
+    member meaning "duplicate request". Docs: ARCHITECTURE ("What one agent is guaranteed against
+    another"), PRODUCTION-READINESS, FDC3-COVERAGE.
+    Known harness limit, stated in the test and the docs: `TestServer`'s WebSocket has an unbounded
+    in-memory receive buffer, so the slow-consumer scenario's drops come from the bridge
+    out-producing one session's pump rather than from a stalled far end. The stalled-peer form stays
+    proven at unit level against a blocking channel.
+  - [ ] **4c — operational surface.** `/readyz` extension, any limits still hard-coded (the FDC3
+    ones are already options-bound with `ValidateOnStart`; the MCP side is not), and the docs.
 - [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3
   support the `Context` and `void` arms of `IntentResult` and answer a `Channel` result as
   unsupported. Add the third arm: a handler that returns a **PrivateChannel** as its intent
@@ -545,6 +618,63 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   socket channel bridge for the remote direction, a demo intent that streams via its result
   channel, and the FDC3-COVERAGE entry flipping Channel results from ❌ to ✅. Update
   docs/FDC3-COVERAGE.md and the ARCHITECTURE note when it lands.
+
+### Conformance defects found by batch 4b (both fixed)
+
+Writing the chaos suite surfaced two places where the bridge did not match the vendored spec.
+Neither was a bug in the suite; both were live defects an agent that validates its frames would
+have hit. Recorded here rather than under "Open, still" because they are closed.
+
+- [x] **`meta.errorDetails` carries an FDC3 error literal, not prose** (done 2026-07-28,
+  live-verified). Found by batch 4b's chaos suite. The bridge wrote human sentences ("no response
+  before the peer deadline") into `meta.errorDetails`, where the vendored schema requires a member
+  of the error vocabulary — `BridgeResponseErrorDetails.items` → `ErrorMessages`, a `oneOf` over
+  ChannelError/OpenError/ResolveError/ResultError/BridgingError, which the spec's own generator
+  flattens into the closed 24-member `ResponseErrorDetail` union (`BridgingTypes.ts:121`). **Any
+  agent that validates bridging frames rejected every error response the bridge sent.**
+  The fix makes prose unwritable rather than discouraged: a new `ResponseErrorDetail` record with a
+  private constructor, no implicit string conversion, `From`/`TryFrom`/`FromPeer` as the only
+  entry points, and a `JsonConverter` that refuses to bind a non-member in either direction. It
+  types **both** `payload.error` and `errorDetails`, because the spec types them identically —
+  and `payload.error` was already correct via `Fdc3ErrorMap`, so this reuses that mapping rather
+  than inventing a second vocabulary. The human explanation was not discarded: it goes to the log
+  at every emission site, and to the `errorDetail` field of our own non-spec remote-intent
+  messages, whose shape we own.
+  Transcription is machine-checked in all three languages' copies — the C# `Fdc3ErrorLiteralParityTests`
+  and new vitest parity suites in `packages/fdc3-agent` and `packages/interop` each re-derive the
+  union from the vendored `api.schema.json` at run time, so the three pin to the spec rather than
+  to each other. The reference agent's `errorDetails` schema went from permissive to a **rejecting**
+  enum, which is what makes it evidence. Both parity tests are mutation-checked.
+  **The spec contradicts itself here and it is worth knowing:** the timeout member's TS enum key is
+  `ResponseTimedOut` but its wire value is `ResponseToBridgeTimedOut` (`spec.md:843`), the bridging
+  prose cites the *key*, and `api/ref/Errors.md:632`'s Go binding gives `"ResponseTimedOut"` as the
+  value. The normative JSON Schema carries only `ResponseToBridgeTimedOut`; a test pins the value
+  and asserts the key is not a member.
+  290 xunit + 1 skipped / 201 vitest + 15 skipped, 0 warnings. The previously-skipped
+  `A_timed_out_peer_is_reported_with_the_specs_own_error_literal` is un-skipped and passing.
+  **Live-verified:** all 19 `fdc3-agent` tests (including the 9 live ones) green against a real
+  bridge *with the strict validating agent* — which is the actual proof, since that agent now
+  rejects what the bridge used to send. Review follow-ups also fixed: a peer-supplied non-string
+  `errorDetails[0]` could throw out of the receive loop; the queue-full path logged a deadline that
+  never ran (the wire literal is unchanged and correct — only the diagnosis was wrong).
+- [x] **Malformed forwarded-raise responses are refused, not relayed** (done 2026-07-28,
+  live-verified). `spec.md:861`: *"It is the Bridge's responsibility to validate all messages that
+  flow to and from Desktop Agents"*, and `:863`: *"Where responses to requests from other agents are
+  malformed, the bridge MUST send a bridge error response message with `BridgingError.MalformedMessage`
+  to the sender and record `BridgingError.MalformedMessage` as the error response from the responder
+  that sent the malformed message"*. The fan-out path already honoured this through its `onSuccess`
+  bind; the forwarded-raise path relayed the target's payload on the strength of its `type` alone,
+  so a malformed frame was pushed onto the ORIGIN — the agent that behaved correctly was the one
+  whose parser failed, which is the exact fault a bridge exists to absorb. `ForwardRaiseAsync` now
+  binds `intentResolution` and `intentResult` before relaying either phase, answering
+  `MalformedMessage` (with the responder recorded as the error source) when either fails. The
+  relay still forwards the peer's ORIGINAL JSON rather than a re-serialised copy of our record, so
+  binding is a validity check and never a filter that drops a field we do not model; `JsonException`
+  is caught rather than propagated because this runs on the peer's receive loop, where an escape
+  would cost an unrelated agent its socket. Two tests, both mutation-checked (disabling the checks
+  turns exactly them red), and phase-split because the two arms fail into different FDC3 error
+  spaces. 292 xunit + 1 skipped. Live: 19 `fdc3-agent` + 90 `kernel` green — the two-agent live
+  test performs a real forwarded raise, which is what proves the new bind does not reject
 
 ### Open, still
 
@@ -564,6 +694,7 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
   repo and the decision to validate against them (unknown types degrading to the base schema) was
   taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
+  legitimate traffic. Docs: FDC3-COVERAGE.
 - [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
   to `getAgent` connectivity for web apps reaching their own agent (so it is a category error

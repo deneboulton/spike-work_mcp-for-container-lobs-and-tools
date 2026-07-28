@@ -14,6 +14,17 @@
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
   </ItemGroup>
 
+  <!-- The OpenTelemetry SDK lives HERE and nowhere else. Platform.Core owns the Meter, the
+       ActivitySource and the instrument names using nothing but the BCL; this project is the
+       only one that decides who subscribes to them and where the numbers go — the same boundary
+       that keeps the MCP SDK inside Mcp.Server. Swapping OTel for another pipeline would touch
+       exactly one project, and no instrumented class at all. -->
+  <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.17.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.17.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.17.0" />
+  </ItemGroup>
+
   <!-- The host is composition only: the neutral core it wires (Platform.Core), the seam it
        composes through (Platform.Hosting), and the two protocol surfaces it mounts — the ONLY
        place both front ends meet. Mcp.Server and Fdc3.Server are siblings that never reference

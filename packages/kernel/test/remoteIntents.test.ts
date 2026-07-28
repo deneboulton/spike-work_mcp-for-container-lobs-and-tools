@@ -78,7 +78,7 @@ describe('kernel broker: FDC3 discovery merges the container and the bridge', ()
       findRemoteIntent: async (request) => ({
         appIntent: { intent: { name: request.intent }, apps: [] },
         errorSources: [{ desktopAgent: 'zenith' }],
-        errorDetails: ['no response before the peer deadline'],
+        errorDetails: ['ResponseToBridgeTimedOut'],
       }),
     });
     const broker = await factory(FakeInteropBroker);

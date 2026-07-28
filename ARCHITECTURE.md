@@ -588,7 +588,23 @@ policy refusal — bridging has no member for it, so `UNAUTHORIZED` maps to
 `ResolveError.IntentDeliveryFailed` as the least-wrong choice. That one is **still open**: batch 3
 came and went without forcing the question, because a refusal is only reachable once remote agents
 face attested registration, which they do not yet. It is tracked in TASKS.md "Open, still" rather
-than pinned to a batch that has already shipped. The independent proof that the
+than pinned to a batch that has already shipped.
+
+**The error vocabulary is a type, not a convention** (`ResponseErrorDetail`). Both fields the spec
+draws from `api/common.schema.json#/$defs/ErrorMessages` — `payload.error` and every item of
+`meta.errorDetails` — are that type, which has no public constructor: the only way to obtain a
+value is a membership check against the union the spec's own generator emits. The reason it is a
+type rather than a documented rule is empirical. `meta.errorDetails` was `IReadOnlyList<string>`,
+its schema description reads "Array of error message strings", and every site that filled it was a
+site that had just worked out *why* something failed — so it accumulated prose ("no response
+before the peer deadline") and a bridging agent that validates its frames would have rejected every
+error response the bridge sent. A `string` parameter takes whatever is nearest to hand, and at a
+failure site the nearest thing is always the explanation.
+
+That explanation is not discarded, because it is the half a human reads: it goes to the log at
+every emission site, and on the container's own remote-intent link — a message shape we own rather
+than one the spec fixes — to an `errorDetail` field beside the literal. Prose in a field designed
+for prose, vocabulary in a field the schema closed. The independent proof that the
 wire is genuinely FDC3-shaped is `packages/fdc3-agent`, a TypeScript reference agent whose
 golden-JSON fixtures are shared with the C# `IntentWireGoldenTests` and whose live e2e raises into
 a real bridge with no code shared with it.
@@ -690,6 +706,70 @@ worth making. And an attach that yields no handle **must not be remembered** —
 reports a merely-busy runtime as `undefined` rather than as a throw, so memoising it would strand
 every later raise on one unlucky moment during boot; both memos are dropped so the next raise
 retries.
+
+### What one agent is guaranteed against another (Stage 5 batch 4b)
+
+Bridging is a star with untrusted-ish spokes: loopback is not an authorisation boundary, so any
+process on the desktop can open `/fdc3`, and the bridge's core promise to a well-behaved agent is
+that a badly-behaved one costs it nothing. That promise is asserted rather than assumed, by
+`dotnet/tests/McpBridge.Server.Tests`, which drives the assembled host over its real endpoints with
+several agents connected at once. Four mechanisms carry it, and they are worth naming because each
+fails differently.
+
+**One socket, one pipeline.** Each accepted socket gets its own receive loop, and every piece of
+slow work an agent asks for runs on a background task with the frame's contents cloned out first.
+Nothing an agent does occupies a shared queue, so a peer that floods the bridge with well-formed
+requests is competing for CPU and for nothing else.
+
+**A bounded outbound queue per session, whose refusal IS the liveness verdict.** The queue's depth
+(`Fdc3:OutboundQueueDepth`) is the memory guarantee: a peer that is not taking delivery costs at
+most that many frames, and the next enqueue is refused rather than blocking a fan-out or growing
+the heap. The refusal now demotes the session wherever it happens — `AgentSession.TrySend` draws
+the verdict, not each of its four callers. That placement is the guarantee's teeth: a verdict owned
+by each caller is one only the first caller draws, which would leave an agent that keeps *talking*
+while never *reading* `Active` indefinitely, present in every fan-out and caught only by the
+silence TTL it is busy refreshing.
+
+Recovery is correspondingly two-directional — an inbound frame proves the peer is talking, so
+`Degraded` clears only when the queue is also no longer at its bound. Be precise about what that
+second condition proves: it says the queue is not full, not that the far end is reading. Bridging
+affords no heartbeat, and a real socket's pump drains into the kernel send buffer whether or not the
+peer ever calls receive, so a peer whose bytes the OS accepts but whose process never reads them
+flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal available
+at this layer closes that gap.
+
+**The grace period is the single closer.** A refusal demotes; only the sweep's
+`Fdc3:DegradedGraceMs` closes. Nothing tears an agent down out of band on a second refusal, because
+once every send path draws the verdict the two refusals are no longer far apart in time: a fan-out
+storm that briefly overruns a *healthy* agent's queue, plus a `connectedAgentsUpdate` landing in the
+same window, would combine to close a live agent having given it none of its grace. Evicting a
+healthy agent's whole population is a worse failure than being thirty seconds late to close a dead
+one. The sweep also *recovers* an overflow-degraded session whose queue has drained, which is what
+protects the agent that is merely idle — with no inbound frame to trigger the other recovery path it
+would otherwise be closed for having been briefly outrun. A session degraded by silence is past its
+TTL by definition and so can never match that recovery, which is what lets one condition serve both
+cases without tracking why the session degraded.
+
+**Per-peer deadlines strictly inside the caller's.** `Fdc3:PeerRequestTimeoutMs` (1500ms, the
+spec's recommended maximum for a Desktop Agent's response) sits inside the 3000ms the spec
+recommends a client wait, so a peer's silence is spent by the bridge and never inherited by the
+asker. A silent peer becomes an `errorSource` in a partial result; a peer that dies mid-raise is
+failed *immediately* with `BridgingError.AgentDisconnected`, because a dropped socket is a stronger
+signal than any timer and waiting out `Fdc3:ForwardRaiseTimeoutMs` would be a minute of nothing.
+
+**Degraded and gone are different facts, and departures are public.** Separating them is what stops
+a momentary overrun from flapping a whole app population out of every other agent's discovery;
+making departures a broadcast is what stops liveness being a private fact between one socket and
+the bridge. Both directions of that are load-bearing at shutdown too: the host drains every agent
+concurrently and closes with `NormalClosure` and a reason, so an agent is *told* the bridge is going
+rather than inferring it from a dead socket.
+
+Two limits worth stating in the same breath. There is still **no per-agent rate or in-flight
+quota** — the bounds above are structural (bytes, queue depth, deadlines), so a hostile agent can
+consume CPU and fan-out slots at whatever rate it can send, and only memory and latency are
+protected. And the isolation suite's transport is `TestServer`, whose in-memory socket applies no
+backpressure, so the *stalled-far-end* form of a slow consumer is proven against a blocking channel
+in `Fdc3.Core.Tests` rather than at the host.
 
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
@@ -906,7 +986,64 @@ Capabilities leave the surface as deliberately as they join it:
 - **Structured errors**: one error taxonomy (`TIMEOUT`, `NO_HANDLER`, `VALIDATION_FAILED`,
   `DISCONNECTED`, `HANDLER_ERROR`, …) mapped consistently to MCP error responses.
 - **Observability**: structured logging with correlation ids on both sides; bridge
-  exposes `/healthz` and `/readyz`.
+  exposes `/healthz` and `/readyz`; metrics and spans on one `Meter`/`ActivitySource` (below).
+
+### The instruments live in the core; the OpenTelemetry SDK lives only at the composition root
+
+`Platform.Core/Diagnostics/BridgeDiagnostics.cs` owns the bridge's single `Meter`, its single
+`ActivitySource`, the tag-key constants both front ends slice by, and the protocol-neutral
+instruments (routing verdicts, dispatch duration, in-flight dispatches). It takes **no
+OpenTelemetry package dependency** — `Meter` and `ActivitySource` are BCL types, and a meter
+nobody listens to does no work. `McpBridge.Server` is the only project that references the OTel
+SDK, and it subscribes **by name**:
+
+```csharp
+.WithMetrics(m => m.AddMeter(BridgeDiagnostics.MeterName))
+.WithTracing(t => t.AddSource(BridgeDiagnostics.ActivitySourceName))
+```
+
+This is the same boundary that keeps the MCP SDK inside `Mcp.Server`, and it buys the same three
+things. **Swappability**: replacing OTel touches one project and no instrumented class.
+**Neutrality**: the numbers are facts the core states about itself, not a shape some vendor's
+pipeline imposed — which matters because the placement test says yes (a non-MCP front end still
+needs dispatch latency). **Testability**: `BridgeDiagnostics` is an injected object, not a static,
+so a test builds its own and a `MetricCollector` bound to that instance sees nothing from any
+other test — the reason the diagnostics suites are parallel-safe.
+
+Each surface then creates its own instruments **on the core's meter** (`Fdc3Diagnostics`,
+`McpDiagnostics`), so one subscription captures both front ends and an FDC3 raise and an MCP tool
+call can be sliced by the same tag keys. Every instrumented class takes its diagnostics as an
+*optional* constructor parameter: instrumentation must never be the reason a call site has to
+change, and the FDC3 core still stands up — and still tests — with no telemetry at all.
+
+### Why the trace stops at the .NET boundary
+
+Spans cover agent socket → bridge → dispatcher → **bus send**, and stop. Neither our
+bus envelopes nor the FDC3 bridging frames carry a `traceparent`, so the container legs (kernel →
+router → app) are not in the span tree; they stay correlated by invocation id, as they always
+were. Two reasons, and only one of them is about effort.
+
+The binding one is **conformance**: FDC3 Desktop Agent Bridging frames are spec-fixed, and a
+non-standard field on a conformant frame breaks every agent that validates it — the same argument
+that already keeps the remote-raise `route` off the socket and on our own bus message
+(`Fdc3BridgeOptions.MaxRemoteHops`). Trace context cannot cross that boundary without a
+standards-track change, so a trace that propagated on our bus but not to peer agents would be
+*partial in a way that reads as complete*: a chain through two agents would show as two unrelated
+traces, and the missing hop is exactly the one an operator is hunting.
+
+The second is that the metrics already answer the question the trace would have been reached for.
+"Which hop spent the budget" is answered by `mcpbridge.fdc3.peer.answer.duration`, tagged by agent
+name and recorded even for a peer that answered nothing — a per-hop attribution that does not need
+a propagated context because the bridge is the one holding every hop's clock. What is genuinely
+lost is intra-container breakdown: a slow app shows as one long `mcpbridge.dispatch` span. Closing
+that is an additive trace-context field on **our own** envelope, recorded as future work in
+`docs/PRODUCTION-READINESS.md` rather than smuggled in here.
+
+Export follows the same "sane with nothing installed" rule as the rest of the dev posture: the
+pipeline is built by default but **no exporter is on**, because an OTLP exporter aimed at a
+collector that does not exist spends every interval failing for nothing, and a console exporter
+would drown the log the bridge narrates itself in. `Telemetry:ConsoleMetrics=true` is the
+zero-infrastructure way to read the numbers; `Telemetry:Otlp=true` is the deployment one.
 
 ## Production adaptation: the kernel topology
 

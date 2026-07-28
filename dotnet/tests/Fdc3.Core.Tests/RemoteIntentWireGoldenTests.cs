@@ -56,7 +56,7 @@ public sealed class RemoteIntentWireGoldenTests
           },
           "sources": [ { "desktopAgent": "zenith" } ],
           "errorSources": [ { "desktopAgent": "acme" } ],
-          "errorDetails": [ "no response before the peer deadline" ]
+          "errorDetails": [ "ResponseToBridgeTimedOut" ]
         }
         """;
 
@@ -64,9 +64,12 @@ public sealed class RemoteIntentWireGoldenTests
         Assert.Equal("blotter", Assert.Single(response.AppIntent.Apps).AppId);
         Assert.Equal("zenith", Assert.Single(response.Sources!).DesktopAgent);
         // The pair the spec says is "ordered the same" — a caller can tell "no apps" from "we
-        // could not ask everyone", and name which peer was missing.
+        // could not ask everyone", and name which peer was missing. This link mirrors the spec's
+        // trio, so it mirrors the spec's VOCABULARY: `acme` was silent, and the member for that
+        // is BridgingError.ResponseToBridgeTimedOut — note the wire value, which is not the
+        // `ResponseTimedOut` key the bridging prose uses.
         Assert.Equal("acme", Assert.Single(response.ErrorSources!).DesktopAgent);
-        Assert.Single(response.ErrorDetails!);
+        Assert.Equal(BridgingError.ResponseToBridgeTimedOut, Assert.Single(response.ErrorDetails!));
     }
 
     [Fact]

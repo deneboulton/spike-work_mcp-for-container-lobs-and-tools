@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Diagnostics;
 
 namespace Fdc3.Core.Intents;
 
@@ -56,7 +59,8 @@ public sealed class IntentRequestRouter(
     IRaiseLoopGuard loopGuard,
     Fdc3BridgeOptions options,
     TimeProvider time,
-    ILogger<IntentRequestRouter> log) : IIntentRequestRouter
+    ILogger<IntentRequestRouter> log,
+    Fdc3Diagnostics? diagnostics = null) : IIntentRequestRouter
 {
     public bool Handles(string type) => IntentMessageTypes.IsRequest(type);
 
@@ -80,7 +84,7 @@ public sealed class IntentRequestRouter(
                 var intent = payload.Intent;
                 var context = payload.Context?.Clone();
                 var resultType = payload.ResultType;
-                Background(session, IntentMessageTypes.FindIntentResponse, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, ctk), ct);
+                Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, ctk), ct);
                 break;
             }
             case IntentMessageTypes.FindIntentsByContextRequest:
@@ -94,7 +98,7 @@ public sealed class IntentRequestRouter(
                 }
                 var context = payload.Context.Clone();
                 var resultType = payload.ResultType;
-                Background(session, IntentMessageTypes.FindIntentsByContextResponse, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, ctk), ct);
+                Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, ctk), ct);
                 break;
             }
             case IntentMessageTypes.RaiseIntentRequest:
@@ -104,10 +108,16 @@ public sealed class IntentRequestRouter(
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>Run one handler on a background task with a uniform failure backstop.</summary>
-    private void Background(AgentSession session, string responseType, string requestUuid, Func<CancellationToken, Task> run, CancellationToken ct) =>
+    /// <summary>
+    /// Run one handler on a background task with a uniform failure backstop — and with the
+    /// in-flight counter scoped to exactly that task. The counter belongs HERE rather than in
+    /// each handler because this is the only place that owns the whole lifetime of one
+    /// socket-origin request, including the failure paths.
+    /// </summary>
+    private void Background(AgentSession session, string responseType, string operation, string requestUuid, Func<CancellationToken, Task> run, CancellationToken ct) =>
         _ = Task.Run(async () =>
         {
+            using var inFlight = diagnostics?.TrackRequest(IntentDirections.Socket, operation);
             try
             {
                 await run(ct).ConfigureAwait(false);
@@ -225,12 +235,45 @@ public sealed class IntentRequestRouter(
             }
             var relay = new SocketRelay(this, session, requestUuid);
             var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app };
-            _ = Task.Run(() => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct), ct);
+            _ = Task.Run(() => MeasureRaiseAsync(targetAgent, relay,
+                () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct)), ct);
             return;
         }
 
         // Local (container) target: the batch-2 path, unchanged.
-        _ = Task.Run(() => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, ct), ct);
+        var localRelay = new SocketRelay(this, session, requestUuid);
+        _ = Task.Run(() => MeasureRaiseAsync(options.ContainerAgentName, localRelay,
+            () => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, localRelay, ct)), ct);
+    }
+
+    /// <summary>
+    /// The socket-origin raise, measured: one in-flight slot, one span, one settled-duration
+    /// observation. The span is the PARENT of whatever the broker starts for a forwarded leg, so
+    /// a chain that leaves this process reads as nested spans right up to the socket — and stops
+    /// there, deliberately, because no trace context rides an FDC3 bridging frame.
+    ///
+    /// The outcome comes from the relay rather than from whether this task threw: a raise that
+    /// answers the origin with a <c>bridgeErrorResponse</c> completes normally here, and calling
+    /// that "ok" would make the error rate permanently zero.
+    /// </summary>
+    private async Task MeasureRaiseAsync(string agent, SocketRelay relay, Func<Task> run)
+    {
+        using var inFlight = diagnostics?.TrackRequest(IntentDirections.Socket, IntentOperations.RaiseIntent);
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.RaiseActivityName, ActivityKind.Server);
+        activity?.SetTag(DiagnosticTags.Direction, IntentDirections.Socket);
+        activity?.SetTag(DiagnosticTags.Agent, agent);
+        var started = time.GetTimestamp();
+        try
+        {
+            await run().ConfigureAwait(false);
+        }
+        finally
+        {
+            var outcome = relay.Outcome;
+            activity?.SetTag(DiagnosticTags.Outcome, outcome);
+            activity?.SetStatus(outcome == DiagnosticOutcomes.Ok ? ActivityStatusCode.Ok : ActivityStatusCode.Error);
+            diagnostics?.RaiseSettled(IntentDirections.Socket, agent, outcome, time.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
     /// <summary>
@@ -240,20 +283,35 @@ public sealed class IntentRequestRouter(
     /// </summary>
     private sealed class SocketRelay(IntentRequestRouter router, AgentSession origin, string originUuid) : IRaiseRelay
     {
+        private int _failed;
+
+        /// <summary>
+        /// What the origin was ultimately told, for the raise-duration tag. Read after the raise
+        /// has settled, from a different thread than the one that wrote it (a peer's receive loop),
+        /// hence the interlocked write and volatile read.
+        /// </summary>
+        public string Outcome => Volatile.Read(ref _failed) == 0 ? DiagnosticOutcomes.Ok : DiagnosticOutcomes.Error;
+
+        /// <summary>Record a failure the LOCAL path sent itself, which never routes through <see cref="Failed"/>.</summary>
+        public void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
+
         public void Resolution(JsonElement payload, DesktopAgentIdentifier source) =>
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, payload, originUuid, source);
 
         public void Result(JsonElement payload, DesktopAgentIdentifier source) =>
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
 
-        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source) =>
+        public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
+        {
+            MarkFailed();
             router.SendError(
                 origin,
                 afterResolution ? IntentMessageTypes.RaiseIntentResultResponse : IntentMessageTypes.RaiseIntentResponse,
                 fdc3Error, originUuid, detail, source);
+        }
     }
 
-    private async Task RunLocalRaiseAsync(AgentSession session, string requestUuid, string intent, JsonElement context, AppIdentifier app, CancellationToken ct)
+    private async Task RunLocalRaiseAsync(AgentSession session, string requestUuid, string intent, JsonElement context, AppIdentifier app, SocketRelay relay, CancellationToken ct)
     {
         // Register the inbound leg for as long as the container is handling it: while this raise
         // is in flight, the app answering it may not raise back at the agent that sent it. This is
@@ -265,6 +323,7 @@ public sealed class IntentRequestRouter(
             switch (outcome)
             {
                 case RaiseOutcome.Failed failed:
+                    relay.MarkFailed();
                     SendError(session, IntentMessageTypes.RaiseIntentResponse, failed.Fdc3Error, requestUuid, failed.Detail);
                     return;
                 case RaiseOutcome.Accepted accepted:
@@ -277,6 +336,7 @@ public sealed class IntentRequestRouter(
                     }
                     catch (Fdc3IntentException ex)
                     {
+                        relay.MarkFailed();
                         var type = accepted.EarlyResolution is null ? IntentMessageTypes.RaiseIntentResponse : IntentMessageTypes.RaiseIntentResultResponse;
                         SendError(session, type, ex.Fdc3Error, requestUuid, ex.Message);
                     }
@@ -287,6 +347,7 @@ public sealed class IntentRequestRouter(
         catch (Exception ex)
         {
             log.LogError(ex, "fdc3 local raise of '{Intent}' on session {Session} failed", intent, session.SessionId);
+            relay.MarkFailed();
             SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.IntentDeliveryFailed, requestUuid, "internal error");
         }
     }
@@ -333,7 +394,27 @@ public sealed class IntentRequestRouter(
             },
         });
 
-    private void SendError(AgentSession session, string type, string fdc3Error, string requestUuid, string detail, DesktopAgentIdentifier? source = null) =>
+    /// <summary>
+    /// The total-failure response, and the one place the two halves of "what went wrong" part
+    /// company.
+    ///
+    /// <paramref name="fdc3Error"/> is the machine's half and it appears TWICE on the wire, in
+    /// <c>payload.error</c> and as the single item of <c>meta.errorDetails</c> — not a
+    /// duplication we chose but the shape the spec defines: <c>errorDetails</c> is positionally
+    /// paired with <c>errorSources</c> ("Should be the same length… and ordered the same"), and a
+    /// bridgeErrorResponse has exactly one error source, so the per-source verdict for that one
+    /// source is necessarily the same literal the payload already carries.
+    ///
+    /// <paramref name="detail"/> is the human's half — "no app registers intent 'X'", the useful
+    /// part — and it goes to the LOG. There is no conformant field for it on this frame: both
+    /// candidates are typed <c>ErrorMessages</c>, and writing a sentence into either is what an
+    /// agent that validates its frames rejects.
+    /// </summary>
+    private void SendError(AgentSession session, string type, ResponseErrorDetail fdc3Error, string requestUuid, string detail, DesktopAgentIdentifier? source = null)
+    {
+        var errorSource = source ?? Agent(options.ContainerAgentName);
+        log.LogInformation("fdc3 answering {Type} {RequestUuid} with `{Error}` (source `{Source}`): {Detail}",
+            type, requestUuid, fdc3Error, errorSource.DesktopAgent, detail);
         session.TrySend(new BridgeErrorResponseMessage
         {
             Type = type,
@@ -343,10 +424,11 @@ public sealed class IntentRequestRouter(
                 RequestUuid = requestUuid,
                 ResponseUuid = Guid.NewGuid().ToString(),
                 Timestamp = time.GetUtcNow(),
-                ErrorSources = [source ?? Agent(options.ContainerAgentName)],
-                ErrorDetails = [detail],
+                ErrorSources = [errorSource],
+                ErrorDetails = [fdc3Error],
             },
         });
+    }
 
     // --- helpers -------------------------------------------------------------
 

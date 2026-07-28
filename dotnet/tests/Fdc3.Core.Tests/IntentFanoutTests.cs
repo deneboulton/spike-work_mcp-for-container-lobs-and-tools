@@ -170,6 +170,74 @@ public sealed class IntentFanoutTests
         Assert.Equal("fdc3.chart", result.GetProperty("payload").GetProperty("intentResult").GetProperty("context").GetProperty("type").GetString());
     }
 
+    /// <summary>
+    /// <c>agent-bridging/spec.md:863</c>: *"Where responses to requests from other agents are
+    /// malformed, the bridge MUST send a bridge error response message with
+    /// `BridgingError.MalformedMessage` to the sender and record `BridgingError.MalformedMessage`
+    /// as the error response from the responder that sent the malformed message"* — and :861 makes
+    /// the general case the bridge's job: *"It is the Bridge's responsibility to validate all
+    /// messages that flow to and from Desktop Agents"*.
+    ///
+    /// The claim being defended is about WHO absorbs a peer's protocol fault. Relaying the payload
+    /// on the strength of its `type` alone pushes a malformed frame onto the ORIGIN, so the agent
+    /// that behaved correctly is the one whose parse blows up — a bridge that forwards a fault
+    /// instead of containing it is not doing the one job that justifies its existence.
+    /// </summary>
+    [Fact]
+    public async Task A_malformed_resolution_from_the_target_is_refused_not_relayed()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "zenith", "raise-1"), CancellationToken.None);
+        var forwarded = await WaitForFrame(targetCh, "raiseIntentRequest");
+
+        // Well-formed envelope, right type, and `intentResolution` is entirely absent — which the
+        // schema makes required. This is the shape that used to sail through.
+        await registry.DeliverAsync(target, Frames.Utf8($$"""
+            { "type": "raiseIntentResponse",
+              "payload": { "nonsense": true },
+              "meta": { "requestUuid": "{{RequestUuid(forwarded)}}", "responseUuid": "r-a", "timestamp": "2026-07-27T10:00:00.000Z" } }
+            """), CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("raise-1", RequestUuid(response));
+        Assert.Equal("MalformedMessage", response.GetProperty("payload").GetProperty("error").GetString());
+        // Recorded against the RESPONDER, per the spec's second clause — the origin must be able
+        // to see which agent broke the protocol, not merely that something did.
+        Assert.Equal("zenith", response.GetProperty("meta").GetProperty("errorSources")[0].GetProperty("desktopAgent").GetString());
+        Assert.Equal("MalformedMessage", response.GetProperty("meta").GetProperty("errorDetails")[0].GetString());
+    }
+
+    /// <summary>
+    /// The same rule on the second phase. Worth its own test because the phases fail into
+    /// different FDC3 error spaces, so a fix applied to one arm can silently miss the other.
+    /// </summary>
+    [Fact]
+    public async Task A_malformed_result_from_the_target_is_refused_after_a_good_resolution()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "zenith", "raise-1"), CancellationToken.None);
+        var fwdUuid = RequestUuid(await WaitForFrame(targetCh, "raiseIntentRequest"));
+
+        // Phase 1 is good and must still be relayed — the failure is genuinely second-phase.
+        await registry.DeliverAsync(target, RaiseResolution(fwdUuid, "blotter", "zenith"), CancellationToken.None);
+        await WaitForFrame(originCh, "raiseIntentResponse");
+
+        await registry.DeliverAsync(target, Frames.Utf8($$"""
+            { "type": "raiseIntentResultResponse",
+              "payload": { "intentResult": "not-an-object" },
+              "meta": { "requestUuid": "{{fwdUuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
+            """), CancellationToken.None);
+
+        var result = await WaitForFrame(originCh, "raiseIntentResultResponse");
+        Assert.Equal("MalformedMessage", result.GetProperty("payload").GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task RaiseIntent_at_an_unconnected_agent_is_DesktopAgentNotFound()
     {

@@ -58,13 +58,65 @@ export const ResultError = {
   ApiTimeout: 'ApiTimeout',
 } as const;
 
-/** api.schema.json#/definitions/BridgingError — verbatim, complete. */
+/**
+ * api.schema.json#/definitions/BridgingError — verbatim, complete.
+ *
+ * `ResponseToBridgeTimedOut` is the WIRE VALUE. The spec's own binding names the key
+ * differently (`ResponseTimedOut = 'ResponseToBridgeTimedOut'`, agent-bridging/spec.md) and the
+ * bridging prose in ref/findIntent.md and ref/raiseIntent.md cites the key, so transcribing
+ * from the prose puts a string on the wire that no schema admits.
+ */
 export const BridgingError = {
   AgentDisconnected: 'AgentDisconnected',
   NotConnectedToBridge: 'NotConnectedToBridge',
   ResponseToBridgeTimedOut: 'ResponseToBridgeTimedOut',
   MalformedMessage: 'MalformedMessage',
 } as const;
+
+/**
+ * `api/common.schema.json#/$defs/ErrorMessages` — the `oneOf` over ChannelError | OpenError |
+ * ResolveError | ResultError | BridgingError, which the spec's own generator flattens into the
+ * closed union `bridging/BridgingTypes.ts#ResponseErrorDetail`. Reproduced here in the same
+ * order, from the same source.
+ *
+ * This agent shares NO code with the bridge, so validating against this union is the repo's
+ * independent evidence that what the bridge writes into `payload.error` and `meta.errorDetails`
+ * is really schema-legal — not merely consistent with a C# type that could be wrong in the same
+ * way. Keeping it permissive (`z.string()`) is what let the bridge emit prose there unnoticed;
+ * a reference agent that accepts anything is not evidence of anything.
+ */
+export const ResponseErrorDetailSchema = z.enum([
+  // ChannelError
+  'AccessDenied',
+  'CreationFailed',
+  'MalformedContext',
+  'NoChannelFound',
+  'ApiTimeout',
+  'InvalidArguments',
+  // OpenError
+  'AppNotFound',
+  'AppTimeout',
+  'DesktopAgentNotFound',
+  'ErrorOnLaunch',
+  'ResolverUnavailable',
+  // ResolveError
+  'IntentDeliveryFailed',
+  'NoAppsFound',
+  'ResolverTimeout',
+  'TargetAppUnavailable',
+  'TargetInstanceUnavailable',
+  'UserCancelledResolution',
+  'IntentListenerConflict',
+  // ResultError
+  'IntentHandlerRejected',
+  'NoResultReturned',
+  // BridgingError
+  'AgentDisconnected',
+  'NotConnectedToBridge',
+  'ResponseToBridgeTimedOut',
+  'MalformedMessage',
+]);
+export type ResponseErrorDetail = z.infer<typeof ResponseErrorDetailSchema>;
 
 // --- identity (BridgingIdentity.cs) ------------------------------------------
 
@@ -150,7 +202,7 @@ export const BridgeResponseMetaSchema = z.object({
   timestamp: z.string(),
   sources: z.array(DesktopAgentIdentifierSchema).optional(),
   errorSources: z.array(DesktopAgentIdentifierSchema).optional(),
-  errorDetails: z.array(z.string()).optional(),
+  errorDetails: z.array(ResponseErrorDetailSchema).optional(),
 });
 
 /** bridgeErrorResponse.schema.json#/$defs/BridgeErrorResponseMeta — total-failure shape. */
@@ -159,7 +211,7 @@ export const BridgeErrorResponseMetaSchema = z.object({
   responseUuid: z.string(),
   timestamp: z.string(),
   errorSources: z.array(DesktopAgentIdentifierSchema),
-  errorDetails: z.array(z.string()),
+  errorDetails: z.array(ResponseErrorDetailSchema),
 });
 
 // --- request payloads (IntentMessages.cs) ------------------------------------
@@ -190,7 +242,7 @@ export const RaiseIntentSuccessResponsePayloadSchema = z.object({ intentResoluti
 export const RaiseIntentResultSuccessResponsePayloadSchema = z.object({ intentResult: IntentResultSchema });
 
 /** The error payload of any error response, both directions: `{ error }`. */
-export const ErrorResponsePayloadSchema = z.object({ error: z.string() });
+export const ErrorResponsePayloadSchema = z.object({ error: ResponseErrorDetailSchema });
 
 // --- envelopes ---------------------------------------------------------------
 

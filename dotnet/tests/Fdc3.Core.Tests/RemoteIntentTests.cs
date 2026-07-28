@@ -35,7 +35,7 @@ public sealed class RemoteIntentTests
         var guard = new RaiseLoopGuard();
         var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
-        var gateway = new RemoteIntentGateway(broker, registry, guard, options, NullLogger<RemoteIntentGateway>.Instance);
+        var gateway = new RemoteIntentGateway(broker, registry, guard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance);
         return new Harness(registry, gateway, guard);
     }
 
@@ -73,7 +73,7 @@ public sealed class RemoteIntentTests
           "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
         """);
 
-    private static ReadOnlyMemory<byte> RaiseError(string uuid, string error, string detail) => Frames.Utf8($$"""
+    private static ReadOnlyMemory<byte> RaiseError(string uuid, ResponseErrorDetail error, string detail) => Frames.Utf8($$"""
         { "type": "raiseIntentResponse", "payload": { "error": "{{error}}" },
           "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-e", "timestamp": "2026-07-27T10:00:00.000Z", "errorDetails": [ "{{detail}}" ] } }
         """);
@@ -175,7 +175,10 @@ public sealed class RemoteIntentTests
             new RemoteFindIntentRequest { Intent = "ViewChart" }, CancellationToken.None);
 
         Assert.Equal("zenith", Assert.Single(response.ErrorSources!).DesktopAgent);
-        Assert.NotEmpty(response.ErrorDetails!);
+        // Paired with the source and drawn from the spec's vocabulary, not written: a peer that
+        // held the budget and said nothing is BridgingError.ResponseToBridgeTimedOut. The prose
+        // account of it is in the bridge's log, where it does not have to be schema-legal.
+        Assert.Equal(BridgingError.ResponseToBridgeTimedOut, Assert.Single(response.ErrorDetails!));
     }
 
     [Fact]

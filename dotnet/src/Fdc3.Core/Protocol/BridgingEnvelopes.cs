@@ -85,6 +85,11 @@ public sealed record AgentResponseMeta
 ///
 /// This trio is the spec's own partial-result disclosure: a caller can tell "nobody has that
 /// intent" from "we could not ask everyone" without any invented field.
+///
+/// <c>errorDetails</c> is <see cref="ResponseErrorDetail"/>-typed, not <c>string</c>-typed,
+/// because <c>common.schema.json#/$defs/BridgeResponseErrorDetails</c> gives its items as
+/// <c>"$ref": "../api/common.schema.json#/$defs/ErrorMessages"</c> — the closed error
+/// vocabulary. "Error message" reads like an invitation to explain; it is not one.
 /// </summary>
 public sealed record BridgeResponseMeta
 {
@@ -93,7 +98,7 @@ public sealed record BridgeResponseMeta
     [JsonPropertyName("timestamp")] public required DateTimeOffset Timestamp { get; init; }
     [JsonPropertyName("sources")] public IReadOnlyList<DesktopAgentIdentifier>? Sources { get; init; }
     [JsonPropertyName("errorSources")] public IReadOnlyList<DesktopAgentIdentifier>? ErrorSources { get; init; }
-    [JsonPropertyName("errorDetails")] public IReadOnlyList<string>? ErrorDetails { get; init; }
+    [JsonPropertyName("errorDetails")] public IReadOnlyList<ResponseErrorDetail>? ErrorDetails { get; init; }
 }
 
 /// <summary>
@@ -108,7 +113,7 @@ public sealed record BridgeErrorResponseMeta
     [JsonPropertyName("responseUuid")] public required string ResponseUuid { get; init; }
     [JsonPropertyName("timestamp")] public required DateTimeOffset Timestamp { get; init; }
     [JsonPropertyName("errorSources")] public required IReadOnlyList<DesktopAgentIdentifier> ErrorSources { get; init; }
-    [JsonPropertyName("errorDetails")] public required IReadOnlyList<string> ErrorDetails { get; init; }
+    [JsonPropertyName("errorDetails")] public required IReadOnlyList<ResponseErrorDetail> ErrorDetails { get; init; }
 }
 
 /// <summary>A request message from a Desktop Agent to the Bridge (<c>agentRequest.schema.json</c>).</summary>
@@ -147,10 +152,14 @@ public sealed record BridgeResponseMessage
 /// Payload of an error response, both directions:
 /// <c>{ "error": ErrorMessages }</c>, <c>required: ["error"]</c>, where <c>ErrorMessages</c>
 /// is the oneOf over ChannelError | OpenError | ResolveError | ResultError | BridgingError.
+///
+/// The same <see cref="ResponseErrorDetail"/> as <c>meta.errorDetails</c>' items, because the
+/// spec's own generated types say they are the same vocabulary: <c>ErrorResponseMessagePayload
+/// { error: ResponseErrorDetail }</c> (bridging/BridgingTypes.ts).
 /// </summary>
 public sealed record ErrorResponsePayload
 {
-    [JsonPropertyName("error")] public required string Error { get; init; }
+    [JsonPropertyName("error")] public required ResponseErrorDetail Error { get; init; }
 }
 
 /// <summary>

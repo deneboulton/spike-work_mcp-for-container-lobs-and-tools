@@ -38,6 +38,29 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   `authRequired`/`authenticationFailed` path are complete; only the verifier is missing (and it
   **fails closed** if auth is switched on without one, by design).
 
+### Cross-agent isolation: asserted, with two named gaps
+
+The isolation claim — one hostile or broken agent must not degrade a healthy one — is proven by
+`dotnet/tests/McpBridge.Server.Tests`, which runs the assembled host on `TestServer` and drives it
+with several agents at once. What that suite now establishes, rather than assumes: a healthy agent
+completes discovery and a forwarded raise inside its budget while another floods the bridge; a peer
+that never answers yields partial results at `Fdc3:PeerRequestTimeoutMs` and is named in
+`meta.errorSources` against a `BridgingError.ResponseToBridgeTimedOut` in the positionally paired
+`meta.errorDetails`; a peer that dies mid-raise fails the caller immediately with
+`BridgingError.AgentDisconnected`; a half-open socket is degraded at the TTL and closed after the
+grace, with the departure broadcast; duplicate agent names resolve under both policies; an
+oversized frame closes only the socket that sent it; and shutdown closes every agent with
+`NormalClosure` and a reason inside a bounded drain. See ARCHITECTURE.md, "What one agent is
+guaranteed against another".
+
+- **Demo-grade — a repeated agent-supplied `requestUuid` is dispatched twice.** The bridge treats
+  an agent's `requestUuid` as an opaque value to echo, so a duplicate produces two responses on one
+  correlation id. Nothing about it corrupts the bridge — its own waiters are keyed on uuids it
+  minted, and a peer replaying a *response* finds no waiter and is dropped — so this is a
+  caller-facing idempotency gap, not a security hole. Closing it needs a decision the spec does not
+  make for us: there is no FDC3 error member meaning "duplicate request". Skipped assertion:
+  `ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice`.
+
 ### Post-connection policy refusal has no clean FDC3 mapping (open)
 
 - Bridging has no "refused by policy" error member. A post-connection `UNAUTHORIZED` currently maps
@@ -104,14 +127,23 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   loses pending tasks, deferrals, and connected-agent state (apps re-register on reconnect;
   MCP tasks surface a documented "task not found").
 - **Production:** back the `ITaskStore` / deferral / registry seams with durable stores if pending
-  work must survive a restart.
+  work must survive a restart. Note what a restart is *not*, as of batch 4b: an unannounced
+  disappearance. Host shutdown drains every agent concurrently and closes each socket with
+  `NormalClosure` and a stated reason inside `Fdc3:DrainTimeoutMs`, so a connected agent learns the
+  bridge is going rather than inferring it — which is what makes a deliberate reconnect possible.
 
 ### No rate limiting or per-agent quotas beyond the structural bounds
 
 - **Demo-grade:** per-agent frame-size (`MaxFrameBytes`) and outbound-queue (`OutboundQueueDepth`)
-  bounds give memory isolation; nothing caps request rate or in-flight count per agent.
-- **Production:** add requests/sec and max-in-flight quotas per agent (the isolation/chaos suite and
-  tunable limits are Stage 5 batch 4).
+  bounds give memory isolation, and both are now asserted at the assembled host — the frame ceiling
+  is enforced twice (mid-message at the transport, and again at the codec for a frame that arrives
+  whole), and a refused enqueue demotes the session wherever it happens. Nothing caps request rate
+  or in-flight count per agent, so **a hostile agent's remaining leverage is CPU and fan-out slots,
+  not memory**: it can keep every peer answering questions it invented for as long as it can send
+  them.
+- **Production:** add requests/sec and max-in-flight quotas per agent. This is the one control from
+  the design's limits table that batch 4 did not close, and it is the mitigation the
+  remote-raise loop note below leans on.
 
 ### No TLS story
 
@@ -124,9 +156,55 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   are demo values. A real deployment provisions these properly and revisits the single-instance
   assumption.
 
-### Observability gaps
+### Observability: instrumented in-process, but the trace stops at the .NET boundary
 
-- **Demo-grade:** Serilog + the MCP logging channel narrate lifecycle; no metrics, no distributed
-  tracing across the hop chain.
-- **Production:** per-agent counters and a trace spanning agent → bridge → kernel → router → app —
-  Stage 5 batch 4.
+**What exists.** One `Meter` and one `ActivitySource` (`OpenFin.McpBridge`, owned by
+`Platform.Core/Diagnostics/BridgeDiagnostics.cs`), instrumented with the BCL only — no
+OpenTelemetry package appears below the composition root. Published today:
+
+| Instrument | Answers |
+|---|---|
+| `mcpbridge.resolution.count` | which capability is unroutable, and why (ambiguous / not found / schema) |
+| `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active` | how long the container takes, by topology / binding / target app / outcome |
+| `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections` | who is attached, and why a socket was refused (by reason) |
+| `mcpbridge.fdc3.requests.active` | in-flight intent work, per direction (socket-origin vs container-origin) |
+| `mcpbridge.fdc3.raise.duration`, `.fanout.duration` | what the caller waited for |
+| `mcpbridge.fdc3.peer.answer.duration`, `.peer.failures` | **which hop spent the budget** — per peer agent, by name |
+| `mcpbridge.fdc3.outbound.drops` | what the slow-consumer isolation bound actually cost |
+| `mcpbridge.mcp.sessions.active`, `.tool.calls`, `.tool.duration` | the MCP surface, sliceable by the same tag keys |
+
+Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
+`mcpbridge.fdc3.fanout`, `mcpbridge.fdc3.raise.forward`.
+
+- **Demo-grade — the trace stops at the .NET boundary.** Spans cover agent socket → bridge →
+  dispatcher → bus send, and no further (the resolver is counted, not spanned — it is a
+  synchronous routing decision, not a hop that can spend a budget). **Our bus envelopes and the FDC3 bridging
+  frames carry no `traceparent`,** so the container legs (kernel → router → app) are absent from
+  the span tree and are correlated only by invocation id in the logs. A raise that is slow
+  *inside the container* therefore shows up as one long `mcpbridge.dispatch` span with no
+  breakdown. This is a decision, not an oversight — see ARCHITECTURE.md, "Why the trace stops at
+  the .NET boundary"; bridging frames are spec-fixed and a non-standard field would break
+  conformance for every agent that validates them.
+- **Demo-grade — nothing is exported by default.** `Telemetry:Enabled` builds the OpenTelemetry
+  pipeline but no exporter is on: `Telemetry:Otlp` is **off** because a developer machine has no
+  collector and an exporter aimed at a closed port spends every interval failing for nothing, and
+  `Telemetry:ConsoleMetrics` / `Telemetry:ConsoleTraces` are off because this console is also the
+  demo's narration. Turning `ConsoleMetrics` on is the zero-infrastructure way to read the
+  numbers (README, "Seeing the numbers").
+- **Demo-grade — three tag values are caller-supplied and unbounded.** `mcpbridge.tool` and
+  `mcpbridge.capability` carry the name the caller asked for *verbatim*, including one that
+  matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients
+  keep getting wrong" is worth answering); `mcpbridge.agent` carries the bridge-assigned agent
+  name, whose charset and length are bounded by `AgentNames.Sanitize` but whose *value set* is
+  not, so an agent reconnecting under fresh names mints fresh series. The OTel SDK's default
+  per-stream cardinality limit means this is not an OOM — it is worse to diagnose: once a typo
+  loop or a port scanner has burned the budget, genuine series fold into `otel.metric.overflow`
+  and the instrument quietly stops answering its question, `peer.answer.duration` included. A
+  real deployment sets explicit `MetricStreamConfiguration` cardinality limits per stream, or
+  records `(unknown)` for a name that resolved to nothing and accepts the lost detail.
+- **Production:** run a collector and set `Telemetry:Otlp=true` (leave `OtlpEndpoint` unset to
+  honour the standard `OTEL_EXPORTER_OTLP_*` environment variables). The gap worth closing first
+  is **trace propagation onto the bus** — an additive trace-context field on our own envelope
+  would put the kernel and router legs in the same span tree; the FDC3 socket legs cannot follow
+  without a standards-track change. Log correlation (stamping trace/span ids into Serilog) and
+  ASP.NET/HttpClient auto-instrumentation are also not wired.

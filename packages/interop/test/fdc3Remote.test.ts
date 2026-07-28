@@ -35,12 +35,22 @@ describe('remote-intent wire — golden parity with the C# records', () => {
       },
       sources: [{ desktopAgent: 'zenith' }],
       errorSources: [{ desktopAgent: 'acme' }],
-      errorDetails: ['no response before the peer deadline'],
+      errorDetails: ['ResponseToBridgeTimedOut'],
     });
     expect(response.appIntent.apps[0]?.desktopAgent).toBe('zenith');
     // errorSources/errorDetails are "ordered the same" — the pair is what lets a caller tell
     // "no apps" from "we could not ask everyone", and name the peer that was missing.
     expect(response.errorSources).toHaveLength(response.errorDetails!.length);
+    // …and each entry is a verdict from the FDC3 vocabulary, not an account of what happened:
+    // this trio mirrors the bridging one, so it inherits `ErrorMessages` too.
+    expect(response.errorDetails).toEqual(['ResponseToBridgeTimedOut']);
+    expect(() =>
+      RemoteFindIntentResponseSchema.parse({
+        appIntent: { intent: { name: 'ViewChart' }, apps: [] },
+        errorSources: [{ desktopAgent: 'acme' }],
+        errorDetails: ['no response before the peer deadline'],
+      }),
+    ).toThrow();
   });
 
   it('parses the context-first request and its merged response', () => {

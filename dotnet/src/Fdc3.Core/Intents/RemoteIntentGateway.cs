@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Diagnostics;
 
 namespace Fdc3.Core.Intents;
 
@@ -33,10 +36,13 @@ public sealed class RemoteIntentGateway(
     IAgentPeers agents,
     IRaiseLoopGuard loopGuard,
     Fdc3BridgeOptions options,
-    ILogger<RemoteIntentGateway> log) : IRemoteIntentGateway
+    TimeProvider time,
+    ILogger<RemoteIntentGateway> log,
+    Fdc3Diagnostics? diagnostics = null) : IRemoteIntentGateway
 {
     public async Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct)
     {
+        using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.FindIntent);
         var apps = new List<AppMetadata>();
         var collation = new IntentCollation();
         var payload = new FindIntentRequestPayload
@@ -64,6 +70,7 @@ public sealed class RemoteIntentGateway(
 
     public async Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct)
     {
+        using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.FindIntentsByContext);
         // Merge each peer's AppIntents by intent name, exactly as the agent-origin path does —
         // one AppIntent per intent, whichever agents contributed to it.
         var byIntent = new Dictionary<string, List<AppMetadata>>(StringComparer.Ordinal);
@@ -93,7 +100,57 @@ public sealed class RemoteIntentGateway(
         };
     }
 
+    /// <summary>
+    /// Measured around the rules rather than inside them: a raise refused by the hop limit or the
+    /// loop guard is still a raise the container asked for and did not get, and an error rate that
+    /// only counted the ones that reached a socket would look implausibly healthy under exactly
+    /// the runaway conditions those guards exist for.
+    /// </summary>
     public async Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct)
+    {
+        using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.RaiseIntent);
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.RaiseActivityName, ActivityKind.Server);
+        activity?.SetTag(DiagnosticTags.Direction, IntentDirections.Container);
+        activity?.SetTag(DiagnosticTags.Agent, request.App.DesktopAgent ?? options.ContainerAgentName);
+        var agent = request.App.DesktopAgent ?? options.ContainerAgentName;
+        var started = time.GetTimestamp();
+        // try/finally, not straight-line, and for the same reason the socket-origin sibling
+        // (IntentRequestRouter.MeasureRaiseAsync) uses one: ForwardRaiseAsync only converts
+        // TimeoutException and OperationCanceledException into an error response, so anything
+        // else propagates. A raise that definitively failed must not be the one raise the
+        // histogram never hears about — that under-reports exactly what an operator alerts on.
+        var outcome = DiagnosticOutcomes.Error;
+        string? detail = null;
+        try
+        {
+            var response = await RaiseIntentCoreAsync(request, ct).ConfigureAwait(false);
+            outcome = response.Error is null ? DiagnosticOutcomes.Ok : DiagnosticOutcomes.Error;
+            detail = response.ErrorDetail;
+            return response;
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = DiagnosticOutcomes.Cancelled;
+            throw;
+        }
+        finally
+        {
+            activity?.SetTag(DiagnosticTags.Outcome, outcome);
+            activity?.SetStatus(outcome switch
+            {
+                DiagnosticOutcomes.Ok => ActivityStatusCode.Ok,
+                DiagnosticOutcomes.Cancelled => ActivityStatusCode.Unset,
+                _ => ActivityStatusCode.Error,
+            }, detail);
+            diagnostics?.RaiseSettled(
+                IntentDirections.Container,
+                agent,
+                outcome,
+                time.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private async Task<RemoteRaiseIntentResponse> RaiseIntentCoreAsync(RemoteRaiseIntentRequest request, CancellationToken ct)
     {
         var targetAgent = request.App.DesktopAgent;
 
@@ -170,7 +227,7 @@ public sealed class RemoteIntentGateway(
         private readonly Lock _gate = new();
         private IntentResolution? _resolution;
         private IntentResult? _result;
-        private string? _error;
+        private ResponseErrorDetail? _error;
         private string? _detail;
         private string? _phase;
         private DesktopAgentIdentifier? _source;
@@ -197,7 +254,7 @@ public sealed class RemoteIntentGateway(
             }
         }
 
-        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
+        public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
         {
             lock (_gate)
             {

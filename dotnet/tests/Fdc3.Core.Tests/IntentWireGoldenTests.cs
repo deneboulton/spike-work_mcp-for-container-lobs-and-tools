@@ -77,12 +77,38 @@ public sealed class IntentWireGoldenTests
         {
           "type": "raiseIntentResponse",
           "payload": { "error": "TargetAppUnavailable" },
-          "meta": { "requestUuid": "req-3", "responseUuid": "res-3", "timestamp": "2026-07-27T10:00:00.000Z", "errorSources": [ { "desktopAgent": "openfin-container" } ], "errorDetails": [ "'nope' does not resolve intent 'CreateFxOrder'" ] }
+          "meta": { "requestUuid": "req-3", "responseUuid": "res-3", "timestamp": "2026-07-27T10:00:00.000Z", "errorSources": [ { "desktopAgent": "openfin-container" } ], "errorDetails": [ "TargetAppUnavailable" ] }
         }
         """;
         var msg = Bind<BridgeErrorResponseMessage>(json);
         Assert.Equal(ResolveError.TargetAppUnavailable, msg.Payload.Error);
         Assert.Equal("openfin-container", Assert.Single(msg.Meta.ErrorSources).DesktopAgent);
+        // `errorDetails` is not the place for "'nope' does not resolve intent 'CreateFxOrder'":
+        // `common.schema.json#/$defs/BridgeResponseErrorDetails` gives its items as
+        // `api/common.schema.json#/$defs/ErrorMessages`, so a bridgeErrorResponse's single error
+        // source is answered with the same literal the payload carries — the explanation goes to
+        // the bridge's log.
+        Assert.Equal(ResolveError.TargetAppUnavailable, Assert.Single(msg.Meta.ErrorDetails));
+    }
+
+    [Fact]
+    public void Prose_in_errorDetails_does_not_bind()
+    {
+        const string json = """
+        {
+          "type": "raiseIntentResponse",
+          "payload": { "error": "TargetAppUnavailable" },
+          "meta": { "requestUuid": "req-4", "responseUuid": "res-4", "timestamp": "2026-07-27T10:00:00.000Z", "errorSources": [ { "desktopAgent": "openfin-container" } ], "errorDetails": [ "'nope' does not resolve intent 'CreateFxOrder'" ] }
+        }
+        """;
+        // The inbound half of the same rule, and the reason ResponseErrorDetail refuses a
+        // non-member rather than shrugging: a golden test that accepted prose on the way IN would
+        // no longer be evidence about what a conforming agent may send us, and this repo's claim
+        // is conformance in both directions.
+        var decoded = BridgingFrameCodec.Decode(System.Text.Encoding.UTF8.GetBytes(json));
+        Assert.True(decoded.IsOk, decoded.Reason);
+        using var frame = decoded.Frame!;
+        Assert.Null(frame.Bind<BridgeErrorResponseMessage>());
     }
 
     [Fact]

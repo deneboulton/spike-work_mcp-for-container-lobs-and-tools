@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Mcp.Core.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Platform.Core.Bridge;
+using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
 using Platform.Core.Registry;
 
@@ -88,7 +91,8 @@ public sealed class ToolCatalog(
     IInvocationDispatcher dispatcher,
     BridgeOptions options,
     ILogger<ToolCatalog> log,
-    IDeferredInvocationRegistry? deferrals = null) : IToolCatalog
+    IDeferredInvocationRegistry? deferrals = null,
+    McpDiagnostics? diagnostics = null) : IToolCatalog
 {
     public const string TargetAppIdArg = "targetAppId";
 
@@ -154,7 +158,46 @@ public sealed class ToolCatalog(
         }).ToList();
     }
 
+    /// <summary>
+    /// One measurement per call, wrapped around the whole projection rather than threaded through
+    /// its several exits — <see cref="ToolCallOutcome.IsError"/> already carries the verdict, so
+    /// there is exactly one place that needs to read it.
+    /// </summary>
     public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false)
+    {
+        using var activity = diagnostics?.StartActivity(McpDiagnostics.ToolCallActivityName, ActivityKind.Server);
+        activity?.SetTag(DiagnosticTags.Tool, name);
+        var started = Stopwatch.GetTimestamp();
+        var outcome = DiagnosticOutcomes.Error;
+        try
+        {
+            var result = await CallCoreAsync(name, arguments, progress, gate, ct, taskAugmented).ConfigureAwait(false);
+            outcome = result.IsError ? DiagnosticOutcomes.Error : DiagnosticOutcomes.Ok;
+            activity?.SetTag(DiagnosticTags.TargetAppId, result.AnsweredBy);
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            // tasks/cancel is a first-class MCP operation, and CallCoreAsync deliberately rethrows
+            // on a cancelled token so the executor can mark the task Cancelled. Recording that as
+            // an error would contradict the task store's own verdict on the same call.
+            outcome = DiagnosticOutcomes.Cancelled;
+            throw;
+        }
+        finally
+        {
+            activity?.SetTag(DiagnosticTags.Outcome, outcome);
+            activity?.SetStatus(outcome switch
+            {
+                DiagnosticOutcomes.Ok => ActivityStatusCode.Ok,
+                DiagnosticOutcomes.Cancelled => ActivityStatusCode.Unset,
+                _ => ActivityStatusCode.Error,
+            });
+            diagnostics?.ToolCallSettled(name, outcome, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private async Task<ToolCallOutcome> CallCoreAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented)
     {
         // targetAppId is MCP's way of naming a target — an injected argument rather than a
         // field of the call — so it is peeled off here and the remainder handed to the

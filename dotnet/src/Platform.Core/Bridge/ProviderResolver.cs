@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
 using Platform.Core.Registry;
 
@@ -120,7 +121,11 @@ public interface IProviderResolver
 public sealed class ProviderResolver(
     ICapabilityRegistry registry,
     ILaunchDirectory launchables,
-    BridgeOptions options) : IProviderResolver
+    BridgeOptions options,
+    // Optional so the routing rules stay testable (and constructible) without a telemetry
+    // object, and so instrumentation can never be the reason a call site has to change. Null
+    // is the "nobody is measuring" case, not a degraded one.
+    BridgeDiagnostics? diagnostics = null) : IProviderResolver
 {
     public IReadOnlyList<ProviderGroup> Groups()
     {
@@ -136,7 +141,28 @@ public sealed class ProviderResolver(
             .ToList();
     }
 
+    /// <summary>
+    /// The verdict is recorded once, HERE, rather than at each of the rule's several exits:
+    /// a counter that is incremented at five call sites is a counter that grows a sixth exit
+    /// without one. <see cref="ResolveCore"/> holds the rules and is unchanged by measurement.
+    /// </summary>
     public ProviderResolution Resolve(string name, JsonObject arguments, string? targetAppId)
+    {
+        var resolution = ResolveCore(name, arguments, targetAppId);
+        diagnostics?.RecordResolution(name, OutcomeOf(resolution));
+        return resolution;
+    }
+
+    private static string OutcomeOf(ProviderResolution resolution) => resolution switch
+    {
+        ProviderResolution.Resolved => ResolutionOutcomes.Resolved,
+        ProviderResolution.Ambiguous => ResolutionOutcomes.Ambiguous,
+        ProviderResolution.TargetNotFound => ResolutionOutcomes.TargetNotFound,
+        ProviderResolution.ValidationFailed => ResolutionOutcomes.ValidationFailed,
+        _ => ResolutionOutcomes.NotFound,
+    };
+
+    private ProviderResolution ResolveCore(string name, JsonObject arguments, string? targetAppId)
     {
         var group = Groups().FirstOrDefault(g => g.Name == name);
         if (group is null)
