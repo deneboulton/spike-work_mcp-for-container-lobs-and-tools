@@ -30,10 +30,18 @@ public static class SchemaCheck
         }
         var result = schema.Evaluate(instance, new EvaluationOptions { OutputFormat = OutputFormat.List });
         if (result.IsValid) return null;
-        var details = result.Details
+        // A failed evaluation is not obliged to explain itself per-node: `Details` is only
+        // populated for the structured output formats, and even under List a keyword that
+        // fails by *succeeding* — `not` is the plain case — leaves every node error-free.
+        // So the breakdown is a best effort, and the verdict has to survive without it.
+        var details = (result.Details ?? [])
             .Where(d => d.Errors is { Count: > 0 })
             .SelectMany(d => d.Errors!.Select(e => $"{d.InstanceLocation}: {e.Value}"))
             .Take(5);
-        return string.Join("; ", details);
+        var detail = string.Join("; ", details);
+        // Callers splice this into an LLM-facing error, so an empty string would report a
+        // rejection with no reason and a dangling colon. Falling back to `null` is worse
+        // still: that is this method's "valid" answer, and would let the instance through.
+        return detail.Length > 0 ? detail : "does not match the registered schema";
     }
 }
