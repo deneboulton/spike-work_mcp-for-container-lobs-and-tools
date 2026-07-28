@@ -74,14 +74,12 @@ public sealed class AgentFailureTests
     /// ResolveError / ResultError / BridgingError enums — so a free-text string is not merely
     /// unidiomatic, it fails validation.
     ///
-    /// SKIPPED, ASSERTING THE CORRECT BEHAVIOUR. The bridge currently writes human prose there
-    /// ("no response before the peer deadline", "no app registers intent 'X'") on every error
-    /// path in <c>PeerIntentBroker</c> and <c>IntentRequestRouter</c>. Fixing it is a wire change
-    /// that lands on the golden tests in both languages and on the reference agent, which is a
-    /// bigger decision than this batch should take on its own — so the assertion states what is
-    /// right and stays red-in-waiting rather than being softened to match what is.
+    /// Note the trap in that quotation: the prose names the TypeScript enum KEY
+    /// (<c>BridgingError.ResponseTimedOut</c>) while the wire carries the VALUE
+    /// (<c>"ResponseToBridgeTimedOut"</c>, api.schema.json#/definitions/BridgingError). The
+    /// assertion below is on the value, because that is what a peer parses.
     /// </summary>
-    [Fact(Skip = "Known defect: meta.errorDetails carries free text where the schema requires an FDC3 error literal. See docs/PRODUCTION-READINESS.md.")]
+    [Fact]
     public async Task A_timed_out_peer_is_reported_with_the_specs_own_error_literal()
     {
         using var host = BridgeHost.Create(new Dictionary<string, string?>(StringComparer.Ordinal)
@@ -98,7 +96,7 @@ public sealed class AgentFailureTests
 
         var details = response.GetProperty("meta").GetProperty("errorDetails")
             .EnumerateArray().Select(d => d.GetString()).ToList();
-        Assert.Equal([BridgingError.ResponseToBridgeTimedOut], details);
+        Assert.Equal([BridgingError.ResponseToBridgeTimedOut.Value], details);
     }
 
     // --- scenario: an agent that disconnects mid-raise -------------------------
@@ -136,7 +134,7 @@ public sealed class AgentFailureTests
         doomed.Abort();
 
         var failure = await caller.WaitForResponseAsync(IntentMessageTypes.RaiseIntentResponse, uuid, TimeSpan.FromSeconds(10));
-        Assert.Equal(BridgingError.AgentDisconnected, FakeAgent.ErrorOf(failure));
+        Assert.Equal(BridgingError.AgentDisconnected.Value, FakeAgent.ErrorOf(failure));
         // Phase 1, because no resolution ever arrived: the failure belongs to the error space the
         // caller is still waiting in.
         Assert.False(caller.Has(f => FakeAgent.TypeOf(f) == IntentMessageTypes.RaiseIntentResultResponse));

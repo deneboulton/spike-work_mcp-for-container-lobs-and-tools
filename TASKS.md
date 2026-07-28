@@ -637,6 +637,47 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
   repo and the decision to validate against them (unknown types degrading to the base schema) was
   taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
+- [x] **`meta.errorDetails` carries an FDC3 error literal, not prose** (done 2026-07-28,
+  live-verified). Found by batch 4b's chaos suite. The bridge wrote human sentences ("no response
+  before the peer deadline") into `meta.errorDetails`, where the vendored schema requires a member
+  of the error vocabulary — `BridgeResponseErrorDetails.items` → `ErrorMessages`, a `oneOf` over
+  ChannelError/OpenError/ResolveError/ResultError/BridgingError, which the spec's own generator
+  flattens into the closed 24-member `ResponseErrorDetail` union (`BridgingTypes.ts:121`). **Any
+  agent that validates bridging frames rejected every error response the bridge sent.**
+  The fix makes prose unwritable rather than discouraged: a new `ResponseErrorDetail` record with a
+  private constructor, no implicit string conversion, `From`/`TryFrom`/`FromPeer` as the only
+  entry points, and a `JsonConverter` that refuses to bind a non-member in either direction. It
+  types **both** `payload.error` and `errorDetails`, because the spec types them identically —
+  and `payload.error` was already correct via `Fdc3ErrorMap`, so this reuses that mapping rather
+  than inventing a second vocabulary. The human explanation was not discarded: it goes to the log
+  at every emission site, and to the `errorDetail` field of our own non-spec remote-intent
+  messages, whose shape we own.
+  Transcription is machine-checked in all three languages' copies — the C# `Fdc3ErrorLiteralParityTests`
+  and new vitest parity suites in `packages/fdc3-agent` and `packages/interop` each re-derive the
+  union from the vendored `api.schema.json` at run time, so the three pin to the spec rather than
+  to each other. The reference agent's `errorDetails` schema went from permissive to a **rejecting**
+  enum, which is what makes it evidence. Both parity tests are mutation-checked.
+  **The spec contradicts itself here and it is worth knowing:** the timeout member's TS enum key is
+  `ResponseTimedOut` but its wire value is `ResponseToBridgeTimedOut` (`spec.md:843`), the bridging
+  prose cites the *key*, and `api/ref/Errors.md:632`'s Go binding gives `"ResponseTimedOut"` as the
+  value. The normative JSON Schema carries only `ResponseToBridgeTimedOut`; a test pins the value
+  and asserts the key is not a member.
+  290 xunit + 1 skipped / 201 vitest + 15 skipped, 0 warnings. The previously-skipped
+  `A_timed_out_peer_is_reported_with_the_specs_own_error_literal` is un-skipped and passing.
+  **Live-verified:** all 19 `fdc3-agent` tests (including the 9 live ones) green against a real
+  bridge *with the strict validating agent* — which is the actual proof, since that agent now
+  rejects what the bridge used to send. Review follow-ups also fixed: a peer-supplied non-string
+  `errorDetails[0]` could throw out of the receive loop; the queue-full path logged a deadline that
+  never ran (the wire literal is unchanged and correct — only the diagnosis was wrong).
+- [ ] **Malformed forwarded-raise responses are relayed, not refused.** `spec.md:863`: *"Where
+  responses to requests from other agents are malformed, the bridge MUST send a bridge error
+  response message with `BridgingError.MalformedMessage` to the sender and record
+  `BridgingError.MalformedMessage` as the error response from the responder"*. The fan-out path
+  honours this (`FanOutAsync`'s bind check); the **forwarded-raise** path does not — an unbindable
+  resolution payload is relayed to the origin verbatim, so the origin's validating agent chokes on
+  it instead of the bridge refusing it. Same class as the `errorDetails` defect above and found by
+  the same review; scoped out of that fix because it is a different code path, not a different
+  vocabulary. Fix: bind the payload in `PeerIntentBroker.ForwardRaiseAsync` before relaying.
 - [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
   to `getAgent` connectivity for web apps reaching their own agent (so it is a category error

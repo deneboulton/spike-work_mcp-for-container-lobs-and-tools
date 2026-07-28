@@ -112,16 +112,23 @@ public sealed record DesktopAgentImplementationMetadata : BaseImplementationMeta
 /// <summary>
 /// <c>api/api.schema.json#/definitions/BridgingError</c>, verbatim and complete:
 /// <c>["AgentDisconnected", "NotConnectedToBridge", "ResponseToBridgeTimedOut",
-/// "MalformedMessage"]</c>. Strings, not a C# enum, because they travel on the wire as the
-/// exact literals and an enum would invite a converter to sit between us and the spec.
+/// "MalformedMessage"]</c>. Not a C# enum, because they travel on the wire as the exact
+/// literals and an enum would invite a converter to sit between us and the spec.
+///
+/// Note the member whose C# / TypeScript NAME is not its wire VALUE: the spec's own binding
+/// spells the key <c>ResponseTimedOut</c> (<c>agent-bridging/spec.md</c>:
+/// <c>ResponseTimedOut = 'ResponseToBridgeTimedOut',</c>) and the bridging prose refers to it
+/// by that key, while <c>api.schema.json</c> and every generated type carry the VALUE. The
+/// wire carries the value, so that is the name used here — reading the prose and transcribing
+/// <c>ResponseTimedOut</c> onto a frame is the obvious trap.
 ///
 /// Only <see cref="MalformedMessage"/> is reachable in the connection layer; the rest belong
 /// to the intent surface and are listed so the set is quotable in one place.
 /// </summary>
 public static class BridgingError
 {
-    public const string AgentDisconnected = "AgentDisconnected";
-    public const string NotConnectedToBridge = "NotConnectedToBridge";
-    public const string ResponseToBridgeTimedOut = "ResponseToBridgeTimedOut";
-    public const string MalformedMessage = "MalformedMessage";
+    public static readonly ResponseErrorDetail AgentDisconnected = ResponseErrorDetail.From("AgentDisconnected");
+    public static readonly ResponseErrorDetail NotConnectedToBridge = ResponseErrorDetail.From("NotConnectedToBridge");
+    public static readonly ResponseErrorDetail ResponseToBridgeTimedOut = ResponseErrorDetail.From("ResponseToBridgeTimedOut");
+    public static readonly ResponseErrorDetail MalformedMessage = ResponseErrorDetail.From("MalformedMessage");
 }

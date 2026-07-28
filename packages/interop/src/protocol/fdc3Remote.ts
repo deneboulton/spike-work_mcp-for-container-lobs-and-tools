@@ -41,6 +41,52 @@ export const RemoteIntentMessageTypes = {
   raiseIntent: 'fdc3.remote.raiseIntent',
 } as const;
 
+/**
+ * `api/common.schema.json#/$defs/ErrorMessages` — the `oneOf` over ChannelError | OpenError |
+ * ResolveError | ResultError | BridgingError, which the spec's own generator flattens into
+ * `bridging/BridgingTypes.ts#ResponseErrorDetail`.
+ *
+ * This link is not itself FDC3 bridging, but the fields below that MIRROR bridging fields carry
+ * bridging's vocabulary: a container app is an FDC3 client and branches on the same literals a
+ * remote agent does. Restated here rather than imported from the reference agent because that
+ * agent is deliberately independent of everything in the container — see packages/fdc3-agent.
+ *
+ * The `ResponseToBridgeTimedOut` spelling is the WIRE VALUE; the spec's TypeScript names the key
+ * `ResponseTimedOut`, and the bridging prose cites the key.
+ */
+export const Fdc3ResponseErrorDetailSchema = z.enum([
+  // ChannelError
+  'AccessDenied',
+  'CreationFailed',
+  'MalformedContext',
+  'NoChannelFound',
+  'ApiTimeout',
+  'InvalidArguments',
+  // OpenError
+  'AppNotFound',
+  'AppTimeout',
+  'DesktopAgentNotFound',
+  'ErrorOnLaunch',
+  'ResolverUnavailable',
+  // ResolveError
+  'IntentDeliveryFailed',
+  'NoAppsFound',
+  'ResolverTimeout',
+  'TargetAppUnavailable',
+  'TargetInstanceUnavailable',
+  'UserCancelledResolution',
+  'IntentListenerConflict',
+  // ResultError
+  'IntentHandlerRejected',
+  'NoResultReturned',
+  // BridgingError
+  'AgentDisconnected',
+  'NotConnectedToBridge',
+  'ResponseToBridgeTimedOut',
+  'MalformedMessage',
+]);
+export type Fdc3ResponseErrorDetail = z.infer<typeof Fdc3ResponseErrorDetailSchema>;
+
 /** Which FDC3 error space a failed remote raise's literal came from. */
 export const RemoteRaisePhase = {
   /** No provider was ever resolved — a `ResolveError`. */
@@ -168,11 +214,16 @@ export type RemoteRaiseIntent = z.infer<typeof RemoteRaiseIntentSchema>;
  * were collated by the bridge" — plus the matching errorSources/errorDetails pair, which is
  * "ordered the same". A container app deserves it for the reason a remote agent does: "no apps"
  * and "we could not ask everyone" are different answers.
+ *
+ * Mirroring the trio means mirroring its vocabulary: `errorDetails` items are `ErrorMessages`,
+ * one machine-readable verdict per error source, not a place for an explanation. The narrative
+ * half of a failure reaches the container on a raise's own `errorDetail` (below) and the
+ * bridge's log.
  */
 const provenance = {
   sources: z.array(Fdc3DesktopAgentIdentifierSchema).optional(),
   errorSources: z.array(Fdc3DesktopAgentIdentifierSchema).optional(),
-  errorDetails: z.array(z.string()).optional(),
+  errorDetails: z.array(Fdc3ResponseErrorDetailSchema).optional(),
 };
 
 /** An empty `apps` list is a normal answer, not an error: the kernel merges it with the container's own hits. */
@@ -195,11 +246,17 @@ export type RemoteFindIntentsByContextResponse = z.infer<typeof RemoteFindIntent
  * flattened into a bus error, because that literal is what an FDC3 caller branches on; losing it
  * here would make the container app the only FDC3 client in the system that cannot tell
  * `NoAppsFound` from `IntentHandlerRejected`.
+ *
+ * `errorDetail` is the one free-text field on this link, and deliberately so: an FDC3 bridging
+ * frame has nowhere to put "why" (both of its error fields are the closed vocabulary), but the
+ * shape of THIS message is ours, and an explanation next to the literal is worth more to a desk
+ * developer than an explanation smuggled into it. Prose here, literal in `error` — the same
+ * split the bridge makes on a socket, where the prose half goes to its log instead.
  */
 export const RemoteRaiseIntentResponseSchema = z.object({
   resolution: Fdc3IntentResolutionSchema.optional(),
   result: Fdc3IntentResultSchema.optional(),
-  error: z.string().optional(),
+  error: Fdc3ResponseErrorDetailSchema.optional(),
   errorDetail: z.string().optional(),
   errorPhase: z.enum([RemoteRaisePhase.resolution, RemoteRaisePhase.result]).optional(),
   /** The agent that answered (or was blamed) — provenance, same as the discovery trio. */

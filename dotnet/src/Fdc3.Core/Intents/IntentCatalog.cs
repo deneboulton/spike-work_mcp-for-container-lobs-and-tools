@@ -54,7 +54,7 @@ public abstract record RaiseOutcome
     public sealed record Accepted(IntentResolution? EarlyResolution, Task<RaiseResult> Result) : RaiseOutcome;
 
     /// <summary>Resolution failed before dispatch; answer <c>raiseIntentResponse</c> with this error.</summary>
-    public sealed record Failed(string Fdc3Error, string Detail) : RaiseOutcome;
+    public sealed record Failed(ResponseErrorDetail Fdc3Error, string Detail) : RaiseOutcome;
 }
 
 /// <summary>

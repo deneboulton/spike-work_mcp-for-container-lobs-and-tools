@@ -227,7 +227,7 @@ public sealed class RemoteIntentGateway(
         private readonly Lock _gate = new();
         private IntentResolution? _resolution;
         private IntentResult? _result;
-        private string? _error;
+        private ResponseErrorDetail? _error;
         private string? _detail;
         private string? _phase;
         private DesktopAgentIdentifier? _source;
@@ -254,7 +254,7 @@ public sealed class RemoteIntentGateway(
             }
         }
 
-        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
+        public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
         {
             lock (_gate)
             {

@@ -12,6 +12,12 @@ namespace Fdc3.Core.Connection;
 /// waiting task after the receive loop has disposed the original document. <see cref="IsError"/>
 /// distinguishes a <c>bridgeError</c>-shaped reply (the FDC3 error literal is in
 /// <see cref="Payload"/>'s <c>error</c>) from a success payload.
+///
+/// <c>ErrorDetail</c> is the peer's <c>meta.errorDetails[0]</c> AS RECEIVED and is therefore
+/// UNTRUSTED text — a non-conforming agent may put anything there. It is for our log and for the
+/// <c>errorDetail</c> of our own remote-intent response; the value that goes back onto a bridging
+/// frame is always a <see cref="Fdc3.Core.Protocol.ResponseErrorDetail"/> derived from the peer's
+/// <c>payload.error</c>, so a peer's malformed field cannot become ours.
 /// </summary>
 public sealed record AgentResponseFrame(string Type, System.Text.Json.JsonElement Payload, bool IsError, string? ErrorDetail);
 

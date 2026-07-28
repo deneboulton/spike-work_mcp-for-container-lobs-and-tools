@@ -45,25 +45,14 @@ The isolation claim — one hostile or broken agent must not degrade a healthy o
 with several agents at once. What that suite now establishes, rather than assumes: a healthy agent
 completes discovery and a forwarded raise inside its budget while another floods the bridge; a peer
 that never answers yields partial results at `Fdc3:PeerRequestTimeoutMs` and is named in
-`meta.errorSources`; a peer that dies mid-raise fails the caller immediately with
+`meta.errorSources` against a `BridgingError.ResponseToBridgeTimedOut` in the positionally paired
+`meta.errorDetails`; a peer that dies mid-raise fails the caller immediately with
 `BridgingError.AgentDisconnected`; a half-open socket is degraded at the TTL and closed after the
 grace, with the departure broadcast; duplicate agent names resolve under both policies; an
 oversized frame closes only the socket that sent it; and shutdown closes every agent with
 `NormalClosure` and a reason inside a bounded drain. See ARCHITECTURE.md, "What one agent is
 guaranteed against another".
 
-- **Demo-grade — `meta.errorDetails` carries prose, and the schema does not allow it.** The
-  bridge writes human strings ("no response before the peer deadline", "no app registers intent
-  'X'") into `meta.errorDetails` on every error path in `PeerIntentBroker` and
-  `IntentRequestRouter`. The vendored schema constrains those items to
-  `common.schema.json#/$defs/ErrorMessages` — a `oneOf` over the ChannelError / OpenError /
-  ResolveError / ResultError / BridgingError enums — and `agent-bridging/ref/findIntent.md` says the
-  same thing in prose: *"the appropriate error (`ResolveError.DesktopAgentNotFound`,
-  `BridgingError.ResponseTimedOut` or `BridgingError.AgentDisconnected`) should be added to
-  `meta.errorDetails`"*. An agent that validates bridging frames rejects our error responses today.
-  The fix is a wire change touching both languages' golden tests and the reference agent; the
-  assertion for it exists and is skipped, in
-  `McpBridge.Server.Tests/AgentFailureTests.A_timed_out_peer_is_reported_with_the_specs_own_error_literal`.
 - **Demo-grade — a repeated agent-supplied `requestUuid` is dispatched twice.** The bridge treats
   an agent's `requestUuid` as an opaque value to echo, so a duplicate produces two responses on one
   correlation id. Nothing about it corrupts the bridge — its own waiters are keyed on uuids it

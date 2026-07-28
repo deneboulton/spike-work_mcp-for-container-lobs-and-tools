@@ -123,6 +123,12 @@ public sealed record RemoteRaiseIntentRequest
 /// exactly the reason a remote agent does: "no apps" and "we could not ask everyone" are
 /// different answers, and only one of them means nobody can help.
 ///
+/// Because it MIRRORS the spec's trio it carries the spec's vocabulary too: these are the same
+/// <see cref="ResponseErrorDetail"/> values the collated bridging response carries, from the
+/// same collation, rather than a container-only dialect. Prose about a peer failure reaches the
+/// container over the raise's own <c>errorDetail</c> field (below) and the bridge's log — not
+/// by loosening a field the spec has closed.
+///
 /// An empty <c>apps</c> list is a valid answer here rather than a <c>NoAppsFound</c> error —
 /// the kernel merges this with the container's own hits, so "no PEER has one" is a normal
 /// intermediate result, not a failure.
@@ -132,7 +138,7 @@ public sealed record RemoteFindIntentResponse
     [JsonPropertyName("appIntent")] public required AppIntent AppIntent { get; init; }
     [JsonPropertyName("sources")] public IReadOnlyList<DesktopAgentIdentifier>? Sources { get; init; }
     [JsonPropertyName("errorSources")] public IReadOnlyList<DesktopAgentIdentifier>? ErrorSources { get; init; }
-    [JsonPropertyName("errorDetails")] public IReadOnlyList<string>? ErrorDetails { get; init; }
+    [JsonPropertyName("errorDetails")] public IReadOnlyList<ResponseErrorDetail>? ErrorDetails { get; init; }
 }
 
 /// <summary>The collated answer to <see cref="RemoteFindIntentsByContextRequest"/>, one AppIntent per intent name.</summary>
@@ -141,7 +147,7 @@ public sealed record RemoteFindIntentsByContextResponse
     [JsonPropertyName("appIntents")] public required IReadOnlyList<AppIntent> AppIntents { get; init; }
     [JsonPropertyName("sources")] public IReadOnlyList<DesktopAgentIdentifier>? Sources { get; init; }
     [JsonPropertyName("errorSources")] public IReadOnlyList<DesktopAgentIdentifier>? ErrorSources { get; init; }
-    [JsonPropertyName("errorDetails")] public IReadOnlyList<string>? ErrorDetails { get; init; }
+    [JsonPropertyName("errorDetails")] public IReadOnlyList<ResponseErrorDetail>? ErrorDetails { get; init; }
 }
 
 /// <summary>
@@ -164,18 +170,26 @@ public sealed record RemoteFindIntentsByContextResponse
 /// the container app the only FDC3 client in the system that cannot tell
 /// <c>NoAppsFound</c> from <c>IntentHandlerRejected</c>. <see cref="ErrorPhase"/> says which
 /// error space the literal came from (see <see cref="RemoteRaisePhase"/>).
+///
+/// <b><see cref="ErrorDetail"/> is where the human explanation lives.</b> On a bridging socket
+/// there is nowhere to put one — <c>payload.error</c> and every item of
+/// <c>meta.errorDetails</c> are the closed <see cref="ResponseErrorDetail"/> vocabulary — but
+/// "why" is the half an operator actually reads, so on OUR link, whose shape we own, it gets a
+/// field of its own next to the literal rather than being smuggled into the literal's. Prose
+/// here and a literal there is the same split the bridge applies to a peer socket, where the
+/// prose half goes to the log instead.
 /// </summary>
 public sealed record RemoteRaiseIntentResponse
 {
     [JsonPropertyName("resolution")] public IntentResolution? Resolution { get; init; }
     [JsonPropertyName("result")] public IntentResult? Result { get; init; }
-    [JsonPropertyName("error")] public string? Error { get; init; }
+    [JsonPropertyName("error")] public ResponseErrorDetail? Error { get; init; }
     [JsonPropertyName("errorDetail")] public string? ErrorDetail { get; init; }
     [JsonPropertyName("errorPhase")] public string? ErrorPhase { get; init; }
 
     /// <summary>The agent that answered (or was blamed) — provenance, same as the discovery trio.</summary>
     [JsonPropertyName("source")] public DesktopAgentIdentifier? Source { get; init; }
 
-    public static RemoteRaiseIntentResponse Failed(string error, string detail, string phase, DesktopAgentIdentifier? source = null) =>
+    public static RemoteRaiseIntentResponse Failed(ResponseErrorDetail error, string detail, string phase, DesktopAgentIdentifier? source = null) =>
         new() { Error = error, ErrorDetail = detail, ErrorPhase = phase, Source = source };
 }

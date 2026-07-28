@@ -169,7 +169,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
             _diagnostics?.ConnectionRejected(decoded.Rejection == FrameRejection.TooLarge
                 ? ConnectionRejectReasons.FrameTooLarge
                 : ConnectionRejectReasons.ProtocolError);
-            await RemoveAsync(session, reason, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            await RemoveAsync(session, reason, BridgingError.MalformedMessage.Value, ct).ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
         }
 
@@ -231,7 +231,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         {
             _log.LogWarning("fdc3 session {Session} sent a handshake that does not match the schema", session.SessionId);
             _diagnostics?.ConnectionRejected(ConnectionRejectReasons.MalformedHandshake);
-            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage, ct).ConfigureAwait(false);
+            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage.Value, ct).ConfigureAwait(false);
             return AgentFrameOutcome.Closed;
         }
 
@@ -589,7 +589,13 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         if (isError
             && frame.Meta.TryGetProperty("errorDetails", out var details)
             && details.ValueKind == JsonValueKind.Array
-            && details.GetArrayLength() > 0)
+            && details.GetArrayLength() > 0
+            // The element's KIND is checked, not just the array's. `GetString()` throws on any
+            // other ValueKind, and this is peer-controlled text on a non-conforming agent's frame
+            // — `"errorDetails": [42]` from a connected peer would otherwise escape the receive
+            // loop as an unhandled InvalidOperationException. It costs that peer its own socket
+            // rather than the bridge, but a field documented as untrusted has to be read like it.
+            && details[0].ValueKind == JsonValueKind.String)
         {
             detail = details[0].GetString();
         }

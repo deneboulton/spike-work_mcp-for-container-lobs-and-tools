@@ -34,7 +34,7 @@ public static class Fdc3ErrorMap
     /// before anything is dispatched. Only the non-success arms are mapped; a
     /// <see cref="ProviderResolution.Resolved"/> has no error.
     /// </summary>
-    public static string ForResolution(ProviderResolution resolution) => resolution switch
+    public static ResponseErrorDetail ForResolution(ProviderResolution resolution) => resolution switch
     {
         // Nothing registered for the intent's capability at all → the spec's own "no apps".
         ProviderResolution.NotFound => ResolveError.NoAppsFound,
@@ -57,7 +57,7 @@ public static class Fdc3ErrorMap
     /// resolution-phase error (did it deliver?), whereas one after is a result-phase error
     /// (the handler ran; what happened?).
     /// </summary>
-    public static string ForDispatchFailure(PlatformBusException ex, bool afterResolution) => ex.Code switch
+    public static ResponseErrorDetail ForDispatchFailure(PlatformBusException ex, bool afterResolution) => ex.Code switch
     {
         // The handler ran and threw — the same fact in both phases, but only meaningful once
         // delivery succeeded. ResultError.IntentHandlerRejected is "the handler ran and threw".
@@ -102,8 +102,8 @@ public static class Fdc3ErrorMap
 /// <see cref="PlatformBusException"/>: by the time this is thrown the internal code has already
 /// been translated to the FDC3 vocabulary, and re-translating downstream is how a mapping drifts.
 /// </summary>
-public sealed class Fdc3IntentException(string fdc3Error, string detail) : Exception(detail)
+public sealed class Fdc3IntentException(ResponseErrorDetail fdc3Error, string detail) : Exception(detail)
 {
     /// <summary>A ResolveError / ResultError / BridgingError literal.</summary>
-    public string Fdc3Error { get; } = fdc3Error;
+    public ResponseErrorDetail Fdc3Error { get; } = fdc3Error;
 }

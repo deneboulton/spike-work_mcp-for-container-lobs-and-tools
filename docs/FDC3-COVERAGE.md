@@ -80,7 +80,7 @@ cannot tell which one it is talking to.
 | **Context validation** | ✅ | An inbound FDC3 context is validated against the target's **registered `inputSchema`** (the platform's own guarantee, via the resolver), plus a minimal structural check that `type` is a non-empty string (base `context.schema.json`). Full per-type validation against the vendored *standard* context schemas is **still deferred** (TASKS.md "Open, still"): it was pinned to batch 3, which shipped without it. It matters for a raise at a REMOTE app, whose `inputSchema` we never see, so the target's own schema cannot stand in there. |
 | **`IntentResult`: `Context` and `void`** | ✅ | The two arms we support. A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
 | **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. |
-| **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused); revisit in batch 3 where attested-registration refusals make it reachable. |
+| **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Open Q2 (policy refusal):** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` (the least-wrong member — delivery attempted and refused). Still open, and tracked in TASKS.md rather than against a batch: it becomes decidable when attested-registration refusals are reachable for remote agents. |
 | **`findIntent` fan-out to connected agents** | ✅ | Batch 3. `IntentRequestRouter.FanOutAsync` asks the container's local catalog AND every other connected agent in parallel, each within `Fdc3:PeerRequestTimeoutMs` (default 1500ms, the spec's recommended max for a DA to answer the bridge). Tests: `IntentFanoutTests`, and **live agent-to-agent** in `packages/fdc3-agent/test/two-agent.live.test.ts`. |
 | **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. The bridge also **stamps `desktopAgent` onto every peer's `AppMetadata`**, which the spec assigns to it and not to the answering agent — *"the `AppMetadata` elements in the `AppIntent` do not have a `desktopAgent` field yet, and the `meta` element does not contain a `sources` element, both of which the bridge will add"* (`agent-bridging/ref/findIntent.md`). Without it a remote candidate is indistinguishable from a local app and the caller's follow-up raise resolves against its own agent. A value the peer did set is preserved, so an agent fronting a further agent's apps keeps that provenance. |
 | **Forwarded `raiseIntent` to a remote agent** | ✅ | Batch 3. `IntentRequestRouter.ForwardRaiseAsync`: a raise pre-targeted at `{appId, desktopAgent}` of another connected agent is forwarded down its socket and its two-phase `IntentResolution`/`IntentResult` relayed back; a dropped target fails the origin fast with `AgentDisconnected`, an unconnected one with `DesktopAgentNotFound`, and a remote handler throw with `ResultError.IntentHandlerRejected`. Verified **live, agent-to-agent**, by two independent reference agents against the real bridge (`two-agent.live.test.ts`). |
@@ -119,7 +119,9 @@ responses carry the spec's own partial-result trio, quoted verbatim from
 the sources that generated responses to the request… multiple values for responses that were
 collated by the bridge"*, with `errorSources`/`errorDetails` alongside it. A container app gets the
 same disclosure a remote agent does, because "no apps" and "we could not ask everyone" are
-different answers.
+different answers — and it gets it in the spec's vocabulary: mirroring the trio means
+`errorDetails` items are `ErrorMessages` here too. The one free-text field on this link is a failed
+raise's `errorDetail`, which exists precisely because a bridging frame has nowhere to say *why*.
 
 **The knowing deviation: on this leg the two-phase raise collapses into one response.** On the
 socket a raise answers twice — `raiseIntentResponse` (the `IntentResolution`: who took it), then
@@ -252,15 +254,35 @@ misbehaving agent connected alongside a healthy one — the frame ceiling at bot
 enforced, the queue depth as a refusal that demotes the session, the TTL/grace pair against a
 half-open socket, and the drain budget at shutdown.
 
-**Known conformance gap: `meta.errorDetails` carries prose, not error literals.** The schema
-constrains those items to `common.schema.json#/$defs/ErrorMessages` (a `oneOf` over the
+**`meta.errorDetails` carries error literals, and the type will not let it carry anything else.**
+The schema constrains those items to `common.schema.json#/$defs/ErrorMessages` (a `oneOf` over the
 ChannelError / OpenError / ResolveError / ResultError / BridgingError enums), and
-`agent-bridging/ref/findIntent.md` is explicit — *"the appropriate error
+`agent-bridging/ref/findIntent.md` says the same in prose — *"the appropriate error
 (`ResolveError.DesktopAgentNotFound`, `BridgingError.ResponseTimedOut` or
-`BridgingError.AgentDisconnected`) should be added to `meta.errorDetails`"*. The bridge currently
-writes human-readable detail there instead, so an agent that validates bridging frames will reject
-our error responses. `payload.error` is correct in every case; only the `meta` array is wrong.
-Tracked in [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
+`BridgingError.AgentDisconnected`) should be added to `meta.errorDetails`"*.
+
+Both that field and `payload.error` are typed `ResponseErrorDetail` — the spec's own name for the
+flattened union, and a type with no public constructor, so the only values in existence came
+through a membership check against the 24 members. A prose sentence fails at the line that writes
+it. The reference agent (`packages/fdc3-agent`, which shares no code with the bridge) validates the
+same union with a zod enum, so the claim is checked by something that is not the implementation,
+and `Fdc3ErrorLiteralParityTests` re-derives the union from `api.schema.json` at run time rather
+than trusting the transcription.
+
+Per error source, the verdict is: a peer that spent the budget silently →
+`BridgingError.ResponseToBridgeTimedOut`; a peer that answered with an error → that peer's own
+literal, sanitised to a member; a peer whose payload would not bind → `BridgingError.MalformedMessage`;
+and on a `bridgeErrorResponse`, whose single error source is the bridge itself, the same literal
+`payload.error` carries.
+
+*Mind the spelling.* The TypeScript enum key is `ResponseTimedOut` and the wire value is
+`"ResponseToBridgeTimedOut"` (`agent-bridging/spec.md`: `ResponseTimedOut =
+'ResponseToBridgeTimedOut'`). Bridging prose cites the key; `api.schema.json` and every generated
+type carry the value, and the value is what travels.
+
+The human explanation has not been lost — it is the half worth reading. It goes to the bridge's
+log at every emission site, and, on the container link whose shape is ours rather than the spec's,
+to the `errorDetail` field beside the literal.
 
 The spec's own timing guidance, for when those land: a **recommended maximum 1500 ms** for a
 Desktop Agent to respond to the bridge, a **recommended maximum 3000 ms** for an agent awaiting

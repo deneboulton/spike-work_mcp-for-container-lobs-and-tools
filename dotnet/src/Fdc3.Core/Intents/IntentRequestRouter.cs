@@ -301,7 +301,7 @@ public sealed class IntentRequestRouter(
         public void Result(JsonElement payload, DesktopAgentIdentifier source) =>
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
 
-        public void Failed(string fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
+        public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
         {
             MarkFailed();
             router.SendError(
@@ -394,7 +394,27 @@ public sealed class IntentRequestRouter(
             },
         });
 
-    private void SendError(AgentSession session, string type, string fdc3Error, string requestUuid, string detail, DesktopAgentIdentifier? source = null) =>
+    /// <summary>
+    /// The total-failure response, and the one place the two halves of "what went wrong" part
+    /// company.
+    ///
+    /// <paramref name="fdc3Error"/> is the machine's half and it appears TWICE on the wire, in
+    /// <c>payload.error</c> and as the single item of <c>meta.errorDetails</c> — not a
+    /// duplication we chose but the shape the spec defines: <c>errorDetails</c> is positionally
+    /// paired with <c>errorSources</c> ("Should be the same length… and ordered the same"), and a
+    /// bridgeErrorResponse has exactly one error source, so the per-source verdict for that one
+    /// source is necessarily the same literal the payload already carries.
+    ///
+    /// <paramref name="detail"/> is the human's half — "no app registers intent 'X'", the useful
+    /// part — and it goes to the LOG. There is no conformant field for it on this frame: both
+    /// candidates are typed <c>ErrorMessages</c>, and writing a sentence into either is what an
+    /// agent that validates its frames rejects.
+    /// </summary>
+    private void SendError(AgentSession session, string type, ResponseErrorDetail fdc3Error, string requestUuid, string detail, DesktopAgentIdentifier? source = null)
+    {
+        var errorSource = source ?? Agent(options.ContainerAgentName);
+        log.LogInformation("fdc3 answering {Type} {RequestUuid} with `{Error}` (source `{Source}`): {Detail}",
+            type, requestUuid, fdc3Error, errorSource.DesktopAgent, detail);
         session.TrySend(new BridgeErrorResponseMessage
         {
             Type = type,
@@ -404,10 +424,11 @@ public sealed class IntentRequestRouter(
                 RequestUuid = requestUuid,
                 ResponseUuid = Guid.NewGuid().ToString(),
                 Timestamp = time.GetUtcNow(),
-                ErrorSources = [source ?? Agent(options.ContainerAgentName)],
-                ErrorDetails = [detail],
+                ErrorSources = [errorSource],
+                ErrorDetails = [fdc3Error],
             },
         });
+    }
 
     // --- helpers -------------------------------------------------------------
 

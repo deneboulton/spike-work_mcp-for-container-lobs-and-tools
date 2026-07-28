@@ -14,6 +14,7 @@ import {
   ResolveError,
   ResultError,
   type AppMetadata,
+  type ResponseErrorDetail,
   RaiseIntentSuccessResponsePayloadSchema,
   RaiseIntentResultSuccessResponsePayloadSchema,
   type AppIdentifier,
@@ -78,17 +79,34 @@ export interface ProviderSpec {
     | undefined;
 }
 
-/** An FDC3 error string (ResolveError | ResultError | BridgingError) returned by the bridge. */
+/**
+ * An FDC3 error returned by the bridge.
+ *
+ * BOTH members are closed-vocabulary literals, and neither is an explanation: `payload.error` is
+ * the overall verdict, and `meta.errorDetails` is the per-agent verdict positionally paired with
+ * `meta.errorSources` ("Should be the same length as the `errorSources` array and ordered the
+ * same"). A bridge that put prose in the second would fail this agent's parse — which is the
+ * point of it validating rather than accepting strings.
+ */
 export class Fdc3BridgeError extends Error {
-  constructor(readonly fdc3Error: string, detail: string) {
-    super(`${fdc3Error}: ${detail}`);
+  constructor(
+    readonly fdc3Error: ResponseErrorDetail,
+    readonly errorDetails: readonly ResponseErrorDetail[],
+  ) {
+    // The parenthetical earns its place only when the details say something the literal does not.
+    // A bridgeErrorResponse has exactly one error source, so its errorDetails is `[fdc3Error]` and
+    // the naive form reads `TargetAppUnavailable (TargetAppUnavailable)` for every error the
+    // bridge sends — noise that trains a reader to skip the part that would matter on a collated
+    // multi-source failure.
+    const extra = errorDetails.filter((d) => d !== fdc3Error);
+    super(extra.length > 0 ? `${fdc3Error} (${extra.join(', ')})` : fdc3Error);
     this.name = 'Fdc3BridgeError';
   }
 }
 
 interface Pending {
   onResponse: (type: string, payload: unknown) => void;
-  onError: (fdc3Error: string, detail: string) => void;
+  onError: (fdc3Error: ResponseErrorDetail, errorDetails: readonly ResponseErrorDetail[]) => void;
 }
 
 export class Fdc3Agent {
@@ -161,7 +179,7 @@ export class Fdc3Agent {
       });
       socket.addEventListener('close', () => {
         // Fail every in-flight request: a closed socket is a stronger signal than any timeout.
-        for (const [, p] of this.pending) p.onError('AgentDisconnected', 'socket closed');
+        for (const [, p] of this.pending) p.onError('AgentDisconnected', ['AgentDisconnected']);
         this.pending.clear();
       });
     });
@@ -214,10 +232,10 @@ export class Fdc3Agent {
             resolve({ resolution: resolution!, result });
           }
         },
-        onError: (fdc3Error, detail) => {
+        onError: (fdc3Error, errorDetails) => {
           clearTimeout(timer);
           this.pending.delete(requestUuid);
-          reject(new Fdc3BridgeError(fdc3Error, detail));
+          reject(new Fdc3BridgeError(fdc3Error, errorDetails));
         },
       });
 
@@ -244,10 +262,10 @@ export class Fdc3Agent {
           this.pending.delete(requestUuid);
           resolve(p);
         },
-        onError: (fdc3Error, detail) => {
+        onError: (fdc3Error, errorDetails) => {
           clearTimeout(timer);
           this.pending.delete(requestUuid);
-          reject(new Fdc3BridgeError(fdc3Error, detail));
+          reject(new Fdc3BridgeError(fdc3Error, errorDetails));
         },
       });
       this.send(type, payload, requestUuid);
@@ -258,7 +276,7 @@ export class Fdc3Agent {
     const err = BridgeErrorResponseMessageSchema.safeParse(frame);
     if (err.success) {
       const p = this.pending.get(err.data.meta.requestUuid);
-      p?.onError(err.data.payload.error, err.data.meta.errorDetails[0] ?? '');
+      p?.onError(err.data.payload.error, err.data.meta.errorDetails);
       return;
     }
     const ok = BridgeResponseMessageSchema.safeParse(frame);
@@ -375,12 +393,21 @@ export class Fdc3Agent {
     }));
   }
 
-  /** An agentErrorResponse: the FDC3 error literal in `payload.error`. */
-  private respondError(type: string, requestUuid: string, error: string, detail: string): void {
+  /**
+   * An agentErrorResponse: the FDC3 error literal in `payload.error`, and the SAME literal as
+   * this agent's single-source verdict in `meta.errorDetails`.
+   *
+   * `detail` is the human account and it goes to the console, not onto the frame. Both wire
+   * fields are `api/common.schema.json#/$defs/ErrorMessages`, so writing "no app handles 'X'"
+   * into either produces a frame the bridge's own binder now rejects — this agent holds itself
+   * to the standard it exists to check.
+   */
+  private respondError(type: string, requestUuid: string, error: ResponseErrorDetail, detail: string): void {
+    console.warn(`[fdc3-agent] answering ${type} with \`${error}\`: ${detail}`);
     this.socket?.send(JSON.stringify({
       type,
       payload: { error },
-      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString(), errorDetails: [detail] },
+      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString(), errorDetails: [error] },
     }));
   }
 

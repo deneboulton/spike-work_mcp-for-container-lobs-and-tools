@@ -588,7 +588,23 @@ policy refusal — bridging has no member for it, so `UNAUTHORIZED` maps to
 `ResolveError.IntentDeliveryFailed` as the least-wrong choice. That one is **still open**: batch 3
 came and went without forcing the question, because a refusal is only reachable once remote agents
 face attested registration, which they do not yet. It is tracked in TASKS.md "Open, still" rather
-than pinned to a batch that has already shipped. The independent proof that the
+than pinned to a batch that has already shipped.
+
+**The error vocabulary is a type, not a convention** (`ResponseErrorDetail`). Both fields the spec
+draws from `api/common.schema.json#/$defs/ErrorMessages` — `payload.error` and every item of
+`meta.errorDetails` — are that type, which has no public constructor: the only way to obtain a
+value is a membership check against the union the spec's own generator emits. The reason it is a
+type rather than a documented rule is empirical. `meta.errorDetails` was `IReadOnlyList<string>`,
+its schema description reads "Array of error message strings", and every site that filled it was a
+site that had just worked out *why* something failed — so it accumulated prose ("no response
+before the peer deadline") and a bridging agent that validates its frames would have rejected every
+error response the bridge sent. A `string` parameter takes whatever is nearest to hand, and at a
+failure site the nearest thing is always the explanation.
+
+That explanation is not discarded, because it is the half a human reads: it goes to the log at
+every emission site, and on the container's own remote-intent link — a message shape we own rather
+than one the spec fixes — to an `errorDetail` field beside the literal. Prose in a field designed
+for prose, vocabulary in a field the schema closed. The independent proof that the
 wire is genuinely FDC3-shaped is `packages/fdc3-agent`, a TypeScript reference agent whose
 golden-JSON fixtures are shared with the C# `IntentWireGoldenTests` and whose live e2e raises into
 a real bridge with no code shared with it.
