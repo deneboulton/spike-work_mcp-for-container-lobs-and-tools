@@ -691,6 +691,70 @@ reports a merely-busy runtime as `undefined` rather than as a throw, so memoisin
 every later raise on one unlucky moment during boot; both memos are dropped so the next raise
 retries.
 
+### What one agent is guaranteed against another (Stage 5 batch 4b)
+
+Bridging is a star with untrusted-ish spokes: loopback is not an authorisation boundary, so any
+process on the desktop can open `/fdc3`, and the bridge's core promise to a well-behaved agent is
+that a badly-behaved one costs it nothing. That promise is asserted rather than assumed, by
+`dotnet/tests/McpBridge.Server.Tests`, which drives the assembled host over its real endpoints with
+several agents connected at once. Four mechanisms carry it, and they are worth naming because each
+fails differently.
+
+**One socket, one pipeline.** Each accepted socket gets its own receive loop, and every piece of
+slow work an agent asks for runs on a background task with the frame's contents cloned out first.
+Nothing an agent does occupies a shared queue, so a peer that floods the bridge with well-formed
+requests is competing for CPU and for nothing else.
+
+**A bounded outbound queue per session, whose refusal IS the liveness verdict.** The queue's depth
+(`Fdc3:OutboundQueueDepth`) is the memory guarantee: a peer that is not taking delivery costs at
+most that many frames, and the next enqueue is refused rather than blocking a fan-out or growing
+the heap. The refusal now demotes the session wherever it happens — `AgentSession.TrySend` draws
+the verdict, not each of its four callers. That placement is the guarantee's teeth: a verdict owned
+by each caller is one only the first caller draws, which would leave an agent that keeps *talking*
+while never *reading* `Active` indefinitely, present in every fan-out and caught only by the
+silence TTL it is busy refreshing.
+
+Recovery is correspondingly two-directional — an inbound frame proves the peer is talking, so
+`Degraded` clears only when the queue is also no longer at its bound. Be precise about what that
+second condition proves: it says the queue is not full, not that the far end is reading. Bridging
+affords no heartbeat, and a real socket's pump drains into the kernel send buffer whether or not the
+peer ever calls receive, so a peer whose bytes the OS accepts but whose process never reads them
+flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal available
+at this layer closes that gap.
+
+**The grace period is the single closer.** A refusal demotes; only the sweep's
+`Fdc3:DegradedGraceMs` closes. Nothing tears an agent down out of band on a second refusal, because
+once every send path draws the verdict the two refusals are no longer far apart in time: a fan-out
+storm that briefly overruns a *healthy* agent's queue, plus a `connectedAgentsUpdate` landing in the
+same window, would combine to close a live agent having given it none of its grace. Evicting a
+healthy agent's whole population is a worse failure than being thirty seconds late to close a dead
+one. The sweep also *recovers* an overflow-degraded session whose queue has drained, which is what
+protects the agent that is merely idle — with no inbound frame to trigger the other recovery path it
+would otherwise be closed for having been briefly outrun. A session degraded by silence is past its
+TTL by definition and so can never match that recovery, which is what lets one condition serve both
+cases without tracking why the session degraded.
+
+**Per-peer deadlines strictly inside the caller's.** `Fdc3:PeerRequestTimeoutMs` (1500ms, the
+spec's recommended maximum for a Desktop Agent's response) sits inside the 3000ms the spec
+recommends a client wait, so a peer's silence is spent by the bridge and never inherited by the
+asker. A silent peer becomes an `errorSource` in a partial result; a peer that dies mid-raise is
+failed *immediately* with `BridgingError.AgentDisconnected`, because a dropped socket is a stronger
+signal than any timer and waiting out `Fdc3:ForwardRaiseTimeoutMs` would be a minute of nothing.
+
+**Degraded and gone are different facts, and departures are public.** Separating them is what stops
+a momentary overrun from flapping a whole app population out of every other agent's discovery;
+making departures a broadcast is what stops liveness being a private fact between one socket and
+the bridge. Both directions of that are load-bearing at shutdown too: the host drains every agent
+concurrently and closes with `NormalClosure` and a reason, so an agent is *told* the bridge is going
+rather than inferring it from a dead socket.
+
+Two limits worth stating in the same breath. There is still **no per-agent rate or in-flight
+quota** — the bounds above are structural (bytes, queue depth, deadlines), so a hostile agent can
+consume CPU and fan-out slots at whatever rate it can send, and only memory and latency are
+protected. And the isolation suite's transport is `TestServer`, whose in-memory socket applies no
+backpressure, so the *stalled-far-end* form of a slow consumer is proven against a blocking channel
+in `Fdc3.Core.Tests` rather than at the host.
+
 ### Each protocol surface is its own server library (`IProtocolSurface`)
 
 The `Core` split above is about *vocabulary* — which assembly may name an MCP or FDC3 type.

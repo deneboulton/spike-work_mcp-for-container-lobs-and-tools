@@ -564,11 +564,47 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     caller-supplied and unbounded-cardinality. Docs: PRODUCTION-READINESS (instrument table + the
     honest gaps), ARCHITECTURE (instruments in the core / SDK at the root, and why the trace
     stops), README ("Seeing the numbers").
-  - [ ] **4b — the isolation/chaos suite.** `TestServer` + the real `WebSocketClient` driving
-    several fake agents: hostile agent alongside a healthy one (the isolation claim **asserted**,
-    not assumed), slow consumer hitting the queue bound, half-open socket via `FakeTimeProvider`,
-    duplicate name, duplicate `requestUuid`, oversized frame, drain under load. Needs a new
-    server-level test project — the three existing ones are all `*.Core.Tests`.
+  - [x] **4b — the isolation/chaos suite** (done 2026-07-28). The repo's first server-level test
+    project, `dotnet/tests/McpBridge.Server.Tests`, drives the assembled host through
+    `WebApplicationFactory<Program>` and its real `WebSocketClient` with several wire-speaking fake
+    agents connected at once. Nine scenarios: hostile agent alongside a healthy one (**the isolation
+    claim, now asserted rather than assumed** — the healthy caller completes discovery and a
+    forwarded raise inside its budget while another floods the bridge), slow consumer hitting the
+    queue bound, half-open socket via `FakeTimeProvider`, agent dying mid-raise (fails the caller
+    fast with `BridgingError.AgentDisconnected`), a peer that never answers (partial results at the
+    deadline, named in `errorSources`), duplicate agent name under **both** policies, duplicate
+    `requestUuid`, oversized frame, and an announced, bounded shutdown drain.
+    **Writing it found two production bugs, which is what the batch is for.** The outbound queue's
+    liveness verdict existed only on the connection-broadcast path, so an agent that kept *talking*
+    while never *reading* was never demoted — still in every fan-out, caught only by the silence TTL
+    it was busy refreshing; the verdict moved into `AgentSession.TrySend` so all four callers draw
+    it. And `MarkSeen` recovered a queue-overflow degradation on any inbound frame, which would have
+    let that same agent flip itself back to `Active` forever.
+    **Review then caught that the first fix introduced a liveness regression** — `Broadcast` closed
+    a session out of band on a refusal-while-degraded, which was safe only while the two refusals
+    were far apart in time; once every path demotes, a fan-out storm briefly overrunning a *healthy*
+    agent plus a join landing in the same window would close a live agent with none of its grace.
+    The out-of-band escalation is gone: **the sweep's `DegradedGraceMs` is the single closer.** The
+    sweep also now *recovers* an overflow-degraded session whose queue has drained, guarded by
+    `LastSeen` inside the TTL — which distinguishes overflow-degradation from silence-degradation
+    without tracking a cause, so a half-open socket still dies on schedule. That guard is
+    mutation-checked: removing it turns two tests red.
+    284 xunit + 2 skipped (was 267), 0-warning build; the chaos suite ran 11× green across the
+    batch. Live re-verified after the liveness changes: 15 `fdc3-agent` + 90 `kernel` live tests
+    against a real bridge, clean log.
+    **Two findings deliberately left for you to schedule**, each carrying a skipped test that
+    asserts the CORRECT behaviour: (1) `meta.errorDetails` carries prose where the vendored schema
+    requires an FDC3 error literal (`BridgeResponseErrorDetails.items` → `ErrorMessages`, a `oneOf`
+    over the error enums — verified verbatim), so **an agent that validates bridging frames rejects
+    every error response we send**; the fix is a wire change touching both languages' golden tests
+    and the reference agent. (2) A repeated agent-supplied `requestUuid` is dispatched twice —
+    caller-facing idempotency, not a security hole, blocked on the fact that FDC3 has no error
+    member meaning "duplicate request". Docs: ARCHITECTURE ("What one agent is guaranteed against
+    another"), PRODUCTION-READINESS, FDC3-COVERAGE.
+    Known harness limit, stated in the test and the docs: `TestServer`'s WebSocket has an unbounded
+    in-memory receive buffer, so the slow-consumer scenario's drops come from the bridge
+    out-producing one session's pump rather than from a stalled far end. The stalled-peer form stays
+    proven at unit level against a blocking channel.
   - [ ] **4c — operational surface.** `/readyz` extension, any limits still hard-coded (the FDC3
     ones are already options-bound with `ValidateOnStart`; the MCP side is not), and the docs.
 - [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3

@@ -247,6 +247,21 @@ itself is the primary liveness authority, with a TTL as the backstop for half-op
 Rate limits and in-flight caps beyond these structural bounds are still absent — see
 [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
 
+Several of these are exercised at the assembled host by `dotnet/tests/McpBridge.Server.Tests`, with a
+misbehaving agent connected alongside a healthy one — the frame ceiling at both places it is
+enforced, the queue depth as a refusal that demotes the session, the TTL/grace pair against a
+half-open socket, and the drain budget at shutdown.
+
+**Known conformance gap: `meta.errorDetails` carries prose, not error literals.** The schema
+constrains those items to `common.schema.json#/$defs/ErrorMessages` (a `oneOf` over the
+ChannelError / OpenError / ResolveError / ResultError / BridgingError enums), and
+`agent-bridging/ref/findIntent.md` is explicit — *"the appropriate error
+(`ResolveError.DesktopAgentNotFound`, `BridgingError.ResponseTimedOut` or
+`BridgingError.AgentDisconnected`) should be added to `meta.errorDetails`"*. The bridge currently
+writes human-readable detail there instead, so an agent that validates bridging frames will reject
+our error responses. `payload.error` is correct in every case; only the `meta` array is wrong.
+Tracked in [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md).
+
 The spec's own timing guidance, for when those land: a **recommended maximum 1500 ms** for a
 Desktop Agent to respond to the bridge, a **recommended maximum 3000 ms** for an agent awaiting
 a bridge response, and a **minimum 5 second wait** before retrying a connection.

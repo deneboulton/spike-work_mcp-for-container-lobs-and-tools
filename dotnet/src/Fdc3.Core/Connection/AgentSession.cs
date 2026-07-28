@@ -77,6 +77,9 @@ public sealed class AgentSession : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Task _pump;
 
+    /// <summary>The queue's capacity, kept so "is this peer still not draining?" is answerable.</summary>
+    private readonly int _queueDepth;
+
     private AgentConnectionState _state = AgentConnectionState.Connecting;
     private DateTimeOffset _lastSeen;
     private DateTimeOffset? _degradedSince;
@@ -106,6 +109,7 @@ public sealed class AgentSession : IAsyncDisposable
         _lastSeen = time.GetUtcNow();
         StateEnteredAt = _lastSeen;
 
+        _queueDepth = options.OutboundQueueDepth;
         _outbound = Channel.CreateBounded<ReadOnlyMemory<byte>>(new BoundedChannelOptions(options.OutboundQueueDepth)
         {
             // Wait, combined with a non-blocking TryWrite at the call site: the producer never
@@ -164,7 +168,23 @@ public sealed class AgentSession : IAsyncDisposable
             _lastSeen = _time.GetUtcNow();
             // Any inbound frame is proof of life, so recovery from Degraded is automatic and
             // does not wait for the sweep: "recovered" is an observation, not a decision.
-            if (_state == AgentConnectionState.Degraded)
+            //
+            // But it is proof the peer is TALKING, not proof it is LISTENING, and those are the
+            // two independent ways a session degrades. An agent that floods us while never
+            // draining its socket would otherwise flip itself back to Active on every frame it
+            // sent, resetting the degraded grace forever: bounded in memory, but permanently in
+            // the population and permanently a bogus errorSource for every other agent's
+            // discovery. So recovery also requires that the queue is no longer AT its bound.
+            //
+            // Be precise about what that does and does not prove, because the weaker reading is
+            // the tempting one: it says the queue is not currently full, NOT that the far end is
+            // reading. Bridging affords no heartbeat, and on a real socket the pump drains into
+            // the kernel send buffer whether or not the peer ever calls receive — so a peer whose
+            // bytes the OS accepts but whose process never reads them will flap between Degraded
+            // and Active until sustained load pins the queue full and holds it there. That
+            // residual is honest and recorded (ARCHITECTURE.md); there is no signal available at
+            // this layer that would close it.
+            if (_state == AgentConnectionState.Degraded && _outbound.Reader.Count < _queueDepth)
             {
                 _state = AgentConnectionState.Active;
                 StateEnteredAt = _lastSeen;
@@ -177,6 +197,15 @@ public sealed class AgentSession : IAsyncDisposable
     /// Queue one message for this agent. False means the queue is full — the caller treats
     /// that as a liveness signal, never as a reason to retry. Fan-out uses this and keeps
     /// going: one wedged agent must not cost the others their update.
+    ///
+    /// The demotion happens HERE rather than at the call sites, and that placement is the
+    /// isolation guarantee's teeth. A refused enqueue means the same thing whoever asked — a
+    /// peer that is not draining its socket — and there are four askers (the connection
+    /// broadcast, a fanned-out discovery, a forwarded raise, a response to the origin). Leaving
+    /// the verdict to each of them meant only the first one drew it, so an agent that kept
+    /// talking while never reading stayed <see cref="AgentConnectionState.Active"/> for as long
+    /// as it liked: still in every fan-out, still costing a queued frame per question, and
+    /// caught only by the silence TTL it was busy refreshing.
     /// </summary>
     public bool TrySend<T>(T message)
     {
@@ -190,7 +219,47 @@ public sealed class AgentSession : IAsyncDisposable
         }
         if (_outbound.Writer.TryWrite(BridgingFrameCodec.Encode(message))) return true;
         _diagnostics?.OutboundDropped(AssignedName ?? UnnamedAgent);
+        DemoteOnRefusal();
         return false;
+    }
+
+    /// <summary>
+    /// The liveness verdict a refused enqueue carries. Only from <see cref="AgentConnectionState.Active"/>:
+    /// a session already <see cref="AgentConnectionState.Degraded"/> keeps its
+    /// <see cref="DegradedSince"/>, so the grace clock that eventually closes it is not reset by
+    /// every further refusal, and a draining or terminal session is leaving under someone else's
+    /// decision. Test-and-set under the one lock, because fan-out and the receive loop race here.
+    /// </summary>
+    /// <summary>
+    /// Sweep-side recovery for an overflow-degraded session whose queue has since emptied. True
+    /// only when this call performed the transition, so the sweep can log it once.
+    ///
+    /// Separate from <see cref="MarkSeen"/> because the two answer different questions: MarkSeen
+    /// recovers an agent that spoke, this recovers one that had nothing to say. The caller is
+    /// responsible for establishing that the session degraded from overflow rather than silence
+    /// (it checks <see cref="LastSeen"/> against the TTL) — this method only knows about the queue.
+    /// </summary>
+    internal bool TryRecoverDrainedQueue()
+    {
+        lock (_gate)
+        {
+            if (_state != AgentConnectionState.Degraded || _outbound.Reader.Count > 0) return false;
+            _state = AgentConnectionState.Active;
+            StateEnteredAt = _time.GetUtcNow();
+            _degradedSince = null;
+            return true;
+        }
+    }
+
+    private void DemoteOnRefusal()
+    {
+        lock (_gate)
+        {
+            if (_state != AgentConnectionState.Active) return;
+            _state = AgentConnectionState.Degraded;
+            StateEnteredAt = _time.GetUtcNow();
+            _degradedSince = StateEnteredAt;
+        }
     }
 
     /// <summary>

@@ -486,6 +486,24 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                     session.Transition(AgentConnectionState.Degraded);
                     break;
 
+                case AgentConnectionState.Degraded when session.ChannelOpen
+                        && now - session.LastSeen < ttl
+                        && session.TryRecoverDrainedQueue():
+                    // The counterpart to MarkSeen's recovery, for the agent that has nothing to
+                    // say. A transient overrun degrades a perfectly healthy agent; if it then goes
+                    // quiet — which idle is, not dead — no inbound frame ever arrives to recover
+                    // it, and the grace below would close it 30s later for the crime of being
+                    // briefly outrun by a fan-out storm.
+                    //
+                    // `LastSeen` inside the TTL is what makes this safe to do without tracking WHY
+                    // the session degraded: an agent degraded by SILENCE is past its TTL by
+                    // definition (that is the case above), so it can never match here and a
+                    // half-open socket still dies on schedule. Only an overflow-degraded session
+                    // that has been heard from recently can recover, and only once its queue is
+                    // actually empty.
+                    _log.LogInformation("fdc3 agent `{Name}` drained its send queue; recovered", session.AssignedName);
+                    break;
+
                 case AgentConnectionState.Degraded when session.DegradedSince is { } since && now - since >= grace:
                     _log.LogWarning("fdc3 agent `{Name}` stayed degraded past the grace period; closing", session.AssignedName);
                     await RemoveAsync(session, AgentCloseReason.Unresponsive, "unresponsive", ct).ConfigureAwait(false);
@@ -512,32 +530,27 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     {
         foreach (var session in _byName.Values)
         {
+            // Read the state BEFORE the attempt: a refused enqueue is what demotes the session
+            // (see AgentSession.TrySend), so asking afterwards would always find it Degraded and
+            // turn the first refusal into a close. What separates "slow" from "gone" is whether
+            // it was ALREADY degraded when this frame was refused.
             if (session.TrySend(update)) continue;
 
-            if (session.State == AgentConnectionState.Degraded)
-            {
-                // Already degraded and still not draining its queue: this one is gone. Close it
-                // out of band — we are inside a fan-out and must not await a teardown here.
-                _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue while degraded; closing", session.AssignedName);
-                // Observed, not abandoned: this runs after the registry may already be disposed
-                // (host shutdown racing a fan-out), and an unobserved throw there would vanish.
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await RemoveAsync(session, AgentCloseReason.Unresponsive, "outbound queue overflow", CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _log.LogDebug("fdc3 out-of-band teardown of {Session} failed: {Error}", session.SessionId, ex.Message);
-                    }
-                });
-                continue;
-            }
-
+            // NOTE what this loop deliberately does NOT do: close the agent. A refused enqueue
+            // demotes it (AgentSession.TrySend) and the sweep's grace period is the SINGLE closer.
+            //
+            // An earlier shape closed here when the session was already Degraded — "refused twice
+            // means gone". That was defensible only while a queue overflow could be reached from
+            // this loop alone, so the two refusals were separated by however far apart joins and
+            // leaves happen. Once every send path draws the same verdict, the two collapse into
+            // the same instant: one fan-out storm briefly overruns a HEALTHY agent's queue, a
+            // third agent happens to join while it is still full, and the agent is torn down
+            // having had none of its grace. A closer that fires in microseconds is not a grace
+            // period, and evicting a live agent's whole population is the worse failure.
+            //
+            // The demotion is the operator-facing half kept here, because the connection fan-out
+            // is where an overflowing agent is most worth naming in a log.
             _log.LogWarning("fdc3 agent `{Name}` overflowed its send queue; degraded", session.AssignedName);
-            session.Transition(AgentConnectionState.Degraded);
         }
     }
 

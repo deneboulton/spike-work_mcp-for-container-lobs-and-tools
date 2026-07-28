@@ -38,6 +38,40 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   `authRequired`/`authenticationFailed` path are complete; only the verifier is missing (and it
   **fails closed** if auth is switched on without one, by design).
 
+### Cross-agent isolation: asserted, with two named gaps
+
+The isolation claim — one hostile or broken agent must not degrade a healthy one — is proven by
+`dotnet/tests/McpBridge.Server.Tests`, which runs the assembled host on `TestServer` and drives it
+with several agents at once. What that suite now establishes, rather than assumes: a healthy agent
+completes discovery and a forwarded raise inside its budget while another floods the bridge; a peer
+that never answers yields partial results at `Fdc3:PeerRequestTimeoutMs` and is named in
+`meta.errorSources`; a peer that dies mid-raise fails the caller immediately with
+`BridgingError.AgentDisconnected`; a half-open socket is degraded at the TTL and closed after the
+grace, with the departure broadcast; duplicate agent names resolve under both policies; an
+oversized frame closes only the socket that sent it; and shutdown closes every agent with
+`NormalClosure` and a reason inside a bounded drain. See ARCHITECTURE.md, "What one agent is
+guaranteed against another".
+
+- **Demo-grade — `meta.errorDetails` carries prose, and the schema does not allow it.** The
+  bridge writes human strings ("no response before the peer deadline", "no app registers intent
+  'X'") into `meta.errorDetails` on every error path in `PeerIntentBroker` and
+  `IntentRequestRouter`. The vendored schema constrains those items to
+  `common.schema.json#/$defs/ErrorMessages` — a `oneOf` over the ChannelError / OpenError /
+  ResolveError / ResultError / BridgingError enums — and `agent-bridging/ref/findIntent.md` says the
+  same thing in prose: *"the appropriate error (`ResolveError.DesktopAgentNotFound`,
+  `BridgingError.ResponseTimedOut` or `BridgingError.AgentDisconnected`) should be added to
+  `meta.errorDetails`"*. An agent that validates bridging frames rejects our error responses today.
+  The fix is a wire change touching both languages' golden tests and the reference agent; the
+  assertion for it exists and is skipped, in
+  `McpBridge.Server.Tests/AgentFailureTests.A_timed_out_peer_is_reported_with_the_specs_own_error_literal`.
+- **Demo-grade — a repeated agent-supplied `requestUuid` is dispatched twice.** The bridge treats
+  an agent's `requestUuid` as an opaque value to echo, so a duplicate produces two responses on one
+  correlation id. Nothing about it corrupts the bridge — its own waiters are keyed on uuids it
+  minted, and a peer replaying a *response* finds no waiter and is dropped — so this is a
+  caller-facing idempotency gap, not a security hole. Closing it needs a decision the spec does not
+  make for us: there is no FDC3 error member meaning "duplicate request". Skipped assertion:
+  `ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice`.
+
 ### Post-connection policy refusal has no clean FDC3 mapping (open)
 
 - Bridging has no "refused by policy" error member. A post-connection `UNAUTHORIZED` currently maps
@@ -104,14 +138,23 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   loses pending tasks, deferrals, and connected-agent state (apps re-register on reconnect;
   MCP tasks surface a documented "task not found").
 - **Production:** back the `ITaskStore` / deferral / registry seams with durable stores if pending
-  work must survive a restart.
+  work must survive a restart. Note what a restart is *not*, as of batch 4b: an unannounced
+  disappearance. Host shutdown drains every agent concurrently and closes each socket with
+  `NormalClosure` and a stated reason inside `Fdc3:DrainTimeoutMs`, so a connected agent learns the
+  bridge is going rather than inferring it — which is what makes a deliberate reconnect possible.
 
 ### No rate limiting or per-agent quotas beyond the structural bounds
 
 - **Demo-grade:** per-agent frame-size (`MaxFrameBytes`) and outbound-queue (`OutboundQueueDepth`)
-  bounds give memory isolation; nothing caps request rate or in-flight count per agent.
-- **Production:** add requests/sec and max-in-flight quotas per agent (the isolation/chaos suite and
-  tunable limits are Stage 5 batch 4).
+  bounds give memory isolation, and both are now asserted at the assembled host — the frame ceiling
+  is enforced twice (mid-message at the transport, and again at the codec for a frame that arrives
+  whole), and a refused enqueue demotes the session wherever it happens. Nothing caps request rate
+  or in-flight count per agent, so **a hostile agent's remaining leverage is CPU and fan-out slots,
+  not memory**: it can keep every peer answering questions it invented for as long as it can send
+  them.
+- **Production:** add requests/sec and max-in-flight quotas per agent. This is the one control from
+  the design's limits table that batch 4 did not close, and it is the mitigation the
+  remote-raise loop note below leans on.
 
 ### No TLS story
 

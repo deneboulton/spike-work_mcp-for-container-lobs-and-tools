@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.Testing" Version="10.7.0" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.7.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!-- The ONE reference that the other three suites deliberately do not have: the composition
+       root. This suite is not a unit suite — its subject is the assembled host, driven through
+       its real endpoints by several agents at once, because cross-agent isolation is a property
+       of the assembly and of nothing below it. Every other test project still proves its layer
+       stands alone; this one proves they stand together. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\McpBridge.Server\McpBridge.Server.csproj" />
+  </ItemGroup>
+
+</Project>
