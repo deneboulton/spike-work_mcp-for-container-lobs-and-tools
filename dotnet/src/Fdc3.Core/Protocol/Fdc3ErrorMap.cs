@@ -86,8 +86,10 @@ public static class Fdc3ErrorMap
         // (a category error on a bridged response), and neither ResolveError nor BridgingError
         // carries one. Batch-2 decision, recorded in docs/FDC3-COVERAGE.md: map a post-connection
         // policy refusal to ResolveError.IntentDeliveryFailed (the delivery was attempted and
-        // refused) — the least-wrong member until the spec grows one. Revisit in batch 3, where
-        // attested-registration refusals make this reachable in earnest.
+        // refused) — the least-wrong member until the spec grows one. This was pinned to batch 3
+        // originally; batch 3 shipped without forcing it, because the case only becomes reachable
+        // in earnest once remote agents face attested registration, which they still do not. It
+        // stays open in TASKS.md rather than pointing at a batch that has already landed.
         ErrorCodes.Unauthorized => ResolveError.IntentDeliveryFailed,
 
         _ => ResolveError.IntentDeliveryFailed,

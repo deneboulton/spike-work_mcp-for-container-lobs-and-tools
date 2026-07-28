@@ -128,7 +128,8 @@ public sealed class IntentCatalog(
     {
         // Minimal FDC3 context conformance: base context.schema.json requires a non-empty
         // string `type`. Full per-type validation against the vendored standard context schemas
-        // is deferred to batch 3 (where remote handlers have no inputSchema of ours to lean on);
+        // is still deferred — it matters most for a raise at a REMOTE app, whose schema we never
+        // see, so the target's own inputSchema cannot stand in (TASKS.md "Open, still");
         // here the target's registered inputSchema is the real gate, enforced by the resolver.
         if (context.ValueKind != JsonValueKind.Object
             || !context.TryGetProperty("type", out var t)
