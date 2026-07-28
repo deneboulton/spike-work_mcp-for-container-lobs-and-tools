@@ -350,14 +350,41 @@ public sealed class PeerIntentBroker(
                 done.TrySetResult();
                 return true;
             }
+            // Both success arms are BOUND before they are relayed, never passed through on the
+            // strength of their `type` alone. spec.md:861 makes this the bridge's job in the
+            // broadest terms — "It is the Bridge's responsibility to validate all messages that
+            // flow to and from Desktop Agents" — and :863 says what to do when one fails: "Where
+            // responses to requests from other agents are malformed, the bridge MUST send a bridge
+            // error response message with `BridgingError.MalformedMessage` to the sender and record
+            // `BridgingError.MalformedMessage` as the error response from the responder".
+            //
+            // The fan-out path already did this through its onSuccess bind. Relaying here instead
+            // meant a target agent's malformed payload was handed to the ORIGIN, so the peer that
+            // broke the protocol was diagnosed at the innocent agent — which is precisely the
+            // shape of failure a bridge exists to absorb.
             if (resp.Type == IntentMessageTypes.RaiseIntentResponse)
             {
+                if (!Binds<RaiseIntentSuccessResponsePayload>(resp.Payload))
+                {
+                    if (Settle()) relay.Failed(BridgingError.MalformedMessage, "the target agent's intentResolution did not bind", afterResolution: false, targetAgent);
+                    done.TrySetResult();
+                    return true;
+                }
                 Volatile.Write(ref resolutionSeen, 1);
                 relay.Resolution(resp.Payload, targetAgent);
                 return false; // keep waiting for the result
             }
             if (resp.Type == IntentMessageTypes.RaiseIntentResultResponse)
             {
+                // AfterResolution() rather than a literal false: a malformed RESULT arriving after
+                // a good resolution is a second-phase failure, and the origin's error space
+                // depends on which phase it is being told about.
+                if (!Binds<RaiseIntentResultSuccessResponsePayload>(resp.Payload))
+                {
+                    if (Settle()) relay.Failed(BridgingError.MalformedMessage, "the target agent's intentResult did not bind", AfterResolution(), targetAgent);
+                    done.TrySetResult();
+                    return true;
+                }
                 if (Settle()) relay.Result(resp.Payload, targetAgent);
                 done.TrySetResult();
                 return true;
@@ -418,4 +445,27 @@ public sealed class PeerIntentBroker(
         ResponseErrorDetail.FromPeer(
             resp.Payload.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null,
             ResolveError.IntentDeliveryFailed);
+
+    /// <summary>
+    /// Would this payload bind to the shape its message type promises? A validity question only —
+    /// the bound value is discarded, because the relay forwards the peer's original
+    /// <see cref="JsonElement"/> and re-serialising our own record would silently drop any field
+    /// the peer sent that our record does not model.
+    ///
+    /// <see cref="JsonException"/> is caught rather than allowed to propagate because a missing
+    /// <c>required</c> member throws instead of yielding null, and this runs on the peer's receive
+    /// loop: an escape here would cost an unrelated agent its socket. A malformed payload is a
+    /// verdict to return, never an exception to raise.
+    /// </summary>
+    private static bool Binds<T>(JsonElement payload)
+    {
+        try
+        {
+            return payload.Deserialize<T>(Fdc3Json.Options) is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 }

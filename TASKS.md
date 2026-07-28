@@ -669,15 +669,25 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   rejects what the bridge used to send. Review follow-ups also fixed: a peer-supplied non-string
   `errorDetails[0]` could throw out of the receive loop; the queue-full path logged a deadline that
   never ran (the wire literal is unchanged and correct — only the diagnosis was wrong).
-- [ ] **Malformed forwarded-raise responses are relayed, not refused.** `spec.md:863`: *"Where
-  responses to requests from other agents are malformed, the bridge MUST send a bridge error
-  response message with `BridgingError.MalformedMessage` to the sender and record
-  `BridgingError.MalformedMessage` as the error response from the responder"*. The fan-out path
-  honours this (`FanOutAsync`'s bind check); the **forwarded-raise** path does not — an unbindable
-  resolution payload is relayed to the origin verbatim, so the origin's validating agent chokes on
-  it instead of the bridge refusing it. Same class as the `errorDetails` defect above and found by
-  the same review; scoped out of that fix because it is a different code path, not a different
-  vocabulary. Fix: bind the payload in `PeerIntentBroker.ForwardRaiseAsync` before relaying.
+- [x] **Malformed forwarded-raise responses are refused, not relayed** (done 2026-07-28,
+  live-verified). `spec.md:861`: *"It is the Bridge's responsibility to validate all messages that
+  flow to and from Desktop Agents"*, and `:863`: *"Where responses to requests from other agents are
+  malformed, the bridge MUST send a bridge error response message with `BridgingError.MalformedMessage`
+  to the sender and record `BridgingError.MalformedMessage` as the error response from the responder
+  that sent the malformed message"*. The fan-out path already honoured this through its `onSuccess`
+  bind; the forwarded-raise path relayed the target's payload on the strength of its `type` alone,
+  so a malformed frame was pushed onto the ORIGIN — the agent that behaved correctly was the one
+  whose parser failed, which is the exact fault a bridge exists to absorb. `ForwardRaiseAsync` now
+  binds `intentResolution` and `intentResult` before relaying either phase, answering
+  `MalformedMessage` (with the responder recorded as the error source) when either fails. The
+  relay still forwards the peer's ORIGINAL JSON rather than a re-serialised copy of our record, so
+  binding is a validity check and never a filter that drops a field we do not model; `JsonException`
+  is caught rather than propagated because this runs on the peer's receive loop, where an escape
+  would cost an unrelated agent its socket. Two tests, both mutation-checked (disabling the checks
+  turns exactly them red), and phase-split because the two arms fail into different FDC3 error
+  spaces. 292 xunit + 1 skipped. Live: 19 `fdc3-agent` + 90 `kernel` green — the two-agent live
+  test performs a real forwarded raise, which is what proves the new bind does not reject
+  legitimate traffic. Docs: FDC3-COVERAGE.
 - [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
   to `getAgent` connectivity for web apps reaching their own agent (so it is a category error

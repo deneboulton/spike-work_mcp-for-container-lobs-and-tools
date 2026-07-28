@@ -275,6 +275,20 @@ literal, sanitised to a member; a peer whose payload would not bind → `Bridgin
 and on a `bridgeErrorResponse`, whose single error source is the bridge itself, the same literal
 `payload.error` carries.
 
+**Validation applies to every relayed response, not only collated ones.** *"It is the Bridge's
+responsibility to validate all messages that flow to and from Desktop Agents"*, and *"where
+responses to requests from other agents are malformed, the bridge MUST send a bridge error response
+message with `BridgingError.MalformedMessage` to the sender and record `BridgingError.MalformedMessage`
+as the error response from the responder that sent the malformed message"* (`agent-bridging/spec.md`).
+So a forwarded raise binds the target's `intentResolution` and `intentResult` before relaying either
+phase, exactly as a fan-out binds each peer's answer. The point is which agent absorbs a protocol
+fault: a bridge that forwards a malformed frame makes the *innocent* agent's parser the one that
+fails, and containing that is the job that justifies having a bridge. The relay still forwards the
+peer's original JSON rather than a re-serialised copy of our record, so binding is a validity check
+and never a filter that could drop a field we do not model. Tests:
+`IntentFanoutTests.A_malformed_resolution_from_the_target_is_refused_not_relayed` and
+`…A_malformed_result_from_the_target_is_refused_after_a_good_resolution`.
+
 *Mind the spelling.* The TypeScript enum key is `ResponseTimedOut` and the wire value is
 `"ResponseToBridgeTimedOut"` (`agent-bridging/spec.md`: `ResponseTimedOut =
 'ResponseToBridgeTimedOut'`). Bridging prose cites the key; `api.schema.json` and every generated
