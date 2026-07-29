@@ -1,4 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
+  // `types: ["node"]` is needed for the ONE test in this package that reads the vendored spec
+  // off disk at run time (errorLiteralParity). That test is the reason the package's FDC3 error
+  // vocabulary is pinned to the schema rather than to a transcription, so the node types are
+  // load-bearing rather than incidental — without them `npm run typecheck` reports errors in a
+  // clean tree, which makes the whole gate useless.
+  "compilerOptions": { "types": ["node"] },
   "include": ["src", "test"]
 }
