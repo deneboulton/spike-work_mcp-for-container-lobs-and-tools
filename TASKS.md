@@ -524,17 +524,32 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     Remaining deviation, recorded in FDC3-COVERAGE: a post-resolution remote failure rejects
     `raiseIntent` rather than `getResult()`, because a failed answer carries no `IntentResolution`
     to hand back and `source.instanceId` MUST be set.
-- [ ] **A reloaded kernel window stops delivering intents, silently** (found 2026-07-28). On a
-  fresh container a local raise delivers and `getResult()` settles with the handler's result;
-  reload the kernel's provider window and the identical raise is never delivered — no handler, no
-  broker activity, a hanging `getResult()` — until the container is relaunched. The broker is
-  installed once by `fin.Platform.init`, and apps' interop clients stay bound to that installation,
-  so a provider reload (or a runtime-restarted provider) strands them with no error anywhere. Fix:
-  apps re-attach on a provider-restart lifecycle event, and the kernel refuses loudly if it finds a
-  broker already installed. Container-integration work, not a bridge batch; the run gotcha is in
-  CLAUDE.md so it is not rediscovered as a phantom bug.
-  *(This replaces an earlier "a local raise's `getResult()` never settles" item, which was this
-  same reload artifact measured on a poisoned container. A fresh-container run disproved it.)*
+- [x] **A reloaded kernel window stops delivering intents, silently** (done 2026-07-29,
+  live-verified). The mechanism turned out to be nameable, which is what made it fixable:
+  `fin.Platform.init` delegates to `fin.Interop.init`, whose first act is
+  `Channel.create('interop-broker-' + uuid)`, so the broker **is** an IAB channel provider and an
+  app's handle is bound to that provider *instance*, not to the uuid. A reload leaves every app
+  talking to a channel nobody serves — no handler, no throw, no log, a `getResult()` that never
+  settles.
+  Naming the channel turns both halves into facts the runtime already publishes. **Presence**
+  answers "is a broker already installed", so the kernel probes before `init` and refuses loudly
+  (log + activity feed + banner) instead of appearing to succeed; the probe is deliberately
+  tri-state, because collapsing "I could not look" into "nothing is there" would reintroduce the
+  silent failure at the exact spot meant to end it. **Creation** is the runtime announcing that
+  every client bound to the previous provider is now bound to a corpse, so apps re-attach on it —
+  new handle, intent listeners and resource planes rewired. The rebind ladder is bounded, not
+  infinite, because the signal is edge-triggered.
+  **Live under a real container** (kernel topology, bridge on the IAB, `fx-trader` driven through
+  its own FDC3 handle over CDP): the kernel window was reloaded four times, and each following
+  raise delivered, settled, and put a **new ticket on the desk's own DOM** — the assertion that
+  separates a real delivery from a response that merely looked successful. Recovery measured at
+  ~4s. The signal was confirmed directly rather than assumed: a raw recorder in the desk saw
+  `disconnected` then `connected` for `interop-broker-platform-kernel` across a reload.
+  **Honest residual, in CLAUDE.md and ARCHITECTURE:** a raise issued *inside* the reconnection
+  window still fails, and fails the old silent way — so a freshly launched container is still the
+  right basis for anything you intend to report.
+  *(This replaced an earlier "a local raise's `getResult()` never settles" item, which was this
+  same reload artifact measured on a poisoned container.)*
 - [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
   isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
   sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
@@ -783,35 +798,82 @@ Items that were opened and closed without a batch of their own. Recorded here ra
 
 ### Open, still
 
-- [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
-  output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
-  our registration wire says what a handler returns — so today the bridge leaves it unset and a
-  `findIntent` that specifies a `resultType` matches no container app, because the spec's filter is
-  a MUST and claiming unverifiable support is the worse failure. Fix: an optional `resultType` on
-  the intent binding (TS zod + C# records + golden parity both ways), populated by app teams,
-  surfaced on `AppMetadata`, and used for the filter. Until then result-typed discovery genuinely
-  cannot see this container. *(Found 2026-07-28: the field was being filled with the binding's
-  INPUT context type, i.e. every desk claimed to return what it consumes.)*
-- [ ] **Standard-context per-type validation for a bridged raise.** Today `IntentCatalog.RaiseAsync`
-  enforces only the base `context.schema.json` rule (an object with a non-empty string `type`), and
-  leans on the *target's* registered `inputSchema` for the real gate — which is sound for a raise at
-  a container app and does nothing for one aimed at a remote app, whose schema we never see. The
-  vendored standard context schemas (`packages/fdc3-context/schemas/context/`) are already in the
-  repo and the decision to validate against them (unknown types degrading to the base schema) was
-  taken in Stage 5's opening decisions. Deferred from batch 2, and batch 3 shipped without it.
-  legitimate traffic. Docs: FDC3-COVERAGE.
-- [ ] **How a post-connection policy refusal is expressed on the wire.** `authenticationFailed`
-  covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
-  to `getAgent` connectivity for web apps reaching their own agent (so it is a category error
-  on a bridged response). Decide against the vendored schemas during batch 2 and record it.
-- [ ] **When `Platform.Server` gets renamed.** It hosts two protocols; the name is now a
-  misnomer. The trigger condition — "the FDC3 surface is load-bearing rather than
-  connection-only" — **has been met**: batch 3 finished, both directions carry real traffic, and
-  the host mounts the surfaces through `IProtocolSurface` without naming either protocol. So this
-  is now a decision about timing, not readiness. It touches the solution file, every project
-  reference, the launch scripts, `.claude/launch.json`, the manifests' comments and every doc
-  path — a big, purely mechanical diff, best taken on its own rather than folded into a feature
-  batch.
+- [ ] **`Fdc3DiagnosticsTests.A_fan_out_records_every_peers_latency_…` is flaky on a cold run**
+  (found 2026-07-29). Failed once on the first run after a fresh build, then passed 10/10 on
+  reruns; could not be reproduced to diagnose, so it is recorded rather than blind-fixed. It
+  advances a `FakeTimeProvider` in a poll loop while real background tasks run, which is
+  inherently sensitive to a cold JIT. Fix by waiting on an observable fact before advancing, the
+  way `BridgeHost` already does — not by widening the loop budget.
+- [ ] **`npm run typecheck` is permanently red.** `packages/{fdc3-agent,interop}/test/errorLiteralParity.test.ts`
+  import `node:fs`/`node:path`/`node:url` without `@types/node` in scope, so typecheck reports
+  errors in a clean tree. That means nobody can use it as a gate and a real new error would hide
+  in the noise. Fix: add the dev dependency and `"types": ["node"]` to the affected tsconfigs.
+
+### Done 2026-07-29
+
+- [x] **Let an intent binding declare its result type** (done 2026-07-29, live-verified). Optional
+  `resultType` on the intent binding (TS zod + C# record, golden parity both ways), declared by
+  apps, stamped on `AppMetadata`, and used for the `findIntent` filter — replacing the blanket
+  "match nothing" that made result-typed discovery unable to see this container at all.
+  The filter is ordinal string equality, and that is **sourced rather than assumed**: the prose
+  never says "exact", so the rule comes from the spec's own conformance table
+  (`api/conformance/Intents-Tests.md`), where app C is `cTestingIntent(testContextX) =>
+  testContextZ` and the result-typed query expects "only C". The same table settles the harder
+  half — app G shares an intent and declares no result type, and no result-typed query ever
+  returns it, so "undeclared is excluded" has a source and not just an argument from caution.
+  A binding may **not** declare a channel result type: refused at registration in both languages
+  with a per-item ack error, because the `Channel` arm of `IntentResult` is unsupported here and
+  `channel<X>` would be exactly the unverifiable claim this item exists to end. The spec's
+  widening rule is deliberately not coded — with no such declaration able to exist it would be
+  dead code behind an unfireable test.
+  Hand-declared, not derived from the tool's `output` schema: a schema is a *shape*, a result type
+  is a *name* from a shared vocabulary, and deriving one would invent a claim no app team made.
+  A regression test pins the derivation as absent. Also closed a live MUST violation the change
+  would have widened — the kernel forwarded `resultType` to the peer fan-out but ignored it for
+  container apps, so a container app and an external agent gave different answers about the same
+  desks. **Live:** two tools on one intent, one declaring `probe.out` and one declaring nothing —
+  unfiltered returns both, `probe.out` returns only the declared one with the type stamped, a
+  wrong type and a `channel<…>` query both return `NoAppsFound`.
+- [x] **Standard-context per-type validation for a bridged raise** (done 2026-07-29,
+  live-verified). `ContextSchemaCatalog` embeds the vendored standard context schemas straight
+  from `spec/` as resources of `Fdc3.Core`, so there is no second copy and "deployed without its
+  schemas" is unrepresentable; it is built eagerly at `AddFdc3Surface`, so a missing base schema
+  or a duplicate `$id` kills the process at startup rather than silently degrading to no
+  validation per raise. Two JsonSchema.Net facts made that non-trivial and are worth knowing: it
+  resolves `$ref` at **build** time, and given a fetcher it will **download** an unresolved `$id`
+  — and every `$id` here is a live `https://fdc3.finos.org` URL, so the catalog uses a private
+  registry that resolves only out of the embedded set.
+  The gate is a **floor**: `context.schema.json` sets `"additionalProperties": true` and the
+  context spec says the standard types "define the minimum set of fields … but this can always be
+  extended with custom fields", so extra fields pass; unknown types degrade to the base schema
+  because the vocabulary is open by design. Applies to all three raise origins so a container app
+  and an external agent get the same answer; for a container target both gates run, for different
+  questions, distinguished in the log rather than on the wire (the spec has one member).
+  **Found invalid `fdc3.instrument` fixtures throughout the repo** — `id` is required and we were
+  sending `{ type, ticker }` — corrected in both live suites, the C# tests and the TS tests.
+  **Live:** missing `id` refused naming the standard schema; valid passes; standard-context-plus-a-
+  custom-field passes; unknown type passes; no `type` refused by the base rule.
+- [x] **How a post-connection policy refusal is expressed on the wire** (done 2026-07-29). Carried
+  as open on the premise that it "becomes decidable when attested-registration refusals are
+  reachable"; checking that premise is what closed it — `UNAUTHORIZED` is reachable **today**,
+  because in kernel topology every bridged raise enters through the kernel's ingress gate, which
+  refuses with it. The answer stays `ResolveError.IntentDeliveryFailed`, now sourced: the
+  near-misses are category errors, not close calls (the only admissible `AccessDenied` is
+  `ChannelError`'s, scoped to `joinUserChannel`/`getOrCreateChannel`; `AgentError` is not in the
+  closed union at all), and `IntentDeliveryFailed`'s "for example because it has not added an
+  intent handler within a timeout" states the fact without fixing the cause. The deviation — a
+  policy refusal is wire-indistinguishable from a genuine delivery failure — is now **asserted by
+  a test**, so a change that made them differ surfaces rather than silently improving a recorded
+  conformance claim.
+- [x] **`McpBridge.Server` renamed to `Platform.Server`** (done 2026-07-29). The host mounts two
+  surfaces through `IProtocolSurface` and names neither, so the old name described the composition
+  root by one of the two things it composes; the new one completes the `Platform.Core` /
+  `Platform.Hosting` / `Platform.Server` family. Mechanical: directories, csproj, slnx, namespaces,
+  project references, npm scripts, `scripts/up.mjs`, every doc path. **Deliberately not renamed:**
+  the `OpenFin.McpBridge` meter/ActivitySource and the `mcpbridge.*` instrument names — those are
+  an observable contract (dashboards, alerts, collector config), so renaming them is a breaking
+  change for someone downstream and a separate decision. Verified the renamed entry points
+  actually run, not just that they compile.
 
 ## Production readiness (added 2026-07-26)
 
