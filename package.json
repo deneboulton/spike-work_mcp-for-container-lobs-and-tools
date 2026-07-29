@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "npm run dev -w apps/fx-trader",
     "dev:apps": "concurrently -n trader,sales,services -c cyan,green,magenta \"npm run dev -w fx-trader\" \"npm run dev -w fx-sales\" \"npm run dev -w platform-services\"",
-    "bridge": "dotnet run --project dotnet/src/McpBridge.Server",
-    "bridge:kernel": "dotnet run --project dotnet/src/McpBridge.Server -- --Bridge:Topology=kernel",
+    "bridge": "dotnet run --project dotnet/src/Platform.Server",
+    "bridge:kernel": "dotnet run --project dotnet/src/Platform.Server -- --Bridge:Topology=kernel",
     "demo": "concurrently -n bridge,trader -c yellow,cyan \"npm run bridge\" \"npm run dev -w fx-trader\"",
     "demo:kernel": "concurrently -n bridge,trader,sales,services -c yellow,cyan,green,magenta \"npm run bridge:kernel\" \"npm run dev -w fx-trader\" \"npm run dev -w fx-sales\" \"npm run dev -w platform-services\"",
     "openfin": "openfin-cli --launch --config manifests/fx-trader.manifest.json",

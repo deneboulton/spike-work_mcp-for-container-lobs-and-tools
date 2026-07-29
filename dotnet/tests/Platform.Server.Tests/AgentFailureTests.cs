@@ -5,7 +5,7 @@ using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Time.Testing;
 using Platform.Core.Diagnostics;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// The three ways an agent fails without saying so: it stops answering, it stops existing, and

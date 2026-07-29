@@ -2,7 +2,7 @@ using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Registry;
 
-namespace McpBridge.Server.Workers;
+namespace Platform.Server.Workers;
 
 /// <summary>
 /// Owns the bridge's neutral runtime loops: connect the bus (retrying forever), attach

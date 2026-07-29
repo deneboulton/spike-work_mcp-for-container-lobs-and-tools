@@ -88,7 +88,7 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 ## Build / test / run gotchas
 
 - `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
-- A running bridge **locks DLLs** — stop `McpBridge.Server` before any
+- A running bridge **locks DLLs** — stop `Platform.Server` before any
   `dotnet build`.
 - `dotnet run --no-build` after only `dotnet test` runs a **stale** Server binary —
   full-build the solution before restarting the bridge.
@@ -121,7 +121,7 @@ not obvious and takes a while to rediscover:
 2. Dev servers first (`npm run dev:apps`), then launch in order, waiting for each:
    `platform-kernel` → `interop-router` → desks (`npx openfin-cli --launch --config …`).
 3. Bridge **last**, on the container's own fabric:
-   `dotnet run --project dotnet/src/McpBridge.Server -- --Bridge:Topology=kernel --Bridge:Transport=openfin`
+   `dotnet run --project dotnet/src/Platform.Server -- --Bridge:Topology=kernel --Bridge:Transport=openfin`
    (drop `--Bridge:Topology` for app-direct). Without `--Bridge:Transport=openfin` the
    bridge sits on its dev ws hub and the container never joins it — `/readyz` reports
    `transport`, so check it rather than assuming.

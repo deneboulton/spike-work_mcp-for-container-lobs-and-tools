@@ -85,9 +85,9 @@ if (openfin) {
     run('openfin', 'npx', ['openfin-cli', '--launch', '--config', `manifests/${manifest}.manifest.json`]);
     await delay(manifest === 'platform-kernel' ? 8_000 : 3_000); // broker must exist before attachers boot
   }
-  run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/McpBridge.Server', '--', '--Bridge:Topology=kernel', '--Bridge:Transport=openfin']);
+  run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/Platform.Server', '--', '--Bridge:Topology=kernel', '--Bridge:Transport=openfin']);
 } else {
-  run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/McpBridge.Server', '--', '--Bridge:Topology=kernel']);
+  run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/Platform.Server', '--', '--Bridge:Topology=kernel']);
 }
 
 await waitFor('http://localhost:7346/readyz', 'bridge', 120_000);

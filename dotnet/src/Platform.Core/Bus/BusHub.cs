@@ -17,7 +17,7 @@ public interface IHubMember
 /// <summary>
 /// Dev-mode message fabric: routes envelopes between members by topic subscription,
 /// excluding the sender (no loopback — the same rule as every other transport).
-/// The WebSocket endpoint in McpBridge.Server adapts sockets to members; the bridge
+/// The WebSocket endpoint in Platform.Server adapts sockets to members; the bridge
 /// itself participates through <see cref="LocalHubTransport"/>.
 /// </summary>
 public sealed class BusHub(ILogger<BusHub> log)

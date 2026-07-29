@@ -85,7 +85,7 @@ refuses and how it says so, what it deliberately does not own, and its known gap
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through (so the two server libs never reference each other) |
 | `dotnet/src/Mcp.Server` | The MCP front end: dynamic MCP server, `/mcp`, per-session lifecycle, SDK↔wire mapping — `AddMcpSurface()` |
 | `dotnet/src/Fdc3.Server` | The FDC3 front end: `/fdc3` WebSocket, socket handler, idle sweep — `AddFdc3Surface()` |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core composition root: Kestrel + Serilog, the platform bus (dev hub at `/bus`), neutral core services, health endpoints — mounts the surfaces |
+| `dotnet/src/Platform.Server` | ASP.NET Core composition root: Kestrel + Serilog, the platform bus (dev hub at `/bus`), neutral core services, health endpoints — mounts the surfaces |
 | `dotnet/tests` | xUnit suite (TS↔C# wire parity, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
 | `manifests/` | OpenFin application manifests (fx-trader, platform-kernel, interop-router) |
 
@@ -530,7 +530,7 @@ npm run openfin                # launches fx-trader
 
 # kernel topology
 npm run dev:apps
-dotnet run --project dotnet/src/McpBridge.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel
+dotnet run --project dotnet/src/Platform.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel
 npm run openfin:kernel         # launches kernel, router, then fx-trader
 ```
 

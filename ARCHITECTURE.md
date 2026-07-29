@@ -441,7 +441,7 @@ recorded with the why). Nothing here is a bug.
 ┌─────────────────────────────  Desktop  ─────────────────────────────┐
 │                                                                     │
 │  ┌───────── OpenFin container ─────────┐   ┌──────  .NET 10  ─────┐ │
-│  │ ┌──────────────┐  ┌──────────────┐  │   │  McpBridge.Server    │ │
+│  │ ┌──────────────┐  ┌──────────────┐  │   │  Platform.Server    │ │
 │  │ │  fx-trader   │  │  fx-sales    │  │   │  ┌────────────────┐  │ │
 │  │ │  (React)     │  │  (stretch)   │  │   │  │ MCP endpoint   │◄─┼─┼── MCP client
 │  │ ├──────────────┤  ├──────────────┤  │   │  │ (streamable    │  │ │   (Claude, etc.)
@@ -472,7 +472,7 @@ owns, refuses, deliberately does not own, and is known to lack — see
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through. One interface, an ASP.NET dependency, and nothing else — so `Mcp.Server` and `Fdc3.Server` implement it without seeing each other. |
 | `dotnet/src/Mcp.Server` | The MCP **front end** as a server library: the dynamic MCP server, `/mcp` endpoint, per-session lifecycle, and `McpSurfaceMap` (the SDK ↔ wire mapping). `AddMcpSurface()`/`IProtocolSurface`. |
 | `dotnet/src/Fdc3.Server` | The FDC3 **front end** as a server library: the `/fdc3` WebSocket endpoint, socket handler and idle-sweep worker. `AddFdc3Surface()`/`IProtocolSurface`. |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core **composition root only**: Kestrel + Serilog, the platform bus (transport selection, dev `/bus` hub, the bridge's seat), the neutral core services both surfaces project, and the health endpoints. Mounts the surfaces; knows how neither is built. |
+| `dotnet/src/Platform.Server` | ASP.NET Core **composition root only**: Kestrel + Serilog, the platform bus (transport selection, dev `/bus` hub, the bridge's seat), the neutral core services both surfaces project, and the health endpoints. Mounts the surfaces; knows how neither is built. |
 | `dotnet/tests/Platform.Core.Tests` | xUnit tests for registry, broker, protocol — cannot see `Mcp.Core`, which is what proves the neutral half stands alone. |
 | `dotnet/tests/Mcp.Core.Tests` | xUnit tests for the MCP projection (catalogs, tasks, elicitation, log routing). |
 | `dotnet/tests/Fdc3.Core.Tests` | xUnit tests for the FDC3 projection (frame codec, connection state machine). Single project reference, same proof as `Platform.Core.Tests`. |
@@ -518,7 +518,7 @@ compile against `Mcp.Core` is a standing proof that the neutral half stands alon
 speak **FDC3 Desktop Agent Bridging** over. It references `Platform.Core` and *only*
 `Platform.Core` — never `Mcp.Core` — which is the whole reason the two-assembly split
 happened before any FDC3 code existed. `Mcp.Core` and `Fdc3.Core` are siblings that meet
-exactly once, in the `McpBridge.Server` composition root. `Fdc3.Core.Tests` carries a single
+exactly once, in the `Platform.Server` composition root. `Fdc3.Core.Tests` carries a single
 project reference for the same reason `Platform.Core.Tests` does.
 
 **"The satellite never speaks FDC3" holds, unamended.** That rule is *directional*: what it
@@ -824,7 +824,7 @@ retries.
 Bridging is a star with untrusted-ish spokes: loopback is not an authorisation boundary, so any
 process on the desktop can open `/fdc3`, and the bridge's core promise to a well-behaved agent is
 that a badly-behaved one costs it nothing. That promise is asserted rather than assumed, by
-`dotnet/tests/McpBridge.Server.Tests`, which drives the assembled host over its real endpoints with
+`dotnet/tests/Platform.Server.Tests`, which drives the assembled host over its real endpoints with
 several agents connected at once. Four mechanisms carry it, and they are worth naming because each
 fails differently.
 
@@ -929,7 +929,7 @@ foreach (var surface in app.Services.GetServices<IProtocolSurface>())
 ```
 
 This is the same "kept by the compiler, not by convention" instinct as the core split. Before it,
-`McpBridge.Server/Program.cs` held the entire MCP server-builder chain, the FDC3 endpoint, and
+`Platform.Server/Program.cs` held the entire MCP server-builder chain, the FDC3 endpoint, and
 both surfaces' service registrations inline — and Stage 5 batch 2 was about to add substantial
 FDC3 server-side code on top. Extracting first means that code lands in `Fdc3.Server` behind the
 contract rather than in the host to be moved a batch later. What is left in the host is the
@@ -1172,7 +1172,7 @@ Capabilities leave the surface as deliberately as they join it:
 `ActivitySource`, the tag-key constants both front ends slice by, and the protocol-neutral
 instruments (routing verdicts, dispatch duration, in-flight dispatches). It takes **no
 OpenTelemetry package dependency** — `Meter` and `ActivitySource` are BCL types, and a meter
-nobody listens to does no work. `McpBridge.Server` is the only project that references the OTel
+nobody listens to does no work. `Platform.Server` is the only project that references the OTel
 SDK, and it subscribes **by name**:
 
 ```csharp
@@ -1763,7 +1763,7 @@ CLAUDE.md still says to prefer a freshly launched container for anything you int
 
 ## Dev & demo flow
 
-1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on
+1. `dotnet run --project dotnet/src/Platform.Server` — MCP endpoint on
    `http://localhost:7346/mcp`, WS bus on `ws://localhost:7346/bus`.
 2. `npm run dev` — fx-trader on Vite (browser dev mode) or launch via OpenFin manifest.
 3. Point an MCP client (Claude Code/Desktop, MCP Inspector) at the streamable HTTP

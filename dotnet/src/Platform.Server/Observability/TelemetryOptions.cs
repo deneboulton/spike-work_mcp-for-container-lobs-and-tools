@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace McpBridge.Server.Observability;
+namespace Platform.Server.Observability;
 
 /// <summary>
 /// How the bridge EXPORTS what it measures, bound from the "Telemetry" configuration section

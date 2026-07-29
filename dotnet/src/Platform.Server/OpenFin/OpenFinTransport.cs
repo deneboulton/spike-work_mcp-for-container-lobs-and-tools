@@ -6,7 +6,7 @@ using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
 
-namespace McpBridge.Server.OpenFin;
+namespace Platform.Server.OpenFin;
 
 /// <summary>
 /// Container-mode transport: the bridge joins the OpenFin InterApplicationBus via

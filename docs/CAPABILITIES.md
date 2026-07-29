@@ -56,7 +56,7 @@ the same rule the audience docs already follow.
 | Asking a human (elicitation) | seam in `Platform.Core`, implementation in `Mcp.Server` |
 | MCP sessions, listChanged, the logging channel | `Mcp.Server` |
 | The readiness *contract* | `Platform.Hosting` (`IProtocolSurface`, `SurfaceReadiness`) |
-| The readiness *verdict*, `/readyz`, `/healthz` | `McpBridge.Server` |
+| The readiness *verdict*, `/readyz`, `/healthz` | `Platform.Server` |
 | FDC3 error literals (the closed 24-member union) | `Fdc3.Core` (`ResponseErrorDetail`) |
 | Agent naming, reserved names, duplicate-name policy | `Fdc3.Core` (`AgentNames`) |
 | Agent connection state machine, degradation, drain | `Fdc3.Core` (`AgentSession`) |
@@ -66,7 +66,7 @@ the same rule the audience docs already follow.
 | The container as an asker (remote intents) | `Fdc3.Core` (`RemoteIntentCoordinator`, `RemoteIntentGateway`) |
 | Defensive binding of untrusted frames | `Fdc3.Core` (`Fdc3Json.TryBind`) |
 | The `/fdc3` endpoint, agent sweep | `Fdc3.Server` |
-| Composition root, OpenFin transport, dev `/bus` hub, telemetry export | `McpBridge.Server` |
+| Composition root, OpenFin transport, dev `/bus` hub, telemetry export | `Platform.Server` |
 | Metrics and spans (the instruments themselves) | `Platform.Core` + `Fdc3.Core` diagnostics |
 | Every message shape as zod | `@platform/interop` |
 | Registration aggregation, satellite ingress | `@platform/kernel` |
@@ -144,8 +144,8 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - FDC3 vocabulary of any kind, including the error literals → `Fdc3.Core`
 - Which client answers a sampling request, and how elicitation is phrased → `Mcp.Server` (`McpSamplingBroker`, `McpElicitationGate`) behind the two seams above
 - The `targetAppId` argument convention, merged tool descriptions, ambiguity *policy* → `Mcp.Core.ToolCatalog`; the resolver returns a verdict and stops
-- Any OpenTelemetry SDK dependency — instruments are BCL `Meter`/`ActivitySource`; subscription is `McpBridge.Server`'s
-- The OpenFin transport implementation and the dev `/bus` endpoint → `McpBridge.Server` (`OpenFinTransport`, `WebSocketHubHandler`)
+- Any OpenTelemetry SDK dependency — instruments are BCL `Meter`/`ActivitySource`; subscription is `Platform.Server`'s
+- The OpenFin transport implementation and the dev `/bus` endpoint → `Platform.Server` (`OpenFinTransport`, `WebSocketHubHandler`)
 - ASP.NET types of any kind, including `IProtocolSurface` → `Platform.Hosting`
 
 **Gaps and deviations**
@@ -179,9 +179,9 @@ referencing each other.
 
 **Does not own**
 
-- Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `McpBridge.Server`'s `/readyz`
+- Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `Platform.Server`'s `/readyz`
 - Any surface's readiness keys or their meaning → each surface (`mcpSessions`/`mcpLimits`, `fdc3Agents`/`fdc3Limits`)
-- The host's own neutral readiness inputs (draining, bus connectivity) → `McpBridge.Server`
+- The host's own neutral readiness inputs (draining, bus connectivity) → `Platform.Server`
 
 **Gaps and deviations**
 
@@ -189,7 +189,7 @@ referencing each other.
 - The dictionary is untyped `object?`, so a surface writing a non-serialisable value fails at response time rather than at compile time
 - There is no ordering contract between surfaces beyond DI registration order
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` (the verdicts, including the draining one, which exists as a seam precisely so it can be substituted in a test host).
+**Proven by** — `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` (the verdicts, including the draining one, which exists as a seam precisely so it can be substituted in a test host).
 
 ### Mcp.Core
 
@@ -302,7 +302,7 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 - The SDK's own task augmentation is bypassed entirely — it keys on `RequestContext.MatchedPrimitive`, which a fully dynamic surface never has
 - `McpProgressRelay` narrows our `double` progress to the SDK's `float` (lossless in practice, since the counter is a small monotonic integer)
 
-**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
 
 ### Fdc3.Core
 
@@ -437,11 +437,11 @@ transport-shaped is pushed up here.
 - The endpoint is unauthenticated by default (`Fdc3:AuthRequired=false`), and loopback is not an authorisation boundary — any local process can connect and be assigned an agent name
 - `Fdc3SweepWorker` uses the injected `TimeProvider` for its `PeriodicTimer`, which is what makes the deadlines fake-clock testable; the socket handler's loop does not
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`ReadinessTests` for the surface contribution and the auth 503, `ProtocolAbuseTests` for the oversized frame closing only its own socket, `ShutdownTests` for the announced bounded drain).
+**Proven by** — `dotnet/tests/Platform.Server.Tests` (`ReadinessTests` for the surface contribution and the auth 503, `ProtocolAbuseTests` for the oversized frame closing only its own socket, `ShutdownTests` for the announced bounded drain).
 
-### McpBridge.Server
+### Platform.Server
 
-`dotnet/src/McpBridge.Server` — the composition root and nothing else: Kestrel + Serilog, the
+`dotnet/src/Platform.Server` — the composition root and nothing else: Kestrel + Serilog, the
 OpenTelemetry pipeline, the platform bus (transport selection, the dev `/bus` hub, the bridge's own
 seat), the neutral core services both surfaces project, the health endpoints, and the neutral runtime
 loops. It is the only project that may know both protocol surfaces exist, and the only one that
@@ -493,7 +493,7 @@ references the OpenTelemetry SDK.
 - The project name is now a misnomer — it hosts two protocols. The rename is a tracked, purely mechanical decision about timing
 - `Bridge:HubMaxFrameBytes` and `Fdc3:MaxFrameBytes` carry the same 1 MiB default but are deliberately **separate knobs**, because they bound two transports facing two populations
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`BridgeHost`/`FakeAgent` harness over `WebApplicationFactory<Program>`, plus `IsolationTests`, `SlowConsumerTests`, `AgentFailureTests`, `ProtocolAbuseTests`, `QuotaTests`, `ReadinessTests`, `ShutdownTests`) — the only suite that drives the assembled host over its real endpoints with several agents connected at once.
+**Proven by** — `dotnet/tests/Platform.Server.Tests` (`BridgeHost`/`FakeAgent` harness over `WebApplicationFactory<Program>`, plus `IsolationTests`, `SlowConsumerTests`, `AgentFailureTests`, `ProtocolAbuseTests`, `QuotaTests`, `ReadinessTests`, `ShutdownTests`) — the only suite that drives the assembled host over its real endpoints with several agents connected at once.
 
 ## TypeScript packages
 
@@ -618,7 +618,7 @@ references the OpenTelemetry SDK.
 **Does not own**
 
 - Reconnection policy and backoff → `PlatformBus.connectLoop`.
-- The dev hub *server* (`/bus`) → `dotnet/src/McpBridge.Server` composition root.
+- The dev hub *server* (`/bus`) → `dotnet/src/Platform.Server` composition root.
 - Deciding whether an app is under a container → the callers (`connectInterop`, `createDefaultLauncher`, kernel/router boot) each call `isOpenFin()` themselves.
 
 **Gaps and deviations**

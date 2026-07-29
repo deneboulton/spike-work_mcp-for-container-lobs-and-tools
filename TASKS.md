@@ -11,7 +11,7 @@ error taxonomy); `@platform/platform` (capability registration — `connectPlatf
 heartbeats, resource-host 0→1/→0 lifecycle); the fx-trader React app (order ticket,
 pricer, blotter); and the .NET bridge — `Platform.Core` (wire protocol, BusConnection,
 CapabilityRegistry with TTL/liveness, ResourceCoordinator) + `Mcp.Core` (ToolCatalog) plus
-`McpBridge.Server` (MCP streamable HTTP via `ModelContextProtocol.AspNetCore`, dev WS
+`Platform.Server` (MCP streamable HTTP via `ModelContextProtocol.AspNetCore`, dev WS
 hub, OpenFin.Net.Adapter, health endpoints). OpenFin manifests + docs.
 
 **Verified end-to-end** over streamable HTTP: initialize → list; `get-fx-quote` served
@@ -542,7 +542,7 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   - [x] **4a — observability** (done 2026-07-28, live-verified). The repo had **zero**
     instrumentation before this. One `Meter` + one `ActivitySource` (`OpenFin.McpBridge`), owned by
     `Platform.Core/Diagnostics/BridgeDiagnostics.cs` and instrumented with the **BCL only** — the
-    OpenTelemetry SDK appears in `McpBridge.Server.csproj` and nowhere else, subscribing by name.
+    OpenTelemetry SDK appears in `Platform.Server.csproj` and nowhere else, subscribing by name.
     That split is the same posture that keeps `Platform.Core` free of the MCP SDK: the core states
     facts about itself, the composition root decides who hears them. Neutral instruments at the
     shared seams (resolution verdicts, dispatch duration/in-flight by topology/binding/target);
@@ -570,7 +570,7 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     honest gaps), ARCHITECTURE (instruments in the core / SDK at the root, and why the trace
     stops), README ("Seeing the numbers").
   - [x] **4b — the isolation/chaos suite** (done 2026-07-28). The repo's first server-level test
-    project, `dotnet/tests/McpBridge.Server.Tests`, drives the assembled host through
+    project, `dotnet/tests/Platform.Server.Tests`, drives the assembled host through
     `WebApplicationFactory<Program>` and its real `WebSocketClient` with several wire-speaking fake
     agents connected at once. Nine scenarios: hostile agent alongside a healthy one (**the isolation
     claim, now asserted rather than assumed** — the healthy caller completes discovery and a
@@ -804,7 +804,7 @@ Items that were opened and closed without a batch of their own. Recorded here ra
   covers connect time; bridging has no "refused by policy" member, and `AgentError` is scoped
   to `getAgent` connectivity for web apps reaching their own agent (so it is a category error
   on a bridged response). Decide against the vendored schemas during batch 2 and record it.
-- [ ] **When `McpBridge.Server` gets renamed.** It hosts two protocols; the name is now a
+- [ ] **When `Platform.Server` gets renamed.** It hosts two protocols; the name is now a
   misnomer. The trigger condition — "the FDC3 surface is load-bearing rather than
   connection-only" — **has been met**: batch 3 finished, both directions carry real traffic, and
   the host mounts the surfaces through `IProtocolSurface` without naming either protocol. So this
@@ -838,7 +838,7 @@ actually handled as it crosses the libraries.
 - [ ] **Diagram 1 — the whole system, all pieces.** One diagram (plus supporting prose)
   covering: **processes** (OpenFin container — kernel provider window, Interop Router, app
   windows; the .NET host; external MCP clients; and, once built, external FDC3 agents);
-  **libraries on both sides** — .NET `Platform.Core` / `Mcp.Core` / `McpBridge.Server`, and
+  **libraries on both sides** — .NET `Platform.Core` / `Mcp.Core` / `Platform.Server`, and
   the TypeScript packages, which no diagram currently covers at all (`@platform/interop`,
   `@platform/platform`, `@platform/kernel`, `@demo/fx-contracts`); **the concern each owns**
   (registry, resolution, dispatch, transports, protocol, projections, session lifecycle);

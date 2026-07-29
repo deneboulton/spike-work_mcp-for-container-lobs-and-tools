@@ -4,7 +4,7 @@ using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Platform.Core.Diagnostics;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// What a local process can try on a socket that requires no credentials, and what it costs
