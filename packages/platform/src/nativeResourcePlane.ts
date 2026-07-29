@@ -26,6 +26,13 @@ export interface NativeResourcePlane<T> {
   readonly demand: DemandSource;
   /** Mirror one published datum to every live PrivateChannel. */
   broadcast(data: T): void;
+  /**
+   * Move this plane onto a replacement fabric after the container's broker was reinstalled.
+   * The plane's IDENTITY survives — `hostResource` holds this `demand` object and this
+   * `broadcast` tap for the life of the resource, so re-creating the plane would mean
+   * re-creating the host and losing its producer state.
+   */
+  rebind(native: NativeFdc3): void;
   dispose(): void;
 }
 
@@ -40,14 +47,17 @@ export function createNativeResourcePlane<T>(
   channelId: string,
   logger: Logger,
 ): NativeResourcePlane<T> | undefined {
-  const createPrivateChannel = native.fdc3.createPrivateChannel?.bind(native.fdc3);
-  if (!createPrivateChannel) {
+  if (!native.fdc3.createPrivateChannel) {
     logger.warn('native fabric cannot mint PrivateChannels — resource stays on the bus plane', { channelId });
     return undefined;
   }
 
   const log = logger.child({ channelId, plane: 'native-resource' });
   const intent = resourceStreamIntent(channelId);
+
+  // The fabric is a moving target (see `Interop.native`), so `wire` and `broadcast` read it
+  // through this binding rather than closing over the handle they were built with.
+  let fabric = native;
 
   const live = new Set<Fdc3PrivateChannel>();
   // PCs currently contributing a unit of demand (an active context listener). Tracked
@@ -60,8 +70,8 @@ export function createNativeResourcePlane<T>(
   const recount = (): void => emit?.(listening.size);
 
   const wire = (): Promise<Fdc3Listener> => {
-    const listenerPromise = native.fdc3.addIntentListener(intent, async () => {
-      const pc = await createPrivateChannel();
+    const listenerPromise = fabric.fdc3.addIntentListener(intent, async () => {
+      const pc = await fabric.fdc3.createPrivateChannel!();
       if (disposed) {
         pc.disconnect?.();
         return pc;
@@ -89,7 +99,23 @@ export function createNativeResourcePlane<T>(
     return listenerPromise;
   };
 
-  const listenerPromise = wire();
+  let listenerPromise = wire();
+
+  /** Drop every PrivateChannel and the intent listener; optionally report the demand collapse. */
+  const releaseFabric = (reportDemand: boolean): void => {
+    for (const pc of live) {
+      try {
+        pc.disconnect?.();
+      } catch {
+        // A PC minted on a fabric that has gone away faults on disconnect; it is already dead.
+      }
+    }
+    live.clear();
+    const hadDemand = listening.size > 0;
+    listening.clear();
+    if (reportDemand && hadDemand) recount();
+    void listenerPromise.then((l) => l.unsubscribe()).catch(() => undefined);
+  };
 
   return {
     demand: {
@@ -112,15 +138,23 @@ export function createNativeResourcePlane<T>(
         }
       }
     },
+    rebind: (next) => {
+      if (disposed) return;
+      // Every PrivateChannel minted on the old fabric died with its provider, and so did the
+      // demand each one represented. Reporting the collapse is what stops the producer; the
+      // router re-raises the stream intent when MCP demand next crosses ≥1, which mints fresh
+      // PCs on the new fabric and drives the count back up.
+      releaseFabric(true);
+      fabric = next;
+      listenerPromise = wire();
+      log.info('native resource plane rebound onto the replacement fabric');
+    },
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      for (const pc of live) pc.disconnect?.();
-      live.clear();
-      listening.clear();
-      // Await the held listener promise, then unsubscribe — swallow errors: teardown must not
-      // throw, and a wire that never resolved has nothing to unsubscribe.
-      void listenerPromise.then((l) => l.unsubscribe()).catch(() => undefined);
+      // Teardown reports nothing: the host is going away with us, so a demand edge on the way
+      // out would only restart a producer nobody is left to consume.
+      releaseFabric(false);
     },
   };
 }

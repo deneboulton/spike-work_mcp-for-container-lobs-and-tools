@@ -441,7 +441,7 @@ recorded with the why). Nothing here is a bug.
 ┌─────────────────────────────  Desktop  ─────────────────────────────┐
 │                                                                     │
 │  ┌───────── OpenFin container ─────────┐   ┌──────  .NET 10  ─────┐ │
-│  │ ┌──────────────┐  ┌──────────────┐  │   │  McpBridge.Server    │ │
+│  │ ┌──────────────┐  ┌──────────────┐  │   │  Platform.Server    │ │
 │  │ │  fx-trader   │  │  fx-sales    │  │   │  ┌────────────────┐  │ │
 │  │ │  (React)     │  │  (stretch)   │  │   │  │ MCP endpoint   │◄─┼─┼── MCP client
 │  │ ├──────────────┤  ├──────────────┤  │   │  │ (streamable    │  │ │   (Claude, etc.)
@@ -472,7 +472,7 @@ owns, refuses, deliberately does not own, and is known to lack — see
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through. One interface, an ASP.NET dependency, and nothing else — so `Mcp.Server` and `Fdc3.Server` implement it without seeing each other. |
 | `dotnet/src/Mcp.Server` | The MCP **front end** as a server library: the dynamic MCP server, `/mcp` endpoint, per-session lifecycle, and `McpSurfaceMap` (the SDK ↔ wire mapping). `AddMcpSurface()`/`IProtocolSurface`. |
 | `dotnet/src/Fdc3.Server` | The FDC3 **front end** as a server library: the `/fdc3` WebSocket endpoint, socket handler and idle-sweep worker. `AddFdc3Surface()`/`IProtocolSurface`. |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core **composition root only**: Kestrel + Serilog, the platform bus (transport selection, dev `/bus` hub, the bridge's seat), the neutral core services both surfaces project, and the health endpoints. Mounts the surfaces; knows how neither is built. |
+| `dotnet/src/Platform.Server` | ASP.NET Core **composition root only**: Kestrel + Serilog, the platform bus (transport selection, dev `/bus` hub, the bridge's seat), the neutral core services both surfaces project, and the health endpoints. Mounts the surfaces; knows how neither is built. |
 | `dotnet/tests/Platform.Core.Tests` | xUnit tests for registry, broker, protocol — cannot see `Mcp.Core`, which is what proves the neutral half stands alone. |
 | `dotnet/tests/Mcp.Core.Tests` | xUnit tests for the MCP projection (catalogs, tasks, elicitation, log routing). |
 | `dotnet/tests/Fdc3.Core.Tests` | xUnit tests for the FDC3 projection (frame codec, connection state machine). Single project reference, same proof as `Platform.Core.Tests`. |
@@ -518,7 +518,7 @@ compile against `Mcp.Core` is a standing proof that the neutral half stands alon
 speak **FDC3 Desktop Agent Bridging** over. It references `Platform.Core` and *only*
 `Platform.Core` — never `Mcp.Core` — which is the whole reason the two-assembly split
 happened before any FDC3 code existed. `Mcp.Core` and `Fdc3.Core` are siblings that meet
-exactly once, in the `McpBridge.Server` composition root. `Fdc3.Core.Tests` carries a single
+exactly once, in the `Platform.Server` composition root. `Fdc3.Core.Tests` carries a single
 project reference for the same reason `Platform.Core.Tests` does.
 
 **"The satellite never speaks FDC3" holds, unamended.** That rule is *directional*: what it
@@ -634,6 +634,112 @@ is a **bridge-side cache invalidated on `connectedAgentsUpdate`, behind the same
 protocol extension**. That seam is deliberately swappable; the reasoning is loud in
 `IntentRequestRouter`'s header and in [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
+### A result type is a declaration, and absence is one too
+
+FDC3 lets a caller narrow discovery by what an intent hands BACK:
+`findIntent(intent, context, resultType)`, filtered against `AppMetadata.resultType` — *"The type
+of output returned for any intent specified during resolution"* (`api.schema.json`). Nothing about
+a handler's *implementation* can supply that. A tool's `output` zod schema is the nearest
+candidate and it is the wrong one: it describes the SHAPE of an answer, while a result type is a
+NAME from a shared context vocabulary — two apps returning different shapes may honestly claim the
+same name, and one app may keep its name across a shape change. Deriving one from the other would
+mean inventing a name (from the tool name, say), and an invented name is a claim no app team ever
+made. So `resultType` is **declared**, as an optional field on the intent binding beside the
+`intent` and input `contextType` it completes: it is the FDC3 half of the contract, and a
+request-bound tool has neither an `AppMetadata` to carry it nor a `findIntent` to be filtered by.
+
+The filter is exact string equality. The spec's own conformance suite settles it — an app
+registered `cTestingIntent(testContextX) => testContextZ` is the only answer to
+`findIntent("cTestingIntent", testContextX, "testContextZ")` (`api/conformance/Intents-Tests.md`)
+— so there is no prefix, case-insensitive or subtype relation to be clever about.
+
+**The load-bearing decision is what an app that declared nothing means.** It means *unknown*, and
+unknown is not a match: such an app is excluded from every result-typed query, though it stays
+fully discoverable when no result type is asked for. The same conformance table says so (its app
+**G**, registered with no result, is excluded from result-typed searches of the intent it shares),
+and it is the honest reading regardless — reading silence as "matches" would hand a caller who
+asked for a chart back an app that may never produce one, which is the failure direction the MUST
+exists to prevent. The visible cost is deliberate: a launchable **latent** has no binding at all,
+so result-typed discovery sees only what is running, and an app team that skips the field is
+invisible to callers who use it. That cost is the incentive to declare it, and it is cheaper than
+a lie.
+
+**Channel result types are refused, not accepted-and-ignored.** FDC3 spells them `"channel"` or
+`"channel<contextType>"` (`api/spec.md`), and the `Channel` arm of `IntentResult` is unimplemented
+here — a handler returns a context or nothing. `CapabilityRegistry` therefore rejects such a
+declaration with a per-item registration error, so an app team learns at registration rather than
+discovering later that nothing ever matched it. The spec's one non-exact filter rule — a
+`"channel"` request MUST also match apps returning `channel<someType>` — is consequently *not*
+coded: it would have no declaration to widen onto. It becomes required the day that arm ships,
+which is the one place this decision is pinned to another.
+
+The same rule runs on both origins. `IntentCatalog` applies it per APP rather than per capability
+group (a group merges same-named tools from several apps, and the field is a per-app claim, so
+answering with the group primary's value would attribute one desk's contract to another), and the
+kernel's `KernelRegistry` applies the identical rule to the container's own half of a container
+app's `findIntent`. A container app and an external agent asking the same question about the same
+desks must get the same answer, or "you cannot tell which plane you are on" stops being true for
+discovery.
+
+### A context is judged by the standard's own schemas, and leniently
+
+A raise carries a context, and until now the only real gate on it was the *target's* registered
+`inputSchema`. That is sound for a container app and vacuous for the two cases that matter most: a
+raise forwarded to a peer agent, and one the container sends outward. Bridging has **no
+`addIntentListener`** — an agent never declares its apps to a bridge — so a remote app's schema is
+not something we could consult even in principle. What is left is the vocabulary both sides already
+share, and the spec asks for exactly that: *"Where this contract is enforceable by schema (for
+example, return object types), the FDC3 API implementation SHOULD enforce compliance and return an
+error if the interface is not met"* (`api/spec.md`).
+
+**The check is the vendored files, not a transcription of them.** `ContextSchemaCatalog` loads the
+standard context schemas out of `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` and
+evaluates against them through `SchemaCheck` — the same evaluator and the same five-violation
+failure vocabulary the MCP surface uses for tool arguments, so a rejection reads the same whichever
+contract broke. They are **embedded resources**, taken straight from the spec tree by the csproj
+rather than copied into the project: the vendored tree stays the single source, and "deployed
+without its schemas" stops being representable — the resources are inside `Fdc3.Core.dll` or the
+build never saw them, with no working directory or publish profile in between. A build glob that
+matched nothing would still yield a valid assembly, so the catalog refuses to construct without
+them and `AddFdc3Surface` builds one eagerly at registration. **Silently validating nothing is the
+one outcome worse than refusing to start**, because every raise would then be waved through by a
+bridge whose docs still claim the check. `api.schema.json` is embedded alongside for a mechanical
+reason: `action.schema.json` references `../api/api.schema.json#/definitions/AppIdentifier`, and
+JsonSchema.Net resolves references while *building* a schema, so its absence is not a narrower
+check but a catalog that will not construct. That eager resolution also dictates the loading shape —
+documents are built on demand through the registry's `Fetch` hook, which resolves out of the
+embedded set and **refuses to fetch anything else**. Every `$id` in the set is a live URL on
+fdc3.finos.org, and the failure being designed away is a missing document quietly becoming a network
+call that validates a raise against whatever the website serves today.
+
+**Leniency is the load-bearing half, and it is the spec's, not a concession.** The base context is
+`"additionalProperties": true`, and the standard is explicit that derived types "define the minimum
+set of fields a context data object of a particular type can be expected to have, but this can
+always be extended with custom fields as appropriate" (`context/spec.md`). So the gate is a floor:
+an `fdc3.instrument` carrying a desk's own annotations passes, and a validator that rejected it
+would break traffic the standard blesses. In the same spirit an **unknown `type` is not an error** —
+the vocabulary is open by design ("For non-standard types… the convention is to prefix them with an
+organization-specific namespace, e.g. `blackrock.fund`") and this container's own desks trade in
+`demo.fx.order` and `gallery.banner`. An unrecognised type degrades to the base schema, which is
+why turning this on was a no-op for every desk in the repo.
+
+**Both origins are gated, and so both gates need to be distinguishable.** A container app's raise
+meets the same rule an external agent's does — consistency is the argument, and the outbound
+direction sharpens it: catching a malformed `fdc3.instrument` at the desk that built it beats a
+peer's refusal relayed back two hops later. Where a container app *is* the target, the two gates
+now stack, and their order is deliberate: the standard-context check is a fact about the **context**
+(is this a well-formed `fdc3.instrument`?), needs no target, and gives the same verdict for every
+candidate, so it runs first; the registered `inputSchema` is a fact about the **app** (does this desk
+accept it?). FDC3 gives both the same error literal — `ResolveError.MalformedContext` is its only
+member for an unusable context — so the distinction lives where it can: gate 1's detail names the
+standard schema, gate 2's names the app, and the log carries both.
+
+One boundary is deliberate. **Results are not gated.** An intent result is the app's own structured
+domain output, delivered as `IntentResult.context` as-is precisely so no desk has to reshape its
+output into a formally-typed FDC3 context; validating results against the standard schemas would
+revoke that, and the contract that *does* govern a result — the registered `outputSchema` — is
+already enforced on the MCP leg.
+
 ### The container as an asker, and the seam that made it possible (Stage 5 batch 3c)
 
 Batch 3 made the bridge a hub that can *initiate* requests to agents; 3c makes the **container**
@@ -718,7 +824,7 @@ retries.
 Bridging is a star with untrusted-ish spokes: loopback is not an authorisation boundary, so any
 process on the desktop can open `/fdc3`, and the bridge's core promise to a well-behaved agent is
 that a badly-behaved one costs it nothing. That promise is asserted rather than assumed, by
-`dotnet/tests/McpBridge.Server.Tests`, which drives the assembled host over its real endpoints with
+`dotnet/tests/Platform.Server.Tests`, which drives the assembled host over its real endpoints with
 several agents connected at once. Four mechanisms carry it, and they are worth naming because each
 fails differently.
 
@@ -823,7 +929,7 @@ foreach (var surface in app.Services.GetServices<IProtocolSurface>())
 ```
 
 This is the same "kept by the compiler, not by convention" instinct as the core split. Before it,
-`McpBridge.Server/Program.cs` held the entire MCP server-builder chain, the FDC3 endpoint, and
+`Platform.Server/Program.cs` held the entire MCP server-builder chain, the FDC3 endpoint, and
 both surfaces' service registrations inline — and Stage 5 batch 2 was about to add substantial
 FDC3 server-side code on top. Extracting first means that code lands in `Fdc3.Server` behind the
 contract rather than in the host to be moved a batch later. What is left in the host is the
@@ -922,6 +1028,7 @@ platform.registerIntentTool({
   output: CreateFxOrderResult,
   intent: 'CreateFxOrder',          // the binding is derived from intent + contextType
   contextType: 'demo.fx.order',
+  resultType: 'demo.fx.orderAck',   // …and the FDC3 type the raise answers WITH
   handler: (input, meta) => { /* … */ },
 });
 
@@ -1065,7 +1172,7 @@ Capabilities leave the surface as deliberately as they join it:
 `ActivitySource`, the tag-key constants both front ends slice by, and the protocol-neutral
 instruments (routing verdicts, dispatch duration, in-flight dispatches). It takes **no
 OpenTelemetry package dependency** — `Meter` and `ActivitySource` are BCL types, and a meter
-nobody listens to does no work. `McpBridge.Server` is the only project that references the OTel
+nobody listens to does no work. `Platform.Server` is the only project that references the OTel
 SDK, and it subscribes **by name**:
 
 ```csharp
@@ -1620,9 +1727,43 @@ surfaced them live in git history):
   transport can set one from what the runtime told it; every transport strips it again on
   `send`. A validated field would be a claim; an unvalidatable one is a fact.
 
+## The broker is an instance, not an address
+
+`fin.Platform.init` does not install "a broker" in the abstract. It delegates to
+`fin.Interop.init`, whose first act is `Channel.create('interop-broker-' + uuid)`
+(`openfin-adapter/src/api/interop/Factory.js`) — so the container's interop broker **is** an
+IAB channel provider, and every `fin.Interop.connectSync(uuid)` an app makes is a channel
+client of that one provider.
+
+The consequence is the whole design here: an app's handle is bound to the provider
+**instance**, not to the uuid it was addressed by. When the kernel's provider window reloads,
+the old provider dies and a new one takes the same name — and every existing client keeps
+accepting calls while delivering nothing. No handler runs, nothing throws, nothing logs, and a
+`getResult()` simply never settles. It is the least diagnosable failure in the system, and it
+has already been mistaken for a product bug once.
+
+Naming the channel is what makes it tractable, because it turns both halves into facts the
+runtime already publishes rather than inferences:
+
+- **Presence** answers *is a broker already installed?* The kernel probes it before calling
+  `init` and refuses loudly — log, activity feed and an unmissable banner — rather than
+  appearing to succeed. The probe is deliberately **tri-state**: "I could not look" is not
+  "nothing is there", because turning an unreadable runtime into `absent` would reintroduce the
+  silent failure at the exact spot meant to end it.
+- **Creation** is the runtime announcing that every client bound to the previous provider is
+  now bound to a corpse. Apps watch for it and re-attach: new handle, intent listeners and
+  resource planes rewired, the emitter's `rebound` event carrying the replacement.
+
+Two properties of the repair are worth stating because they bound what it promises. It is
+**edge-triggered**, so the rebind ladder is bounded rather than infinite — a provider that
+returns later announces itself again and restarts it. And it is **not instantaneous**: a raise
+issued inside the reconnection window still fails, and fails the old silent way. Measured under
+a real container, delivery resumes about four seconds after the reload. That window is why
+CLAUDE.md still says to prefer a freshly launched container for anything you intend to report.
+
 ## Dev & demo flow
 
-1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on
+1. `dotnet run --project dotnet/src/Platform.Server` — MCP endpoint on
    `http://localhost:7346/mcp`, WS bus on `ws://localhost:7346/bus`.
 2. `npm run dev` — fx-trader on Vite (browser dev mode) or launch via OpenFin manifest.
 3. Point an MCP client (Claude Code/Desktop, MCP Inspector) at the streamable HTTP

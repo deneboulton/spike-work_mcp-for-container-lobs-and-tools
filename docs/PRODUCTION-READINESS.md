@@ -41,7 +41,7 @@ asking every connected agent, never registered into `CapabilityRegistry`.
 ### Cross-agent isolation: asserted, with two named gaps
 
 The isolation claim — one hostile or broken agent must not degrade a healthy one — is proven by
-`dotnet/tests/McpBridge.Server.Tests`, which runs the assembled host on `TestServer` and drives it
+`dotnet/tests/Platform.Server.Tests`, which runs the assembled host on `TestServer` and drives it
 with several agents at once. What that suite now establishes, rather than assumes: a healthy agent
 completes discovery and a forwarded raise inside its budget while another floods the bridge; a peer
 that never answers yields partial results at `Fdc3:PeerRequestTimeoutMs` and is named in
@@ -222,7 +222,7 @@ and `fdc3Limits` (frame ceiling, queue depth, both quotas, hop count, every time
 `authRequired` as a posture rather than a credential). Everything here is a bound or a boolean;
 no key material is reported on an unauthenticated endpoint.
 
-Verdicts are asserted in `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs`.
+Verdicts are asserted in `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs`.
 
 - **Demo-grade:** the endpoints are unauthenticated, which is right for loopback and wrong for
   anything else — the body names the topology, the connected agents and every tuned limit.

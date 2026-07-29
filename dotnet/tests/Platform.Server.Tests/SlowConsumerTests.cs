@@ -3,7 +3,7 @@ using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Platform.Core.Diagnostics;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// The slow consumer, at the assembled host.

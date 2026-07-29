@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Net.WebSockets;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// Host shutdown. The claim is not merely that the process exits — it is that shutdown is an

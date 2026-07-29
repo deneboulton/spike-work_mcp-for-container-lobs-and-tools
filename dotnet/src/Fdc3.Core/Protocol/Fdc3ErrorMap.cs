@@ -81,15 +81,33 @@ public static class Fdc3ErrorMap
         // faithful member is that delivery failed / that instance is gone.
         ErrorCodes.Disconnected => afterResolution ? ResultError.NoResultReturned : ResolveError.TargetInstanceUnavailable,
 
-        // UNAUTHORIZED — the genuinely OPEN case (plan "Open questions", Q2). Bridging has no
-        // "refused by policy" member: AgentError.AccessDenied is scoped to getAgent connectivity
-        // (a category error on a bridged response), and neither ResolveError nor BridgingError
-        // carries one. Batch-2 decision, recorded in docs/FDC3-COVERAGE.md: map a post-connection
-        // policy refusal to ResolveError.IntentDeliveryFailed (the delivery was attempted and
-        // refused) — the least-wrong member until the spec grows one. This was pinned to batch 3
-        // originally; batch 3 shipped without forcing it, because the case only becomes reachable
-        // in earnest once remote agents face attested registration, which they still do not. It
-        // stays open in TASKS.md rather than pointing at a batch that has already landed.
+        // UNAUTHORIZED — a POST-CONNECTION policy refusal, and this is the decided answer.
+        //
+        // It is reachable today, which is the fact that makes it decidable: in kernel topology
+        // every bridged raise enters through the kernel's satellite ingress, and IngressGate
+        // refuses one with UNAUTHORIZED ("a policy refusal, not a malformed message"). It does
+        // not wait on attested registration for remote agents.
+        //
+        // Bridging has no "refused by policy" member, and the near-misses are category errors
+        // rather than close calls. The only `AccessDenied` admissible on a bridging response is
+        // ChannelError's, and it is scoped to a different API entirely: "SHOULD be returned when
+        // a request to join a user channel or to a retrieve a Channel object via the
+        // `joinUserChannel` or `getOrCreateChannel` methods of the DesktopAgent (`fdc3`) object
+        // is denied" (api/ref/Errors.md). Nothing was joining a channel. AgentError is scoped to
+        // `getAgent` connectivity for a web app reaching its OWN agent and is not in the closed
+        // union at all, so it cannot travel here even if it fitted.
+        //
+        // So: ResolveError.IntentDeliveryFailed — "Returned if the intent and context could not
+        // be delivered to the selected application or instance, for example because it has not
+        // added an intent handler within a timeout" (ibid.). The "for example" is the point: the
+        // member states the FACT (not delivered) and offers one cause among others rather than
+        // fixing the cause, and a refusal at the ingress is exactly a non-delivery. It says less
+        // than we know, but nothing untrue — which is the bar, since inventing a member or adding
+        // a field breaks every agent that validates its frames.
+        //
+        // The deviation this leaves is recorded in docs/FDC3-COVERAGE.md: a policy refusal is
+        // wire-indistinguishable from a genuine delivery failure. The reason ("ingress rejected:
+        // …") reaches the log and the kernel's own activity feed, and nowhere else.
         ErrorCodes.Unauthorized => ResolveError.IntentDeliveryFailed,
 
         _ => ResolveError.IntentDeliveryFailed,

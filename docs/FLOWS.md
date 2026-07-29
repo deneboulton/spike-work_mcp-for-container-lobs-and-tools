@@ -742,7 +742,7 @@ sequenceDiagram
     E->>W: raiseIntentRequest {intent, context{type,…}, app{appId, desktopAgent}}
     Note over W: bind + CLONE context out of the frame<br/>(the raise runs on a background task)
     W->>C: RaiseAsync(intent, context, app)
-    Note over C: map intent → capability group; check `app` can answer<br/>strip FDC3 `type` → validate body vs registered inputSchema
+    Note over C: gate 1: context vs the STANDARD schema its `type` names<br/>(unknown type → base context.schema.json)<br/>map intent → capability group; check `app` can answer<br/>gate 2: strip FDC3 `type` → validate body vs registered inputSchema
     C->>D: dispatch resolved invocation (type re-stamped from binding)
     W-->>E: raiseIntentResponse {intentResolution: source{appId, instanceId, desktopAgent}}
     Note over E: phase 1 — who took it (early, live provider)
@@ -760,6 +760,12 @@ answers `raiseIntentResponse` with a `ResolveError` (`NoAppsFound`, `TargetAppUn
 `MalformedContext`); a handler failure after resolution answers `raiseIntentResultResponse` with
 a `ResultError` (`IntentHandlerRejected`). `findIntent` / `findIntentsByContext` are plain
 registry reads answered inline — no dispatch.
+
+Both context gates answer with the same `MalformedContext`, since FDC3 has no second member for
+an unusable context; the logged detail distinguishes them (gate 1 names the standard schema,
+gate 2 the app). Gate 1 also runs on the two paths this diagram does not show — a raise forwarded
+to a peer agent, and a container-origin raise leaving for one — where a target's `inputSchema` does
+not exist to consult.
 
 ## FDC3 discovery fan-out + forwarded raise (Stage 5 batch 3 — the multi-agent hub)
 
@@ -839,9 +845,9 @@ sequenceDiagram
     participant BR as Bridge FDC3 surface (RemoteIntentGateway)
     participant Z as Agent zenith
 
-    D->>K: fdc3.findIntent('ViewChart', context)
+    D->>K: fdc3.findIntent('ViewChart', context, resultType?)
     par container half (in-process)
-        K->>REG: liveHandlersOf(intent, contextType)
+        K->>REG: liveHandlersOf(intent, contextType, resultType)
         REG-->>K: [fx-sales@openfin-container]
     and peer half (bus → bridge → fan-out)
         K->>BR: fdc3.remote.findIntent [platform/fdc3/remote]

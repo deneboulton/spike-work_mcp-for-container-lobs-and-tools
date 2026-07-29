@@ -85,7 +85,7 @@ refuses and how it says so, what it deliberately does not own, and its known gap
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through (so the two server libs never reference each other) |
 | `dotnet/src/Mcp.Server` | The MCP front end: dynamic MCP server, `/mcp`, per-session lifecycle, SDK↔wire mapping — `AddMcpSurface()` |
 | `dotnet/src/Fdc3.Server` | The FDC3 front end: `/fdc3` WebSocket, socket handler, idle sweep — `AddFdc3Surface()` |
-| `dotnet/src/McpBridge.Server` | ASP.NET Core composition root: Kestrel + Serilog, the platform bus (dev hub at `/bus`), neutral core services, health endpoints — mounts the surfaces |
+| `dotnet/src/Platform.Server` | ASP.NET Core composition root: Kestrel + Serilog, the platform bus (dev hub at `/bus`), neutral core services, health endpoints — mounts the surfaces |
 | `dotnet/tests` | xUnit suite (TS↔C# wire parity, bus semantics, registry TTL, tool routing, delegated trust, resource lifecycle) |
 | `manifests/` | OpenFin application manifests (fx-trader, platform-kernel, interop-router) |
 
@@ -221,13 +221,19 @@ const agent = new Fdc3Agent({ url: 'ws://localhost:7346/fdc3', requestedName: 'a
 await agent.connect(); // bridge speaks first (hello) → handshake → bridge assigns the name
 
 // discover: who can resolve this intent?
-const appIntent = await agent.findIntent('CreateFxOrder', { type: 'fdc3.fx.order' });
-//   → { intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId, desktopAgent: 'openfin-container' }, …] }
+const appIntent = await agent.findIntent('CreateFxOrder', { type: 'demo.fx.order' });
+//   → { intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId,
+//        desktopAgent: 'openfin-container', resultType: 'demo.fx.orderAck' }, …] }
+
+// …and you can narrow by what comes BACK. `resultType` is declared by the app team on the
+// intent binding, so this returns only desks that say they answer with an order ack — and
+// an app that declared nothing is excluded rather than assumed to match.
+await agent.findIntent('CreateFxOrder', { type: 'demo.fx.order' }, 'demo.fx.orderAck');
 
 // raise (pre-targeted — bridged raises always name the app), two-phase:
 const { resolution, result } = await agent.raiseIntent(
   'CreateFxOrder',
-  { type: 'fdc3.fx.order', symbol: 'EURUSD', side: 'BUY', quantity: 5_000_000 },
+  { type: 'demo.fx.order', pair: 'EURUSD', side: 'BUY', notional: 5_000_000 },
   { appId: 'fx-trader', desktopAgent: 'openfin-container' },
   (r) => console.log('taken by', r.source.instanceId), // phase 1: IntentResolution
 );
@@ -486,7 +492,7 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm test` / `dotnet test dotnet` | 201 vitest passed + 15 skipped (the live runs) / 314 xunit + 1 skipped |
+| `npm test` / `dotnet test dotnet` | 222 vitest passed + 15 skipped (the live runs) / 349 xunit + 1 skipped |
 
 ### Seeing the numbers (metrics and traces)
 
@@ -524,7 +530,7 @@ npm run openfin                # launches fx-trader
 
 # kernel topology
 npm run dev:apps
-dotnet run --project dotnet/src/McpBridge.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel
+dotnet run --project dotnet/src/Platform.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel
 npm run openfin:kernel         # launches kernel, router, then fx-trader
 ```
 

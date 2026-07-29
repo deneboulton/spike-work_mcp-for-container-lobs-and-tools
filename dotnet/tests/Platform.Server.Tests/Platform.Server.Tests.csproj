@@ -27,7 +27,7 @@
        of the assembly and of nothing below it. Every other test project still proves its layer
        stands alone; this one proves they stand together. -->
   <ItemGroup>
-    <ProjectReference Include="..\..\src\McpBridge.Server\McpBridge.Server.csproj" />
+    <ProjectReference Include="..\..\src\Platform.Server\Platform.Server.csproj" />
   </ItemGroup>
 
 </Project>

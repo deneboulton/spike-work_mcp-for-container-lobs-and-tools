@@ -3,7 +3,7 @@ using System.Text.Json;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Time.Testing;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// The per-agent quotas, at the assembled host — the batch-4b isolation claim extended from

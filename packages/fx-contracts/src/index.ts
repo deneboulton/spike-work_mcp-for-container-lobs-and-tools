@@ -46,3 +46,20 @@ export const CreateFxOrderResult = z.object({
   rate: z.number().positive().optional(),
 });
 export type CreateFxOrderResult = z.infer<typeof CreateFxOrderResult>;
+
+/**
+ * The FDC3 result type both desks declare for `CreateFxOrder` — "the type of output returned for
+ * any intent specified during resolution" (FDC3 `api.schema.json`), which is what a
+ * `findIntent('CreateFxOrder', context, 'demo.fx.orderAck')` filters on.
+ *
+ * It belongs in this package for reason (b) above, sharpened: the two desks answer ONE merged
+ * tool, so they must advertise ONE result type or a caller filtering by it would see the desks
+ * disagree about a contract they share. And it is a NAME, deliberately separate from the shape
+ * `CreateFxOrderResult` describes — a result type is a vocabulary entry callers match on, not a
+ * schema, which is why it cannot be derived from the zod object and is declared here instead.
+ *
+ * It reads `orderAck`, not `order`: what comes back is an acknowledgement of an order (an id, a
+ * lifecycle status, a desk message), never the `demo.fx.order` a desk was handed. That distance
+ * between the input context type and the result type is the whole point of the field.
+ */
+export const CREATE_FX_ORDER_RESULT_TYPE = 'demo.fx.orderAck';

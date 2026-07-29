@@ -120,6 +120,69 @@ public class CapabilityRegistryTests
         Assert.Single(live.Tools); // only the valid tool survived
     }
 
+    [Theory]
+    [InlineData("channel")]
+    [InlineData("channel<fdc3.instrument>")]
+    public void An_intent_binding_declaring_a_channel_result_type_is_refused(string resultType)
+    {
+        // FDC3 spells a channel result "channel" or "channel<contextType>"
+        // (spec/fdc3/v2.2.3/website/docs/api/spec.md). The Channel arm of IntentResult is
+        // unimplemented here — a handler returns a context or nothing — so the declaration is
+        // refused at registration rather than accepted and silently unmatchable, which would
+        // leave a desk believing it is discoverable when nothing can ever match it.
+        var registry = NewRegistry();
+        var registration = FxTraderRegistration() with
+        {
+            Tools =
+            [
+                new ToolDefinition
+                {
+                    Name = "stream-quotes",
+                    Description = "x",
+                    InputSchema = JsonOf("""{ "type": "object" }"""),
+                    Binding = new ToolBinding { Type = "intent", Intent = "QuoteStream", ContextType = "demo.x", ResultType = resultType },
+                },
+            ],
+        };
+
+        var ack = registry.Register(registration, "session-1");
+
+        Assert.False(ack.Accepted);
+        Assert.False(Assert.Single(ack.Tools).Accepted);
+        Assert.Contains("channel result types are not supported", Assert.Single(ack.Tools).Error);
+        Assert.Empty(Assert.Single(registry.LiveByApp()).Tools);
+    }
+
+    [Fact]
+    public void An_intent_binding_may_declare_a_context_type_name_as_its_result_type()
+    {
+        var registry = NewRegistry();
+        var registration = FxTraderRegistration() with
+        {
+            Tools =
+            [
+                new ToolDefinition
+                {
+                    Name = "create-fx-order",
+                    Description = "x",
+                    InputSchema = JsonOf("""{ "type": "object" }"""),
+                    Binding = new ToolBinding
+                    {
+                        Type = "intent",
+                        Intent = "CreateFxOrder",
+                        ContextType = "demo.fx.order",
+                        ResultType = "demo.fx.orderAck",
+                    },
+                },
+            ],
+        };
+
+        var ack = registry.Register(registration, "session-1");
+
+        Assert.True(ack.Accepted);
+        Assert.Equal("demo.fx.orderAck", Assert.Single(Assert.Single(registry.LiveByApp()).Tools).Binding.ResultType);
+    }
+
     [Fact]
     public void Registration_is_idempotent_per_instance()
     {

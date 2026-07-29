@@ -103,7 +103,7 @@ exactly the smell that split removed.
 
 ```mermaid
 graph TB
-    HOST["McpBridge.Server (host)<br/>one process · one bus seat · composition root"]
+    HOST["Platform.Server (host)<br/>one process · one bus seat · composition root"]
 
     subgraph neutral["Platform.Core — protocol-neutral, no FDC3, no MCP"]
         N1["Bus · Protocol · Envelope"]
@@ -136,7 +136,7 @@ graph TB
         EXT["External FDC3 app<br/>(other team, other process/host)"]
     end
 
-    subgraph bridge["McpBridge.Server — one host, one bus seat"]
+    subgraph bridge["Platform.Server — one host, one bus seat"]
         MCP["MCP surface<br/>(streamable HTTP /mcp)"]
         FDC3["FDC3 surface (NEW)<br/>(WebSocket /fdc3)"]
         CAT["ToolCatalog — Mcp.Core<br/>(MCP projection)"]

@@ -5,7 +5,7 @@ import type { OrderStatus } from '@demo/fx-contracts';
 // output shape and status vocabulary from one place. The *input* schema below
 // stays app-local on purpose — each desk owns its own booking contract — but the
 // output shape and statuses are a shared domain vocabulary (see @demo/fx-contracts).
-export { CreateFxOrderResult, OrderStatus } from '@demo/fx-contracts';
+export { CREATE_FX_ORDER_RESULT_TYPE, CreateFxOrderResult, OrderStatus } from '@demo/fx-contracts';
 
 /** Context type carried by the CreateFxOrder intent. */
 export const FX_ORDER_CONTEXT_TYPE = 'demo.fx.order';

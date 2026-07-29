@@ -39,6 +39,19 @@ body {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
+/* A whole-width alarm, not a chip: the condition it reports (a reloaded kernel window whose
+   broker is a corpse) is otherwise completely silent, so it is styled to be impossible to
+   scroll past rather than to sit politely in the status row. */
+.banner {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px; line-height: 1.5;
+}
+.banner strong { font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; }
+.banner.bad { background: rgba(255, 92, 92, 0.12); border-bottom-color: var(--bad); color: var(--text); }
+.banner.bad strong { color: var(--bad); }
+
 .masthead h1 { font-size: 15px; font-weight: 600; letter-spacing: 0.14em; }
 .masthead h1 .accent { color: var(--accent); }
 .masthead .spacer { flex: 1; }

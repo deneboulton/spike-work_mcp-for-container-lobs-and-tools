@@ -16,6 +16,8 @@ import {
   SAMPLING_CREATE_MESSAGE_TYPE,
   SamplingCreateMessageSchema,
   SamplingResultSchema,
+  isChannelResultType,
+  resultTypeMatches,
 } from '../src/index.js';
 
 /**
@@ -78,6 +80,83 @@ describe('tool annotations + icons on the registration wire', () => {
     };
     const parsed = CapabilityRegistrationSchema.parse(registration);
     expect(parsed.tools[0]?.annotations?.readOnlyHint).toBe(true);
+  });
+});
+
+/**
+ * The intent binding's declared `resultType` — the field FDC3's `AppMetadata.resultType` is
+ * populated from, and the one a result-typed `findIntent` filters on. These lock the TS half of
+ * the wire; `ProtocolJsonTests.Parses_a_ts_registration_whose_intent_binding_declares_a_result_type`
+ * and `…serializes_to_the_ts_wire_shape` lock the C# half against the same shapes.
+ */
+describe('intent binding resultType', () => {
+  const intentTool = {
+    name: 'create-fx-order',
+    description: 'Populate the ticket',
+    inputSchema: { type: 'object' },
+    binding: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order' },
+  };
+
+  it('carries a declared result type distinct from the input context type', () => {
+    const parsed = ToolDefinitionSchema.parse({
+      ...intentTool,
+      binding: { ...intentTool.binding, resultType: 'demo.fx.orderAck' },
+    });
+    expect(parsed.binding).toMatchObject({ contextType: 'demo.fx.order', resultType: 'demo.fx.orderAck' });
+  });
+
+  it('leaves it undefined when the app declares none (absence is a claim, not a default)', () => {
+    const parsed = ToolDefinitionSchema.parse(intentTool);
+    expect(parsed.binding.type === 'intent' && parsed.binding.resultType).toBeUndefined();
+  });
+
+  // FDC3 spells a channel result "channel" or "channel<contextType>"
+  // (spec/fdc3/v2.2.3/website/docs/api/spec.md). The Channel arm of IntentResult is
+  // unimplemented here, so the declaration is refused at the wire rather than accepted and left
+  // permanently unmatchable.
+  it.each(['channel', 'channel<fdc3.instrument>'])('rejects the channel result type %s', (resultType) => {
+    expect(() =>
+      ToolDefinitionSchema.parse({ ...intentTool, binding: { ...intentTool.binding, resultType } }),
+    ).toThrow();
+  });
+
+  it('rejects an empty result type (declaring nothing is done by omission)', () => {
+    expect(() =>
+      ToolDefinitionSchema.parse({ ...intentTool, binding: { ...intentTool.binding, resultType: '' } }),
+    ).toThrow();
+  });
+
+  it('has no place on a request binding — only an intent is discovered by result type', () => {
+    const parsed = ToolDefinitionSchema.parse({
+      ...intentTool,
+      binding: { type: 'request', topic: 'platform/tools/fx-trader/get-fx-quote', resultType: 'demo.fx.orderAck' },
+    });
+    expect(parsed.binding).not.toHaveProperty('resultType');
+  });
+});
+
+describe('resultTypeMatches (the FDC3 filter rule, shared by every TS producer of AppMetadata)', () => {
+  it('returns everything when no result type is requested', () => {
+    expect(resultTypeMatches(undefined, undefined)).toBe(true);
+    expect(resultTypeMatches('demo.fx.orderAck', undefined)).toBe(true);
+  });
+
+  it('matches an exact declared type and nothing else', () => {
+    expect(resultTypeMatches('demo.fx.orderAck', 'demo.fx.orderAck')).toBe(true);
+    expect(resultTypeMatches('demo.fx.orderAck', 'demo.fx.order')).toBe(false);
+    expect(resultTypeMatches('demo.fx.orderAck', 'DEMO.FX.ORDERACK')).toBe(false);
+  });
+
+  it('excludes an app that declared nothing — unknown is not a match', () => {
+    expect(resultTypeMatches(undefined, 'demo.fx.orderAck')).toBe(false);
+  });
+
+  it('matches no app for a channel request, since no binding can declare one', () => {
+    expect(resultTypeMatches('demo.fx.orderAck', 'channel')).toBe(false);
+    expect(resultTypeMatches(undefined, 'channel<demo.fx.orderAck>')).toBe(false);
+    expect(isChannelResultType('channel')).toBe(true);
+    expect(isChannelResultType('channel<fdc3.instrument>')).toBe(true);
+    expect(isChannelResultType('fdc3.instrument')).toBe(false);
   });
 });
 

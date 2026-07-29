@@ -48,6 +48,7 @@ the same rule the audience docs already follow.
 | Provider resolution verdicts (ambiguous, target not found) | `Platform.Core` (`ProviderResolver`) |
 | Ambiguity *policy* and the `targetAppId` convention | `Mcp.Core` (`ToolCatalog`) |
 | JSON Schema validation of arguments and results | `Platform.Core` (`SchemaCheck`) |
+| The FDC3 standard context schemas, and validating a context against them | `Fdc3.Core` (`ContextSchemaCatalog`) |
 | Invocation delivery, and the only thing topology changes | `Platform.Core` (`IInvocationDispatcher`) |
 | MCP tasks, retention, deferred results | `Mcp.Core` (`TaskStore`) |
 | Resource templates and the spec-fixed 100-value completion cap | `Mcp.Core` (`ResourceTemplateCatalog`) |
@@ -55,7 +56,7 @@ the same rule the audience docs already follow.
 | Asking a human (elicitation) | seam in `Platform.Core`, implementation in `Mcp.Server` |
 | MCP sessions, listChanged, the logging channel | `Mcp.Server` |
 | The readiness *contract* | `Platform.Hosting` (`IProtocolSurface`, `SurfaceReadiness`) |
-| The readiness *verdict*, `/readyz`, `/healthz` | `McpBridge.Server` |
+| The readiness *verdict*, `/readyz`, `/healthz` | `Platform.Server` |
 | FDC3 error literals (the closed 24-member union) | `Fdc3.Core` (`ResponseErrorDetail`) |
 | Agent naming, reserved names, duplicate-name policy | `Fdc3.Core` (`AgentNames`) |
 | Agent connection state machine, degradation, drain | `Fdc3.Core` (`AgentSession`) |
@@ -65,7 +66,7 @@ the same rule the audience docs already follow.
 | The container as an asker (remote intents) | `Fdc3.Core` (`RemoteIntentCoordinator`, `RemoteIntentGateway`) |
 | Defensive binding of untrusted frames | `Fdc3.Core` (`Fdc3Json.TryBind`) |
 | The `/fdc3` endpoint, agent sweep | `Fdc3.Server` |
-| Composition root, OpenFin transport, dev `/bus` hub, telemetry export | `McpBridge.Server` |
+| Composition root, OpenFin transport, dev `/bus` hub, telemetry export | `Platform.Server` |
 | Metrics and spans (the instruments themselves) | `Platform.Core` + `Fdc3.Core` diagnostics |
 | Every message shape as zod | `@platform/interop` |
 | Registration aggregation, satellite ingress | `@platform/kernel` |
@@ -97,7 +98,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - `CapabilityRegistry` (`ICapabilityRegistry`) — live registrations keyed by `instanceId`; per-item validation, idempotent upsert, `Changed`/`Lifecycle` events, TTL `Sweep`, `LiveByApp()` (newest instance per appId wins)
 - `LaunchDirectory` (`ILaunchDirectory`) — launchable *hints* (`LaunchableApp`: appId, title, intents, icons) pushed by `kernel.registry`. Deliberately a separate store from the registry: hints, never contracts
 - `ProviderResolver` (`IProviderResolver`) — the routing rules: `Groups()` (capability name → live providers ordered by appId + latents), and `Resolve(name, arguments, targetAppId)` returning the closed `ProviderResolution` hierarchy (`Resolved`, `Ambiguous`, `NotFound`, `TargetNotFound`, `ValidationFailed`)
-- `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations
+- `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations. Two overloads: a `JsonElement` schema (parsed per call, for a schema an app registered) and an already-built `JsonSchema` with optional `EvaluationOptions`, for a fixed schema set whose documents `$ref` each other — that second form is how a front end validates against a *standard* vocabulary without a second evaluator or a second style of violation message. It names no protocol either way
 - `IInvocationDispatcher` + `ResolvedInvocation` — the delivery seam; `DirectInvocationDispatcher` (app-direct) and `KernelIngressDispatcher` (kernel, deadline + 500ms `OuterGrace`)
 - `ControlPlane` (`IControlPlane`) — registration/heartbeat/unregister/`task.complete`/`kernel.registry` handling, `bridge.hello` announcement, `bridge.resync` for unknown heartbeats, and the app-direct↔kernel trust rule
 - `ResourceCoordinator` (`IResourceCoordinator`) — MCP resource semantics over channels: subscriber sets per channel, `channel.listeners` publishing, `channel.data` caching, `channel.snapshot` reads with cache fallback, provider-loss reconciliation, `DropSession`
@@ -113,6 +114,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 
 - Tool name not matching `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`, blank description, non-object `inputSchema`, `inputSchema` whose `type` is not `"object"` → per-item `RegistrationItemResult { Accepted = false, Error }` in the ack; the item is stripped from the stored registration and a warning logged
 - Intent binding without `intent` or without `contextType`; request binding without `topic`; any other binding type → `"unknown binding type '<x>'"` in the same per-item ack
+- Intent binding whose optional `resultType` is blank or names a CHANNEL (`"channel"`, `"channel<type>"`) → `"intent binding resultType must be a context type name; channel result types are not supported"` in the same per-item ack. The `Channel` arm of FDC3's `IntentResult` is unimplemented, so the declaration is refused at registration rather than accepted and left permanently unmatchable
 - Resource without a valid absolute URI, without a name, or with a binding type other than `"channel"`/no `channelId` → per-item ack error
 - Resource template without a `{variable}`, without a name, or without a `readTopic` → **stripped and logged only**; `RegistrationAck` has no per-template item list, so the client learns only that `Accepted` went false
 - Registration whose identity ≠ envelope source (app-direct) → `PlatformBusException(VALIDATION_FAILED, "registration identity (…) must match envelope source (…)")` back as an `error` envelope
@@ -123,7 +125,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - Malformed `capabilities.register` payload → `PlatformBusException(PROTOCOL_ERROR, "malformed capabilities.register payload")`
 - Malformed `sampling.createMessage` / empty messages → `PlatformBusException(PROTOCOL_ERROR, "malformed sampling.createMessage payload")`
 - Sampling with no capable client → `PlatformBusException(NO_HANDLER, "no connected agent client supports sampling — …")`; sampling past `SamplingTimeoutMs` → `TIMEOUT`
-- Arguments failing the provider's registered `inputSchema` → `ProviderResolution.ValidationFailed(detail)`, detail capped at five violations (or the literal `"does not match the registered schema"` when the evaluator produced no per-node errors); an unusable registered schema → `"registered schema is unusable: …"`
+- Arguments failing the provider's registered `inputSchema` → `ProviderResolution.ValidationFailed(detail)`, detail capped at five violations (or the literal `"does not match the schema"` when the evaluator produced no per-node errors); an unusable registered schema → `"registered schema is unusable: …"`
 - Several candidates and no `targetAppId` → `ProviderResolution.Ambiguous`; a named target that is neither live nor launchable → `TargetNotFound` **with** the candidate list
 - Intent dispatch to a launch target under app-direct → `PlatformBusException(NO_HANDLER, "'<app>' is not running, and launching apps requires the kernel topology")`
 - Any binding type other than `intent`/`request` at dispatch → `PlatformBusException(INTERNAL, "unsupported binding '<x>'")`
@@ -142,8 +144,8 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - FDC3 vocabulary of any kind, including the error literals → `Fdc3.Core`
 - Which client answers a sampling request, and how elicitation is phrased → `Mcp.Server` (`McpSamplingBroker`, `McpElicitationGate`) behind the two seams above
 - The `targetAppId` argument convention, merged tool descriptions, ambiguity *policy* → `Mcp.Core.ToolCatalog`; the resolver returns a verdict and stops
-- Any OpenTelemetry SDK dependency — instruments are BCL `Meter`/`ActivitySource`; subscription is `McpBridge.Server`'s
-- The OpenFin transport implementation and the dev `/bus` endpoint → `McpBridge.Server` (`OpenFinTransport`, `WebSocketHubHandler`)
+- Any OpenTelemetry SDK dependency — instruments are BCL `Meter`/`ActivitySource`; subscription is `Platform.Server`'s
+- The OpenFin transport implementation and the dev `/bus` endpoint → `Platform.Server` (`OpenFinTransport`, `WebSocketHubHandler`)
 - ASP.NET types of any kind, including `IProtocolSurface` → `Platform.Hosting`
 
 **Gaps and deviations**
@@ -177,9 +179,9 @@ referencing each other.
 
 **Does not own**
 
-- Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `McpBridge.Server`'s `/readyz`
+- Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `Platform.Server`'s `/readyz`
 - Any surface's readiness keys or their meaning → each surface (`mcpSessions`/`mcpLimits`, `fdc3Agents`/`fdc3Limits`)
-- The host's own neutral readiness inputs (draining, bus connectivity) → `McpBridge.Server`
+- The host's own neutral readiness inputs (draining, bus connectivity) → `Platform.Server`
 
 **Gaps and deviations**
 
@@ -187,7 +189,7 @@ referencing each other.
 - The dictionary is untyped `object?`, so a surface writing a non-serialisable value fails at response time rather than at compile time
 - There is no ordering contract between surfaces beyond DI registration order
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` (the verdicts, including the draining one, which exists as a seam precisely so it can be substituted in a test host).
+**Proven by** — `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` (the verdicts, including the draining one, which exists as a seam precisely so it can be substituted in a test host).
 
 ### Mcp.Core
 
@@ -300,14 +302,14 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 - The SDK's own task augmentation is bypassed entirely — it keys on `RequestContext.MatchedPrimitive`, which a fully dynamic surface never has
 - `McpProgressRelay` narrows our `double` progress to the SDK's `float` (lossless in practice, since the counter is a small monotonic integer)
 
-**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
 
 ### Fdc3.Core
 
 `dotnet/src/Fdc3.Core` — the FDC3 Desktop Agent Bridging projection: the connection state machine,
 agent naming, per-agent quotas, the spec-shaped records, the frame codec, the error vocabulary, the
-intent catalog and router, the peer broker, the loop guard, and the container-origin remote-intent
-path. It references `Platform.Core` and **only** `Platform.Core` — the sibling of `Mcp.Core`, never a
+standard context schemas, the intent catalog and router, the peer broker, the loop guard, and the
+container-origin remote-intent path. It references `Platform.Core` and **only** `Platform.Core` — the sibling of `Mcp.Core`, never a
 consumer of it. Bridging is `@experimental`, so every spec-shaped type lives inside this assembly and
 nothing outside may depend on a bridging message shape.
 
@@ -326,7 +328,8 @@ nothing outside may depend on a bridging message shape.
 - `ResolveError` / `ResultError` / `BridgingError` — the literal constants; `Fdc3ErrorMap` — the **phase-split** mapping from a `ProviderResolution` or a `PlatformBusException` to a literal
 - Spec-shaped records: `ConnectionStepTypes` + `HelloMessage`/`HandshakeMessage`/`AuthenticationFailedMessage`/`ConnectedAgentsUpdateMessage`; `AgentRequestMessage`/`BridgeRequestMessage`/`AgentResponseMessage`/`BridgeResponseMessage`/`AgentErrorResponseMessage`/`BridgeErrorResponseMessage` and their metas; `AppIdentifier`, `DesktopAgentIdentifier`, `BridgeParticipantIdentifier`, `DesktopAgentImplementationMetadata`; `IntentMessageTypes`, `AppIntent`, `AppMetadata`, `IntentMetadata`, `IntentResolution`, `IntentResult`
 - `ChannelsState.Snapshot` — step 5's merge ("existing state takes precedence"; unknown context types appended, never reordered) and step 7's discard when the last agent leaves
-- `IntentCatalog` (`IIntentCatalog`) — the FDC3 projection over the same `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses: `FindIntent`, `FindIntentsByContext`, `RaiseAsync` returning `RaiseOutcome.Accepted`/`Failed`. The `type`-strip-then-restamp symmetry that makes an FDC3 raise byte-identical to an MCP `tools/call`
+- `ContextSchemaCatalog` — the FDC3 **standard context schemas**, embedded from `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` (plus `api/api.schema.json`, which `action.schema.json` references) and evaluated through `Platform.Core`'s `SchemaCheck`. `Validate(context)` → null or a detail; `IsStandardType`; `StandardTypes`. Cross-file `$ref`s resolve out of a **private** registry whose `Fetch` refuses the network, and the constructor **throws** if the resources are absent, so `AddFdc3Surface`'s eager construction makes a schema-less deployment a startup failure rather than a silent no-op
+- `IntentCatalog` (`IIntentCatalog`) — the FDC3 projection over the same `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses: `FindIntent`, `FindIntentsByContext`, `RaiseAsync` returning `RaiseOutcome.Accepted`/`Failed`. The `type`-strip-then-restamp symmetry that makes an FDC3 raise byte-identical to an MCP `tools/call`, and the two ordered context gates (standard schema, then the target's `inputSchema`)
 - `IntentRequestRouter` (`IIntentRequestRouter`) — the socket-origin wire face: quota admission, clone-then-background, local raise vs. forward, `SocketRelay` writing both spec phases back down the origin socket, `SendCollated`/`SendRaw`/`SendError`
 - `PeerIntentBroker` (`IPeerIntentBroker`) + `PeerAsk` + `IRaiseRelay` + `IntentCollation` — one fan-out and one forwarded-raise implementation shared by both origins; `Stamp` (the bridge, not the peer, adds `desktopAgent`)
 - `RaiseLoopGuard` (`IRaiseLoopGuard`) — the in-process re-entrancy guard keyed on the **(agent, app) pair**, counted so concurrent raises of the same pair do not clear each other
@@ -352,15 +355,17 @@ nothing outside may depend on a bridging message shape.
 - Quota exceeded → `bridgeErrorResponse` on the matching response type quoting the `requestUuid`, carrying `ResolveError.ResolverUnavailable`; the agent stays connected. **With no `requestUuid` there is nowhere to answer, so the request is silently dropped** (still counted)
 - Malformed `findIntentRequest` / `findIntentsByContextRequest` / `raiseIntentRequest` (including a missing `app.appId`) → `BridgingError.MalformedMessage` on the matching response type
 - Context that is not an object with a non-empty string `type` → `ResolveError.MalformedContext`
-- No app registers the intent → `ResolveError.NoAppsFound`; the intent exists but not at the named app → `ResolveError.TargetAppUnavailable`; arguments failing the target's `inputSchema` → `ResolveError.MalformedContext`
-- Dispatch failures, phase-split: `HANDLER_ERROR` → `ResultError.IntentHandlerRejected`; `TIMEOUT` → `ResolveError.IntentDeliveryFailed` before resolution, `ResultError.NoResultReturned` after; `NO_HANDLER` → `IntentDeliveryFailed`; `DISCONNECTED` → `TargetInstanceUnavailable` / `NoResultReturned`; `UNAUTHORIZED` → `IntentDeliveryFailed` (the open case)
+- A context whose `type` names a **standard** FDC3 type and does not satisfy that type's schema (e.g. an `fdc3.instrument` with no `id`) → `ResolveError.MalformedContext`, detail `"not a valid \`fdc3.instrument\`: …"`. Applied on **every** raise origin — container-targeted, forwarded to a peer, and container-origin outbound. An **unknown** type is not an error: it degrades to the base `context.schema.json`, and **extra fields are always accepted** (the base context is `"additionalProperties": true`). Results are not validated against these schemas at all
+- No app registers the intent → `ResolveError.NoAppsFound`; the intent exists but not at the named app → `ResolveError.TargetAppUnavailable`; arguments failing the target's `inputSchema` → `ResolveError.MalformedContext`, detail `"'<appId>' does not accept this context: …"` — the same literal as the standard-context refusal above, told apart by that detail
+- Dispatch failures, phase-split: `HANDLER_ERROR` → `ResultError.IntentHandlerRejected`; `TIMEOUT` → `ResolveError.IntentDeliveryFailed` before resolution, `ResultError.NoResultReturned` after; `NO_HANDLER` → `IntentDeliveryFailed`; `DISCONNECTED` → `TargetInstanceUnavailable` / `NoResultReturned`; `UNAUTHORIZED` (a policy refusal, reachable via the kernel ingress gate) → `IntentDeliveryFailed`
 - A raise naming an unknown `desktopAgent` → `ResolveError.DesktopAgentNotFound`; an agent raising at itself through the bridge → `ResolveError.TargetAppUnavailable`, `"an agent cannot raise at itself through the bridge"`
 - Container-origin raise naming no agent or the container's own → `ResolveError.TargetAppUnavailable`; route at `MaxRemoteHops` or a target already on the route → `ResolveError.IntentDeliveryFailed`; a raise that would re-enter an in-flight inbound raise → `IntentDeliveryFailed`, `"… refusing to close the loop"`
 - A peer that answers nothing inside `PeerRequestTimeoutMs` → an `errorSource` with `BridgingError.ResponseToBridgeTimedOut`; a peer whose queue was full → the same wire literal but a different log line and `PeerFailureReasons.QueueFull`; a peer whose success payload will not bind → `BridgingError.MalformedMessage`; a peer's own error literal is carried through, **sanitised** through `FromPeer` with `IntentDeliveryFailed` as the fallback
 - A target agent's malformed `intentResolution`/`intentResult` on a forwarded raise → `BridgingError.MalformedMessage` to the origin with the responder recorded as the error source, rather than relaying the bad frame
 - A target that dies mid-raise → `FailAllPending` fails every waiter immediately with `BridgingError.AgentDisconnected`, ahead of any timer
 - An internal exception in a background handler → `ResolveError.ResolverUnavailable`, `"internal error"` — **the same literal a quota refusal uses**, so an agent cannot tell them apart
-- Any `findIntent`/`findIntentsByContext` carrying a non-empty `resultType` → **no container app matches at all** (`ResultTypeExcludesEverything`), because no registration declares an output type and the spec's filter is a MUST
+- A result-typed `findIntent`/`findIntentsByContext` → every app whose intent binding did not declare that **exact** result type is dropped (`MatchesResultType`), including every app that declared none and every launchable latent (which has no binding to declare one). An intent left with no candidates is omitted entirely rather than answered with an empty app list, so the by-context form agrees with `findIntent`'s `NoAppsFound`
+- A `channel` / `channel<type>` result-type query → matches nothing, because `CapabilityRegistry` refuses such a declaration outright; the spec's widening rule (a `"channel"` request must also match `channel<type>` apps) is not coded, having nothing to widen onto
 
 **Does not own**
 
@@ -375,19 +380,20 @@ nothing outside may depend on a bridging message shape.
 **Gaps and deviations**
 
 - A quota refusal is **wire-indistinguishable** from the internal-error path: FDC3 has no "rate limited" member, so both send `ResolveError.ResolverUnavailable`. The distinguishing detail lives in a WARNING log and in `mcpbridge.fdc3.requests.rejected{reason}`
-- A post-connection policy refusal (`UNAUTHORIZED`) has no clean member and maps to `ResolveError.IntentDeliveryFailed` — still open
+- A post-connection policy refusal (`UNAUTHORIZED`) is wire-indistinguishable from a genuine delivery failure: bridging has no "refused by policy" member, so both are `ResolveError.IntentDeliveryFailed` and only the log says which. (`ChannelError.AccessDenied` is scoped to `joinUserChannel`/`getOrCreateChannel`; `AgentError` is not in the closed union.)
 - A repeated agent-supplied `requestUuid` is dispatched twice — a caller-facing idempotency gap, unfixable cleanly because FDC3 has no "duplicate request" member
 - The rate window is **fixed, not sliding**: an agent can send up to 2× the ceiling across a window boundary
 - Recovery from `Degraded` on an inbound frame proves the peer is *talking*, not *listening*. A peer whose bytes the OS accepts but whose process never reads them flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal at this layer closes it
 - `route`-based loop protection cannot cross a socket (bridging frames are spec-fixed), so a cycle through two cooperating peer agents is bounded only by the per-agent quotas, not detected
-- `resultType` filtering excludes every container app until an intent binding can declare a result type
-- Standard-context per-type validation is not implemented — only the base `context.schema.json` rule plus the target's own `inputSchema`, which does nothing for a raise aimed at a remote app
-- `AppMetadata.resultType` is deliberately left unset rather than filled with the binding's input context type
+- Result-typed discovery sees only what is **running**: a launchable latent is a directory entry with no binding, so it can declare no result type and is excluded. A cold app that would have answered is therefore invisible to a caller who filters by result type
+- The spec's `channel` widening rule is unimplemented (see the refusals above); it becomes required with the `Channel` result arm
+- Standard-context validation is a **floor, not a ceiling**, and deliberately so: it enforces required members and declared types, and by the standard's own `"additionalProperties": true` it can never reject an unrecognised field. A context that is well-formed but semantically wrong for the receiving app is the app's problem, not the bridge's
+- Context validation covers **raises only**. `findIntent`/`findIntentsByContext` read a context's `type` for filtering and do not validate it — the spec's filter is by type name — and intent *results* are not validated against the standard schemas either
 - `AgentNames.QualifyRemoteAppId` / `IsRemote` exist and are tested but are **not called from production code** — remote apps never enter the registry, so the namespacing is a latent guard rather than an active one
 - Unknown fields on an inbound frame are tolerated but never round-tripped: the bridge re-emits only what it models
 - `Fdc3Diagnostics` tags most instruments with the agent name, whose value set is unbounded; `requests.rejected` deliberately omits it for that reason
 
-**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
+**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `ContextSchemaCatalogTests` (evaluated against the real vendored files, including a `$ref`-crossing type), `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
 
 ### Fdc3.Server
 
@@ -399,7 +405,7 @@ transport-shaped is pushed up here.
 
 **Owns**
 
-- `AddFdc3Surface()` — binds `Fdc3BridgeOptions` with `ValidateDataAnnotations().ValidateOnStart()`, registers `Fdc3Diagnostics`, `IAgentAuthenticator`, `IIntentCatalog`, `IPeerIntentBroker`, `IRaiseLoopGuard`, `IIntentRequestRouter`, `AgentSessionRegistry` behind both `IAgentSessionRegistry` and `IAgentPeers`, `IRemoteIntentGateway`, `IRemoteIntentCoordinator`, `Fdc3SocketHandler`, and the two hosted services
+- `AddFdc3Surface()` — binds `Fdc3BridgeOptions` with `ValidateDataAnnotations().ValidateOnStart()`, registers `Fdc3Diagnostics`, `IAgentAuthenticator`, an **eagerly-constructed** `ContextSchemaCatalog` (so absent standard-context schemas fail the host at startup rather than per raise), `IIntentCatalog`, `IPeerIntentBroker`, `IRaiseLoopGuard`, `IIntentRequestRouter`, `AgentSessionRegistry` behind both `IAgentSessionRegistry` and `IAgentPeers`, `IRemoteIntentGateway`, `IRemoteIntentCoordinator`, `Fdc3SocketHandler`, and the two hosted services
 - `Fdc3ProtocolSurface` — maps `/fdc3` **only when `Fdc3:Enabled`**; contributes `fdc3Agents` (name, state, lastSeen per agent) and `fdc3Limits` (every effective bound and timeout, `authRequired` as a posture)
 - `Fdc3SocketHandler` — accept → `hello` → receive loop → guaranteed teardown in a `finally`; the transport accumulation ceiling `MaxFrameBytes + 1`, checked **mid-message** so a never-terminated message cannot grow unbounded
 - `WebSocketAgentChannel` — the only place in the FDC3 stack that knows what a WebSocket is; `AgentCloseReason` → RFC 6455 close status (`MessageTooBig`, `ProtocolError`, `PolicyViolation`, `EndpointUnavailable`, `NormalClosure`), and close-reason truncation to 120 UTF-8 **bytes** without splitting a surrogate pair
@@ -431,11 +437,11 @@ transport-shaped is pushed up here.
 - The endpoint is unauthenticated by default (`Fdc3:AuthRequired=false`), and loopback is not an authorisation boundary — any local process can connect and be assigned an agent name
 - `Fdc3SweepWorker` uses the injected `TimeProvider` for its `PeriodicTimer`, which is what makes the deadlines fake-clock testable; the socket handler's loop does not
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`ReadinessTests` for the surface contribution and the auth 503, `ProtocolAbuseTests` for the oversized frame closing only its own socket, `ShutdownTests` for the announced bounded drain).
+**Proven by** — `dotnet/tests/Platform.Server.Tests` (`ReadinessTests` for the surface contribution and the auth 503, `ProtocolAbuseTests` for the oversized frame closing only its own socket, `ShutdownTests` for the announced bounded drain).
 
-### McpBridge.Server
+### Platform.Server
 
-`dotnet/src/McpBridge.Server` — the composition root and nothing else: Kestrel + Serilog, the
+`dotnet/src/Platform.Server` — the composition root and nothing else: Kestrel + Serilog, the
 OpenTelemetry pipeline, the platform bus (transport selection, the dev `/bus` hub, the bridge's own
 seat), the neutral core services both surfaces project, the health endpoints, and the neutral runtime
 loops. It is the only project that may know both protocol surfaces exist, and the only one that
@@ -487,7 +493,7 @@ references the OpenTelemetry SDK.
 - The project name is now a misnomer — it hosts two protocols. The rename is a tracked, purely mechanical decision about timing
 - `Bridge:HubMaxFrameBytes` and `Fdc3:MaxFrameBytes` carry the same 1 MiB default but are deliberately **separate knobs**, because they bound two transports facing two populations
 
-**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`BridgeHost`/`FakeAgent` harness over `WebApplicationFactory<Program>`, plus `IsolationTests`, `SlowConsumerTests`, `AgentFailureTests`, `ProtocolAbuseTests`, `QuotaTests`, `ReadinessTests`, `ShutdownTests`) — the only suite that drives the assembled host over its real endpoints with several agents connected at once.
+**Proven by** — `dotnet/tests/Platform.Server.Tests` (`BridgeHost`/`FakeAgent` harness over `WebApplicationFactory<Program>`, plus `IsolationTests`, `SlowConsumerTests`, `AgentFailureTests`, `ProtocolAbuseTests`, `QuotaTests`, `ReadinessTests`, `ShutdownTests`) — the only suite that drives the assembled host over its real endpoints with several agents connected at once.
 
 ## TypeScript packages
 
@@ -612,7 +618,7 @@ references the OpenTelemetry SDK.
 **Does not own**
 
 - Reconnection policy and backoff → `PlatformBus.connectLoop`.
-- The dev hub *server* (`/bus`) → `dotnet/src/McpBridge.Server` composition root.
+- The dev hub *server* (`/bus`) → `dotnet/src/Platform.Server` composition root.
 - Deciding whether an app is under a container → the callers (`connectInterop`, `createDefaultLauncher`, kernel/router boot) each call `isOpenFin()` themselves.
 
 **Gaps and deviations**
@@ -622,6 +628,34 @@ references the OpenTelemetry SDK.
 - Neither the WebSocket nor the memory transport can attest anything, so every attestation-derived guarantee (attested registration, lifecycle eviction) is a **container-only** property.
 
 **Proven by** — `packages/interop/test/attestation.test.ts`, `bus.test.ts` (via `MemoryTransport`) — unit.
+
+### Broker lifecycle (`brokerLifecycle`)
+
+`packages/interop/src/transport/brokerLifecycle.ts` — the container's interop broker observed as what it actually is: the IAB channel provider `interop-broker-<uuid>` created by `fin.Interop.init`. It lives beside the transports because it is a fact about the fabric, not about any one consumer, and both the kernel (refusing a second install) and every app (re-attaching) read it.
+
+**Owns**
+
+- `interopBrokerChannelName(brokerUuid)` — the adapter's own name for the broker provider; the single fact everything else here rests on.
+- `probeInteropBroker(brokerUuid)` → `'installed' | 'absent' | 'unknown'` — is a broker already installed.
+- `watchInteropBroker(brokerUuid, { onInstalled, onLost })` → `Unsubscribe` — provider (re)creation and loss, as events.
+
+**Refuses, and how it says so**
+
+- No container, no Channel API, or an enumeration that throws → `'unknown'`, **never** `'absent'`. The tri-state is the guarantee: the one caller is the kernel deciding whether to refuse its own install, and "I could not look" collapsing into "nothing is there" would reintroduce the silent failure this module exists to end.
+- A runtime with no Channel event surface → the watch is **inert**, reported once at info, and the unsubscribe is safe to call. A bus-plane-only app is a normal mode, not an error.
+- A lifecycle event for another channel → ignored silently (matched on `channelName`).
+
+**Does not own**
+
+- Obtaining a handle, or anything FDC3-shaped → `attachNativeFdc3` below.
+- Deciding what to do about a restart → `connectInterop` (re-attach) and the kernel boot (refuse).
+
+**Gaps and deviations**
+
+- Creation is **edge-triggered**: an app that starts while the broker is absent gets no retroactive event, and waits for the next install.
+- The watch cannot distinguish "reloaded" from "restarted by the runtime" — both are one new provider, which is all the repair needs.
+
+**Proven by** — `packages/interop/test/brokerLifecycle.test.ts` (unit; the channel name, the tri-state, name-matched dispatch, inert fallback). The integration itself is only provable in a container — see ARCHITECTURE, "The broker is an instance, not an address".
 
 ### Native FDC3 attach (`attachNativeFdc3`)
 
@@ -773,7 +807,7 @@ references the OpenTelemetry SDK.
 - `heartbeat(instanceId)` → `false` for unknown instances (the caller's cue to ask for a resync).
 - `unregister(appId, instanceId)`, `sweep(ttlMs)`, `evictByContainerIdentity({ uuid, name? })`.
 - `ownerOfResourceChannel(channelId)` — in-process resolution of a `platform.GetResourceStream:<id>` raise; **not a wire shape**.
-- `liveHandlersOf(intent, contextType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery.
+- `liveHandlersOf(intent, contextType?, resultType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery, each candidate carrying the `resultType` its binding declares. The result-type filter is exact and excludes apps that declared none — the same rule `IntentCatalog` applies to the socket origin, because a container app and an external agent must get the same answer about the same desks.
 - `LiveInstance` including the stored `attested` identity, which is what makes a later `window-crashed {uuid, name}` able to name which registrations died.
 - The `changed` event with reasons `register` | `unregister` | `evict`.
 
@@ -847,7 +881,7 @@ references the OpenTelemetry SDK.
 
 **Owns**
 
-- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable.
+- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable. The caller's `resultType` is passed to **both** halves, so the container's own apps are narrowed by exactly what the fan-out narrows peers by.
 - `handleFiredIntent` — programmatic targeting via `setIntentTarget`, **never a resolver dialog**.
 - The three-level addressing precedence: an explicit `target.desktopAgent` naming another agent → remote; else an explicit `appId` → local; else `resolveIntentTarget(intent)` (the resource-stream case) → local; else an error.
 - `targetIntent` — the `{uuid,name}` → `{uuid}` fallback some runtimes require.
@@ -996,7 +1030,7 @@ references the OpenTelemetry SDK.
 **Owns**
 
 - `connectPlatform(options)` → `PlatformClient`.
-- `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`.
+- `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`. `spec.resultType` (optional) becomes the binding's declared FDC3 result type; it is **never derived from `spec.output`**, because a zod schema is a shape and a result type is a vocabulary name.
 - `registerRequestTool(spec)` — served on `toolRequestTopic(appId, name)` = `platform/tools/<appId>/<name>`.
 - `registerResource(spec)` → `ResourceHostHandle<T>`.
 - `registerResourceTemplate(spec)` — reads on `templateReadTopic(appId, templateName)` = `platform/templates/<appId>/<name>/read`, completions on `templateCompletionTopic(...)` = `.../complete/<variable>`. `ExtractPathVars<T>` types `read`'s variables and `complete`'s keys from the `{var}` names at **compile** time.
@@ -1141,6 +1175,7 @@ references the OpenTelemetry SDK.
 
 - `OrderStatus` — `PENDING_APPROVAL` | `QUOTED` | `FILLED` | `REJECTED`, the full lifecycle across both desks.
 - `CreateFxOrderResult` — `{ orderId, status, deskMessage, rate? }`, the one output contract both desks register for `create-fx-order`. `rate` is optional because the sales desk quotes up front while the trader desk has none until approval.
+- `CREATE_FX_ORDER_RESULT_TYPE` — `'demo.fx.orderAck'`, the FDC3 result type both desks declare on the `CreateFxOrder` binding. It lives here for the same forcing function one line up: two halves of a merged tool must not advertise different answers to `findIntent(…, resultType)`. It is a **name**, not a schema, which is why it is a separate export rather than something derived from `CreateFxOrderResult` — and it reads `orderAck` rather than `order` because what comes back acknowledges an order instead of being one.
 
 **Refuses, and how it says so**
 
@@ -1167,7 +1202,7 @@ references the OpenTelemetry SDK.
 
 **Registers** (`src/platform/boot.ts`, appId `fx-trader`, title *FX Trader — Desk 7*)
 
-- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order` / result type `demo.fx.orderAck`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
 - `get-fx-quote` — request tool, annotations `{ readOnlyHint: true, idempotentHint: true }`, served headlessly by the pricer.
 - `fx://orders/{orderId}` — resource template; `read` answers from the live blotter (plus the pending ticket), `complete.orderId` autocompletes from the same source so every id offered is readable.
 - `fx://blotter` — channel resource on `fx.blotter`; `start` publishes on real blotter changes **and** runs a 6.5 s simulated flow, both torn down on →0.
@@ -1202,7 +1237,7 @@ references the OpenTelemetry SDK.
 
 **Registers** (`src/boot.ts`, appId `fx-sales`, title *FX Sales — Desk 4*)
 
-- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, its **own** app-local `CreateFxOrderInput` (default account `SALES-DESK-4`), the **shared** `CreateFxOrderResult` output, `timeoutMs` 10 000, the same annotation triple, teal "4" icon. Returns `toolResult(output, { resourceLinks: [fx://sales/rfqs] })`.
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order` / the **same** published result type `demo.fx.orderAck` the trader desk declares, its **own** app-local `CreateFxOrderInput` (default account `SALES-DESK-4`), the **shared** `CreateFxOrderResult` output, `timeoutMs` 10 000, the same annotation triple, teal "4" icon. Returns `toolResult(output, { resourceLinks: [fx://sales/rfqs] })`.
 - `fx://sales/rfqs` — channel resource on `fx.sales.rfqs`, streaming the RFQ log while subscribed.
 - `broadcastInstrument(pair)` — publishes `demo.fx.instrument` for the cross-app broadcast demo.
 
@@ -1268,13 +1303,13 @@ references the OpenTelemetry SDK.
 **Registers** (`registerAllRungs`, rungs 1–8; rung 9 registers nothing)
 
 - rung 1 `echo-upper` — `registerRequestTool`, input schema + handler and nothing else.
-- rung 2 `set-status-banner` — `registerIntentTool` on `SetStatusBanner` / context `gallery.banner`; drives the visible banner. Returns an **object** even at the simplest rung, because MCP `structuredContent` must be a JSON object.
+- rung 2 `set-status-banner` — `registerIntentTool` on `SetStatusBanner` / context `gallery.banner`; drives the visible banner. Returns an **object** even at the simplest rung, because MCP `structuredContent` must be a JSON object. Declares **no** `resultType` — it never names what it hands back, and is correspondingly invisible to result-typed discovery.
 - rung 3 `roll-dice` — request tool with a validated output contract.
 - rung 4 `desk-clock` — annotations (`readOnly`/`idempotent`) plus a branding icon.
 - rung 5 `gallery://ticks` — `registerResource` on channel `gallery.ticks`; the counter advances only between the 0→1 and →0 edges.
 - rung 6 `watch-ticks` — a `toolResult` carrying a `resource_link` to `gallery://ticks`.
 - rung 7 `gallery://notes/{noteId}` — `registerResourceTemplate` with live id autocompletion.
-- rung 8 `confirm-action` — intent tool on `ConfirmAction` / context `gallery.confirm`, returning `deferredResult` settled by the Approve/Deny buttons via `resolveConfirmation`.
+- rung 8 `confirm-action` — intent tool on `ConfirmAction` / context `gallery.confirm`, returning `deferredResult` settled by the Approve/Deny buttons via `resolveConfirmation`. Declares `resultType: 'gallery.confirmation'`: a deferred answer is still a typed one, since the immediate PENDING and the terminal APPROVED/DENIED share a shape.
 - rung 9 — **no registration**; `askAgent` calls `requestSampling`.
 
 **Demonstrates** — the per-capability cost in isolation; it is the spine of `docs/APP-TEAMS.md`, and `RUNGS` in `src/rungs/index.ts` is the metadata the UI and the docs both render.

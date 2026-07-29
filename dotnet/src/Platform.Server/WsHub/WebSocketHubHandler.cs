@@ -5,7 +5,7 @@ using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
 
-namespace McpBridge.Server.WsHub;
+namespace Platform.Server.WsHub;
 
 /// <summary>
 /// Adapts one WebSocket client (a frontend app in dev mode) to a <see cref="BusHub"/>

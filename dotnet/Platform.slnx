@@ -6,12 +6,12 @@
     <Project Path="src/Fdc3.Core/Fdc3.Core.csproj" />
     <Project Path="src/Mcp.Server/Mcp.Server.csproj" />
     <Project Path="src/Fdc3.Server/Fdc3.Server.csproj" />
-    <Project Path="src/McpBridge.Server/McpBridge.Server.csproj" />
+    <Project Path="src/Platform.Server/Platform.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Platform.Core.Tests/Platform.Core.Tests.csproj" />
     <Project Path="tests/Mcp.Core.Tests/Mcp.Core.Tests.csproj" />
     <Project Path="tests/Fdc3.Core.Tests/Fdc3.Core.Tests.csproj" />
-    <Project Path="tests/McpBridge.Server.Tests/McpBridge.Server.Tests.csproj" />
+    <Project Path="tests/Platform.Server.Tests/Platform.Server.Tests.csproj" />
   </Folder>
 </Solution>

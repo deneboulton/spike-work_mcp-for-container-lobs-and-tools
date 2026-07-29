@@ -21,8 +21,10 @@ import {
   type Icon,
   type IntentHandler,
   wrapNativeResult,
+  type Fdc3Listener,
   type Interop,
   type InteropOptions,
+  type NativeFdc3,
   type Logger,
   type RegisterCapabilities,
   type RegistrationAck,
@@ -40,7 +42,7 @@ import {
 } from '@platform/interop';
 import { toJsonSchema, toToolInputSchema } from './schema.js';
 import { hostResource, type ResourceHostHandle, type ResourceHostSpec } from './resourceHost.js';
-import { createNativeResourcePlane } from './nativeResourcePlane.js';
+import { createNativeResourcePlane, type NativeResourcePlane } from './nativeResourcePlane.js';
 
 // ---------------------------------------------------------------------------
 // Specs accepted by the registration API (zod in, JSON Schema on the wire)
@@ -88,6 +90,30 @@ interface ToolSpecBase<In extends z.ZodType> {
 export interface IntentToolSpec<In extends z.ZodType = EmptyInput> extends ToolSpecBase<In> {
   intent: string;
   contextType: string;
+  /**
+   * The FDC3 result type this intent RETURNS — *"The type of output returned for any intent
+   * specified during resolution"* (FDC3 `api.schema.json`). It surfaces on the app's
+   * `AppMetadata` and is what a result-typed `findIntent` filters on, so declaring it is how
+   * this desk becomes visible to `findIntent(intent, context, 'your.type')`.
+   *
+   * It is NOT derived from `output`, and deliberately so. `output` is a zod schema: it
+   * describes the SHAPE of the answer, while a result type is a NAME from a shared context
+   * vocabulary that two apps returning different shapes may still agree on (and that one app
+   * may keep across a shape change). There is nothing in a `z.object({ orderId, status })` to
+   * read that name off, so deriving it would mean inventing one — from the tool name, say —
+   * and inventing is exactly what result-typed discovery must not do: the invented name would
+   * change silently when a tool is renamed, and two desks answering the same merged tool would
+   * advertise two different result types for one contract. Declare it, and declare the same
+   * value everywhere a shared contract is answered.
+   *
+   * Omit it if the intent returns nothing, or nothing you can name. Omission is honest and has
+   * a cost that is meant to be felt: an app that declares no result type is excluded from every
+   * result-typed search, because "unknown" cannot be read as "matches".
+   *
+   * Channel result types (`channel`, `channel<fdc3.instrument>`) are refused by the bridge —
+   * the `Channel` arm of FDC3's `IntentResult` is not implemented here.
+   */
+  resultType?: string;
   /**
    * The intent's app-side logic. When present, the listener is wired here behind input
    * validation (identical to a request tool's handler) using `spec.intent` as the single
@@ -367,6 +393,17 @@ class PlatformClientImpl implements PlatformClient {
   private readonly toolDisposers = new Map<string, Unsubscribe>();
   private readonly resourceHandles = new Map<string, ResourceHostHandle<never>>();
   private readonly disposers: Unsubscribe[] = [];
+  /**
+   * Native wiring, kept as RECIPES rather than as results, because the container's broker can
+   * be reinstalled under us and every listener registered against the previous installation
+   * dies silently with it (see `Interop.native`). Holding the recipe is what lets
+   * {@link rewireNative} replay the whole native surface onto a replacement fabric — and, as a
+   * free consequence, lets a tool registered while the fabric was absent gain its native leg
+   * the moment one appears.
+   */
+  private readonly nativeIntentWirings = new Map<string, (native: NativeFdc3) => void>();
+  private readonly nativeIntentListeners = new Map<string, Promise<Fdc3Listener>>();
+  private readonly resourcePlanes = new Map<string, NativeResourcePlane<never>>();
 
   private version = 0;
   private ackedVersion = -1;
@@ -424,6 +461,14 @@ class PlatformClientImpl implements PlatformClient {
       }),
     );
 
+    // The same problem one layer down: the container's interop broker can be reinstalled (its
+    // provider window reloaded, or the runtime restarted it), and every native listener wired
+    // against the previous installation is then bound to a channel nobody serves. It fails by
+    // going quiet — no error, no handler, a `getResult()` that never settles — so the repair
+    // has to be driven by the event, not by noticing. Nothing on the BUS plane is affected,
+    // which is why registration state is untouched here: only the native leg is replayed.
+    this.disposers.push(this.interop.nativeEvents.on('rebound', ({ native }) => this.rewireNative(native)));
+
     // Graceful teardown for browser apps: pagehide is the last reliable moment to
     // get a frame out. Best-effort only — the heartbeat TTL remains the backstop
     // for crashes, kill -9, and power cords.
@@ -451,6 +496,36 @@ class PlatformClientImpl implements PlatformClient {
     }
 
     this.startHeartbeat();
+  }
+
+  /**
+   * Replay this app's whole native surface onto a replacement fabric. Idempotent by
+   * construction: each wiring is unwired before it is re-run, so a second `rebound` (a broker
+   * that restarts twice) leaves exactly one listener per tool rather than a growing pile.
+   */
+  private rewireNative(native: NativeFdc3): void {
+    if (this.closed) return;
+    for (const [name, wire] of this.nativeIntentWirings) {
+      this.unwireNativeIntent(name);
+      wire(native);
+    }
+    for (const plane of this.resourcePlanes.values()) plane.rebind(native);
+    this.log.info('native fabric rebound; intent listeners and resource planes rewired', {
+      intents: this.nativeIntentWirings.size,
+      resources: this.resourcePlanes.size,
+    });
+  }
+
+  /**
+   * Drop one tool's native listener. Unsubscribing is best-effort and deliberately swallowed:
+   * a listener whose broker is gone faults on unsubscribe, and a wire that never resolved has
+   * nothing to unsubscribe — neither may block teardown or a rewire.
+   */
+  private unwireNativeIntent(name: string): void {
+    const listener = this.nativeIntentListeners.get(name);
+    if (!listener) return;
+    this.nativeIntentListeners.delete(name);
+    void listener.then((l) => l.unsubscribe()).catch(() => undefined);
   }
 
   /** Stop heartbeats and registration syncs; the bridge should forget us. */
@@ -501,7 +576,12 @@ class PlatformClientImpl implements PlatformClient {
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
       ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
-      binding: { type: 'intent', intent: spec.intent, contextType: spec.contextType },
+      binding: {
+        type: 'intent',
+        intent: spec.intent,
+        contextType: spec.contextType,
+        ...(spec.resultType !== undefined ? { resultType: spec.resultType } : {}),
+      },
     });
     // Canonical form: the spec owns the intent listener too, so `spec.intent` is the ONE
     // place the intent name appears — no `addIntentListener('X', …)` to keep in sync. The
@@ -529,28 +609,29 @@ class PlatformClientImpl implements PlatformClient {
       // over a real fdc3.raiseIntent — no app code change, which is the point. The wire is
       // fire-and-forget so a slow/failed native attach never delays or breaks the bus registration;
       // the fdc3 Listener promise is held so the composite disposer can await + unsubscribe it.
-      const native = this.interop.native;
-      const nativeListener = native
-        ? native.fdc3.addIntentListener(spec.intent, async (context, metadata) =>
-            // FDC3 intent results must be context-shaped (a `type` field) or the fabric drops
-            // them; handlers return arbitrary JSON, so wrap here — the router unwraps.
-            wrapNativeResult(
-              await runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
-            ),
-          )
-        : undefined;
-      nativeListener?.catch((err) =>
-        this.log.warn('native intent listener wiring failed; bus path unaffected', {
-          tool: spec.name,
-          err: String(err),
-        }),
-      );
+      const wireNative = (native: NativeFdc3): void => {
+        const listener = native.fdc3.addIntentListener(spec.intent, async (context, metadata) =>
+          // FDC3 intent results must be context-shaped (a `type` field) or the fabric drops
+          // them; handlers return arbitrary JSON, so wrap here — the router unwraps.
+          wrapNativeResult(
+            await runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
+          ),
+        );
+        listener.catch((err) =>
+          this.log.warn('native intent listener wiring failed; bus path unaffected', {
+            tool: spec.name,
+            err: String(err),
+          }),
+        );
+        this.nativeIntentListeners.set(spec.name, listener);
+      };
+      this.nativeIntentWirings.set(spec.name, wireNative);
+      if (this.interop.native) wireNative(this.interop.native);
 
       this.toolDisposers.set(spec.name, () => {
         disposeBus();
-        // Await the held promise, then unsubscribe — swallowing errors: teardown must not throw,
-        // and a native wire that never resolved has nothing to unsubscribe.
-        if (nativeListener) void nativeListener.then((l) => l.unsubscribe()).catch(() => undefined);
+        this.nativeIntentWirings.delete(spec.name);
+        this.unwireNativeIntent(spec.name);
       });
     }
   }
@@ -598,8 +679,9 @@ class PlatformClientImpl implements PlatformClient {
   unregisterResource(uri: string): void {
     this.assertOpen();
     if (!this.resources.delete(uri)) return;
-    this.resourceHandles.get(uri)?.dispose(); // stops the producer if running
+    this.resourceHandles.get(uri)?.dispose(); // stops the producer if running (and its native plane)
     this.resourceHandles.delete(uri);
+    this.resourcePlanes.delete(uri);
     this.log.info('resource deregistered', { uri });
     this.markDirty();
   }
@@ -655,6 +737,7 @@ class PlatformClientImpl implements PlatformClient {
       : handle;
 
     this.resourceHandles.set(spec.uri, composed as ResourceHostHandle<never>);
+    if (plane) this.resourcePlanes.set(spec.uri, plane as NativeResourcePlane<never>);
     this.markDirty();
     return composed;
   }
@@ -781,8 +864,10 @@ class PlatformClientImpl implements PlatformClient {
     }
     for (const handle of this.resourceHandles.values()) handle.dispose();
     this.resourceHandles.clear();
+    this.resourcePlanes.clear();
     for (const off of this.toolDisposers.values()) off();
     this.toolDisposers.clear();
+    this.nativeIntentWirings.clear();
     for (const off of this.disposers.splice(0)) off();
     // Polite best-effort goodbye so the bridge drops us before the TTL sweep.
     this.sendUnregisterBestEffort();

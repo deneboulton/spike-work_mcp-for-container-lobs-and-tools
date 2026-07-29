@@ -19,11 +19,11 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     const request = RemoteFindIntentSchema.parse({
       type: 'fdc3.remote.findIntent',
       intent: 'ViewChart',
-      context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+      context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       resultType: 'fdc3.chart',
       route: ['openfin-container'],
     });
-    expect(request.context?.ticker).toBe('AAPL');
+    expect((request.context?.id as Record<string, unknown>).ticker).toBe('AAPL');
     expect(request.route).toEqual(['openfin-container']);
   });
 
@@ -56,7 +56,7 @@ describe('remote-intent wire — golden parity with the C# records', () => {
   it('parses the context-first request and its merged response', () => {
     const request = RemoteFindIntentsByContextSchema.parse({
       type: 'fdc3.remote.findIntentsByContext',
-      context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+      context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
     });
     expect(request.route).toBeUndefined();
 
@@ -73,7 +73,7 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     const request = RemoteRaiseIntentSchema.parse({
       type: 'fdc3.remote.raiseIntent',
       intent: 'ViewChart',
-      context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+      context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       app: { appId: 'blotter', desktopAgent: 'zenith' },
       source: { appId: 'fx-trader', instanceId: 'inst-1' },
       route: ['openfin-container'],

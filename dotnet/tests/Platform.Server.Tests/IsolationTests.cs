@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Fdc3.Core.Protocol;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// THE claim of this batch: one hostile or broken agent must not degrade a healthy one.

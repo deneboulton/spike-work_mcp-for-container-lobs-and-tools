@@ -196,7 +196,29 @@ client.registerIntentTool({
 ```
 
 - **`intent` + `contextType`**: the bridge raises `intent`, stamping the arguments with
-  `contextType` as the FDC3 `type` discriminator.
+  `contextType` as the FDC3 `type` discriminator. If you name a **standard** FDC3 type
+  (`fdc3.instrument`, `fdc3.contact`, …), an inbound FDC3 raise's context is checked against that
+  type's schema before it reaches you, so your `input` schema must accommodate the standard shape —
+  an `fdc3.instrument` carries its identifiers under `id`, not at the top level. Your own namespaced
+  types (`demo.fx.order`, `gallery.banner`) have no standard schema and are checked only for being
+  an object with a non-empty `type`; either way extra fields are always allowed, because FDC3's base
+  context is `"additionalProperties": true`.
+- **`resultType`** (optional): the FDC3 type your handler answers WITH — *"The type of output
+  returned for any intent specified during resolution"* (FDC3 `api.schema.json`). It is what
+  the platform puts on your app's `AppMetadata` and what a caller's
+  `fdc3.findIntent(intent, context, 'your.type')` filters on, so **declaring it is how this
+  desk becomes visible to result-typed discovery, and omitting it keeps you out of every such
+  search.** Say what comes back, not what goes in: the FX desks take a `demo.fx.order` and
+  declare `demo.fx.orderAck`, because an acknowledgement is not an order.
+  Two rules worth knowing. It is *not* derived from your `output` schema and never will be:
+  `output` describes the SHAPE of an answer, while a result type is a NAME from a shared
+  context vocabulary that two apps with different shapes may agree on — nothing in a
+  `z.object({ … })` can be read as that name, and inventing one is exactly what result-typed
+  discovery must not do. And if several apps answer the same tool name (as both FX desks do),
+  declare the SAME value from one published module — two halves of one tool must not disagree
+  about what it returns. Channel result types (`channel`, `channel<fdc3.instrument>`) are
+  refused at registration: the `Channel` arm of FDC3's `IntentResult` is not implemented here,
+  so the bridge will not let you advertise one.
 - **`handler`**: declaring it on the spec wires the intent listener for you, keyed off
   `intent` — the intent name is written once, so a typo can't leave a call unhandled. The
   platform validates the context against `input` (transforms applied) before the handler
@@ -243,6 +265,8 @@ client.registerIntentTool({
   icons: [DESK_ICON],
   intent: 'CreateFxOrder',
   contextType: 'demo.fx.order',
+  resultType: CREATE_FX_ORDER_RESULT_TYPE, // 'demo.fx.orderAck' — also from @demo/fx-contracts,
+                                           // because both desks answer this one tool name
   handler: (order, meta) => { /* populate the ticket, return a deferredResult — rung 8 */ },
 });
 ```

@@ -10,6 +10,32 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.9" />
   </ItemGroup>
 
+  <!-- The FDC3 STANDARD CONTEXT SCHEMAS travel inside this assembly.
+
+       They are embedded straight from the vendored spec tree rather than copied into the
+       project, so `spec/` stays the single source the spec-fidelity rule demands and no
+       second copy can drift from it. Embedding — rather than copying files next to the
+       binary — is what makes "shipped without its schemas" unrepresentable: the resources
+       either are in Fdc3.Core.dll or the build that produced it never saw them, and there
+       is no working directory, content-root or publish profile in between to get wrong.
+       A glob that matched nothing would still produce a valid assembly, so the catalog
+       refuses to construct without them (see ContextSchemaCatalog) and the surface builds
+       one at registration, turning that into a startup failure rather than a per-raise one.
+
+       LogicalName is set explicitly because the files live outside the project directory,
+       where the default resource name is derived from a path this project does not own.
+
+       api.schema.json rides along because the context set reaches into it: action.schema.json
+       references `../api/api.schema.json#/definitions/AppIdentifier`, and JsonSchema.Net
+       resolves references while BUILDING a schema, so an absent api.schema.json is not a
+       narrower check — it is a catalog that refuses to construct. It is the only document
+       outside the context directory the set needs, and it needs nothing further from api/. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\spec\fdc3\v2.2.3\packages\fdc3-context\schemas\context\*.schema.json;..\..\..\spec\fdc3\v2.2.3\packages\fdc3-schema\schemas\api\api.schema.json">
+      <LogicalName>Fdc3.Core.SpecSchemas.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
   <!-- The arrow points one way, and this project is the second proof of it: the FDC3
        projection knows the neutral platform and NOTHING else. A reference to Mcp.Core
        here would make one front end depend on another, which is exactly the coupling

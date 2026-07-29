@@ -35,6 +35,7 @@ public sealed class RemoteIntentGateway(
     IPeerIntentBroker peers,
     IAgentPeers agents,
     IRaiseLoopGuard loopGuard,
+    ContextSchemaCatalog contexts,
     Fdc3BridgeOptions options,
     TimeProvider time,
     ILogger<RemoteIntentGateway> log,
@@ -152,6 +153,17 @@ public sealed class RemoteIntentGateway(
     private async Task<RemoteRaiseIntentResponse> RaiseIntentCoreAsync(RemoteRaiseIntentRequest request, CancellationToken ct)
     {
         var targetAgent = request.App.DesktopAgent;
+
+        // The standard-context gate, on the container-origin half. A desk's raise is checked by
+        // the same rule an external agent's is — the container is not a privileged origin here,
+        // and the reason is the one this direction makes obvious: whatever the container sends
+        // is about to leave this desktop for an agent that will judge it against the standard.
+        // Catching a malformed `fdc3.instrument` at the desk that built it is a better error
+        // than a peer's refusal relayed back two hops later.
+        if (contexts.Validate(request.Context) is { } malformed)
+        {
+            return RemoteRaiseIntentResponse.Failed(ResolveError.MalformedContext, malformed, RemoteRaisePhase.Resolution);
+        }
 
         // Self-target: refused, not routed. The container's own apps are reachable natively — a
         // raise that left the container only to come back would be a round trip whose only effect

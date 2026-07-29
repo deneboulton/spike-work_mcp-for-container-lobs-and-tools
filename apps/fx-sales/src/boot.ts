@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
 import { createLogger, isOpenFin, type Icon } from '@platform/interop';
-import { CreateFxOrderResult } from '@demo/fx-contracts';
+import { CREATE_FX_ORDER_RESULT_TYPE, CreateFxOrderResult } from '@demo/fx-contracts';
 import { appendRfq, getState, subscribe, update, type Rfq } from './store.js';
 
 /**
@@ -116,6 +116,12 @@ async function boot(): Promise<PlatformClient> {
     icons: [DESK_ICON],
     intent: 'CreateFxOrder',
     contextType: 'demo.fx.order',
+    // The same published result type the trader desk declares, for the same reason the output
+    // schema is shared: both desks provide the merged `create-fx-order`, so a caller filtering
+    // discovery by result type must not find the two halves of one tool disagreeing about what
+    // it returns. The desks differ in *when* they answer (QUOTED now vs. an approval later),
+    // never in the TYPE of the answer.
+    resultType: CREATE_FX_ORDER_RESULT_TYPE,
     handler: (order, meta) => {
       // `order` is already validated against CreateFxOrderInput (including the pair
       // transform) by the platform before this runs.

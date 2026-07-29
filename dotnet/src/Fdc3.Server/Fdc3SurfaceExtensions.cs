@@ -1,6 +1,7 @@
 using Fdc3.Core.Connection;
 using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Intents;
+using Fdc3.Core.Protocol;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -45,6 +46,13 @@ public static class Fdc3SurfaceExtensions
         // Authentication is a seam, and the default implementation is dev-open — read its docs
         // before shipping anything (docs/PRODUCTION-READINESS.md tracks the JWT switch).
         services.AddSingleton<IAgentAuthenticator, DevOpenAgentAuthenticator>();
+        // The FDC3 standard context schemas, loaded EAGERLY — the instance is built here, at
+        // registration, not lazily on the first raise. That is the whole failure story for a
+        // validator whose rules ship inside the assembly: if the vendored schemas did not make
+        // it into Fdc3.Core.dll, the constructor throws and this process does not start. The
+        // alternative — a lazy singleton — would surface the same fault as a single failed raise
+        // in the middle of a working day, or worse, as a silent decision to validate nothing.
+        services.AddSingleton(new ContextSchemaCatalog());
         // The intent surface (outside → in): the FDC3 projection over the same neutral registry
         // (IntentCatalog) and its wire face (IntentRequestRouter). The catalog resolves and
         // dispatches through the host-registered IProviderResolver / IInvocationDispatcher — one

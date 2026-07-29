@@ -5,7 +5,7 @@ using Platform.Hosting;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// <c>/readyz</c> as an operational contract rather than a status page.

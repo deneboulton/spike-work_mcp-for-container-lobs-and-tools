@@ -236,6 +236,15 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         {
             "intent" when string.IsNullOrWhiteSpace(tool.Binding.Intent) => "intent binding requires an intent name",
             "intent" when string.IsNullOrWhiteSpace(tool.Binding.ContextType) => "intent binding requires a contextType",
+            // A declared result type is optional, but a CHANNEL result type is refused outright.
+            // FDC3 spells those "channel" or "channel<contextType>" (api/spec.md), and this
+            // platform answers the Channel arm of IntentResult as unsupported — a handler here
+            // returns a context or nothing. Accepting the declaration and then never matching it
+            // would leave a desk believing it is discoverable when it is not, so the app team is
+            // told at registration instead.
+            "intent" when tool.Binding.ResultType is { } rt
+                          && (string.IsNullOrWhiteSpace(rt) || rt == "channel" || rt.StartsWith("channel<", StringComparison.Ordinal))
+                => "intent binding resultType must be a context type name; channel result types are not supported",
             "request" when string.IsNullOrWhiteSpace(tool.Binding.Topic) => "request binding requires a topic",
             "intent" or "request" => null,
             _ => $"unknown binding type '{tool.Binding.Type}'",

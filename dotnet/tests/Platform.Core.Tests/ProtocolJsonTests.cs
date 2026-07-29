@@ -109,6 +109,69 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Parses_a_ts_registration_whose_intent_binding_declares_a_result_type()
+    {
+        // Shape @platform/platform emits when an intent tool spec carries `resultType`.
+        const string wire = """
+        {
+          "type": "capabilities.register",
+          "registration": {
+            "appId": "fx-trader",
+            "instanceId": "abc-123",
+            "tools": [{
+              "name": "create-fx-order",
+              "description": "Populate the FX order ticket",
+              "inputSchema": { "type": "object" },
+              "binding": {
+                "type": "intent",
+                "intent": "CreateFxOrder",
+                "contextType": "demo.fx.order",
+                "resultType": "demo.fx.orderAck"
+              }
+            }, {
+              "name": "set-status-banner",
+              "description": "Show a banner",
+              "inputSchema": { "type": "object" },
+              "binding": { "type": "intent", "intent": "SetStatusBanner", "contextType": "gallery.banner" }
+            }],
+            "resources": []
+          }
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<RegisterCapabilitiesMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        // The declared output type, distinct from the input context type beside it.
+        Assert.Equal("demo.fx.orderAck", msg.Registration.Tools[0].Binding.ResultType);
+        Assert.Equal("demo.fx.order", msg.Registration.Tools[0].Binding.ContextType);
+        // Absent stays null rather than defaulting to the context type — "we do not know what
+        // this returns" is the state the FDC3 filter must be able to see.
+        Assert.Null(msg.Registration.Tools[1].Binding.ResultType);
+    }
+
+    [Fact]
+    public void An_intent_binding_result_type_serializes_to_the_ts_wire_shape()
+    {
+        var declared = new ToolBinding
+        {
+            Type = "intent",
+            Intent = "CreateFxOrder",
+            ContextType = "demo.fx.order",
+            ResultType = "demo.fx.orderAck",
+        };
+        var undeclared = new ToolBinding { Type = "intent", Intent = "SetStatusBanner", ContextType = "gallery.banner" };
+
+        var withResult = JsonSerializer.SerializeToElement(declared, PlatformJson.Options);
+        var without = JsonSerializer.SerializeToElement(undeclared, PlatformJson.Options);
+
+        Assert.Equal("demo.fx.orderAck", withResult.GetProperty("resultType").GetString());
+        // Omitted, not written as null — the TS zod schema types it `.optional()`, and a JSON
+        // null would fail it.
+        Assert.False(without.TryGetProperty("resultType", out _));
+    }
+
+    [Fact]
     public void Parses_a_ts_registration_carrying_resource_templates()
     {
         // Shape @platform/platform emits when an app registers a resource template.

@@ -65,11 +65,31 @@ async function boot(): Promise<RouterBoot> {
   // also the native CONSUMER for demand-driven resources — it translates the bridge's MCP demand
   // into a PrivateChannel per channel and republishes its data onto the bus channel. Absent
   // (dev/browser), streaming stays on the bus plane, byte-identical to today.
-  let resourceBridge: NativeResourceBridge | undefined;
-  if (interop.native) {
-    resourceBridge = new NativeResourceBridge(interop.bus, interop.native, { logger: log });
-    resourceBridge.start();
-  }
+  const startResourceBridge = (native: NonNullable<Interop['native']>): NativeResourceBridge => {
+    const bridge = new NativeResourceBridge(interop.bus, native, { logger: log });
+    bridge.start();
+    return bridge;
+  };
 
-  return { interop, router, resourceBridge, launcher, directory };
+  const boot: RouterBoot = {
+    interop,
+    router,
+    resourceBridge: interop.native ? startResourceBridge(interop.native) : undefined,
+    launcher,
+    directory,
+  };
+
+  // The router holds native handles of its own, and they are bound to the broker installation
+  // that existed when it connected. When the kernel's broker is reinstalled, a router that kept
+  // the old handles raises into a channel nobody serves: every invocation times out and no line
+  // is written anywhere explaining why. Adopting the replacement here is the router's half of
+  // the repair the platform client performs for desks. A router that booted BEFORE the kernel
+  // had no fabric to consume resources on; the same event is when it finally gets one.
+  interop.nativeEvents.on('rebound', ({ native }) => {
+    router.rebindNative(native);
+    if (boot.resourceBridge) boot.resourceBridge.rebindNative(native);
+    else boot.resourceBridge = startResourceBridge(native);
+  });
+
+  return boot;
 }

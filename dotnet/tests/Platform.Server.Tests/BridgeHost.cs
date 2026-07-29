@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 // ============================================================================
 // The assembled bridge, in-process, driven through its real endpoints.

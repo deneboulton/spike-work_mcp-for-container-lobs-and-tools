@@ -100,7 +100,13 @@ export class NativeResourceBridge {
 
   constructor(
     private readonly bus: PlatformBus,
-    private readonly native: NativeFdc3,
+    /**
+     * Not readonly: a native handle belongs to one broker installation (see `Interop.native`),
+     * and a stale one raises the stream intent into a channel nobody serves — every handover
+     * would then fail its timeout and every resource would quietly fall back to the bus plane.
+     * {@link rebindNative} is how the router window hands over the replacement.
+     */
+    private native: NativeFdc3,
     options?: NativeResourceBridgeOptions,
   ) {
     this.log = options?.logger ?? createLogger('native-resource-bridge');
@@ -126,6 +132,25 @@ export class NativeResourceBridge {
     this.controlSub = undefined;
     for (const channelId of [...this.watched.keys()]) this.unwatch(channelId);
     this.channelsByInstance.clear();
+  }
+
+  /**
+   * Adopt a replacement native fabric after the container's interop broker was reinstalled.
+   *
+   * Every engaged PrivateChannel died with the previous provider, so each one is dropped and
+   * re-raised on the new fabric where MCP demand still stands. Re-raising is driven from the
+   * LEVEL (`state.count`) rather than from an edge, because the edge that engaged the stream
+   * happened before the restart and will not repeat — the subscriber never left.
+   */
+  rebindNative(native: NativeFdc3): void {
+    this.native = native;
+    if (this.stopped) return;
+    for (const [channelId, state] of this.watched) {
+      const wasEngaged = state.pc !== undefined;
+      this.disengage(state);
+      if (wasEngaged && state.count > 0 && !state.engaging) void this.engage(channelId, state);
+    }
+    this.activity('native fabric rebound — live resource streams re-raised on the new interop broker');
   }
 
   /** Begin watching a channel's MCP demand (idempotent). Public so tests can drive it directly. */

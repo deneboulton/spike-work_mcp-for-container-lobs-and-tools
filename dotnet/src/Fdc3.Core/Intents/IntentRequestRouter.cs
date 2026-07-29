@@ -57,6 +57,7 @@ public sealed class IntentRequestRouter(
     IIntentCatalog catalog,
     IPeerIntentBroker peerBroker,
     IRaiseLoopGuard loopGuard,
+    ContextSchemaCatalog contexts,
     Fdc3BridgeOptions options,
     TimeProvider time,
     ILogger<IntentRequestRouter> log,
@@ -341,6 +342,18 @@ public sealed class IntentRequestRouter(
         // Remote target: a raise pre-targeted at another connected agent is forwarded to it.
         if (targetAgent is not null && !string.Equals(targetAgent, options.ContainerAgentName, StringComparison.Ordinal))
         {
+            // The standard-context gate, applied HERE rather than before the branch above,
+            // because the local branch gets the identical check inside IntentCatalog.RaiseAsync
+            // alongside the target's registered inputSchema. This is the path that has nothing
+            // else: a remote agent never declares its apps to a bridge (there is no bridging
+            // addIntentListener), so the only contract available to judge the context against is
+            // the standard's own — check it here or forward anything.
+            if (contexts.Validate(context) is { } malformed)
+            {
+                lease.Dispose();
+                SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.MalformedContext, requestUuid, malformed);
+                return;
+            }
             var target = peers.ByAssignedName(targetAgent);
             if (target is null)
             {

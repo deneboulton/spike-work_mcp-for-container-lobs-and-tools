@@ -28,7 +28,7 @@ public sealed class IntentFanoutTests
     {
         var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs };
         var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
-        var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
     }
 
@@ -52,7 +52,7 @@ public sealed class IntentFanoutTests
 
     private static ReadOnlyMemory<byte> RaiseReq(string intent, string appId, string agent, string uuid) => Frames.Utf8($$"""
         { "type": "raiseIntentRequest",
-          "payload": { "intent": "{{intent}}", "context": { "type": "fdc3.instrument", "ticker": "AAPL" }, "app": { "appId": "{{appId}}", "desktopAgent": "{{agent}}" } },
+          "payload": { "intent": "{{intent}}", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } }, "app": { "appId": "{{appId}}", "desktopAgent": "{{agent}}" } },
           "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
         """);
 
@@ -168,6 +168,32 @@ public sealed class IntentFanoutTests
         await registry.DeliverAsync(target, RaiseResult(fwdUuid), CancellationToken.None);
         var result = await WaitForFrame(originCh, "raiseIntentResultResponse");
         Assert.Equal("fdc3.chart", result.GetProperty("payload").GetProperty("intentResult").GetProperty("context").GetProperty("type").GetString());
+    }
+
+    /// <summary>
+    /// The standard-context gate on the one path where nothing else can apply it: a raise
+    /// FORWARDED to a remote agent. Bridging has no <c>addIntentListener</c>, so the bridge never
+    /// sees a remote app's input schema — the FDC3 standard's own context schema is the entire
+    /// contract available, and this is where it is enforced.
+    /// </summary>
+    [Fact]
+    public async Task A_forwarded_raise_whose_context_breaks_its_standard_schema_never_leaves_the_bridge()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        // Calls itself an fdc3.instrument and omits `id`, which instrument.schema.json requires.
+        await registry.DeliverAsync(origin, Frames.Utf8("""
+            { "type": "raiseIntentRequest",
+              "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument", "ticker": "AAPL" }, "app": { "appId": "blotter", "desktopAgent": "zenith" } },
+              "meta": { "requestUuid": "raise-bad", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+            """), CancellationToken.None);
+
+        var error = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal(ResolveError.MalformedContext.Value, error.GetProperty("payload").GetProperty("error").GetString());
+        // And the peer was never troubled with it: a malformed context is the bridge's to refuse.
+        Assert.Empty(targetCh.SentOfType(IntentMessageTypes.RaiseIntentRequest));
     }
 
     /// <summary>

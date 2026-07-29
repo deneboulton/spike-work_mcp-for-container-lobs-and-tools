@@ -1,9 +1,9 @@
 using Fdc3.Server;
 using Mcp.Server;
-using McpBridge.Server.Observability;
-using McpBridge.Server.OpenFin;
-using McpBridge.Server.Workers;
-using McpBridge.Server.WsHub;
+using Platform.Server.Observability;
+using Platform.Server.OpenFin;
+using Platform.Server.Workers;
+using Platform.Server.WsHub;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
@@ -17,7 +17,7 @@ using Platform.Hosting;
 using Serilog;
 
 // ============================================================================
-// McpBridge.Server — the composition root, and now ONLY that.
+// Platform.Server — the composition root, and now ONLY that.
 //
 // The bridge speaks two protocols to the outside world, and each is its own server
 // library that owns its wiring: Mcp.Server (streamable-HTTP MCP on /mcp) and

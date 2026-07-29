@@ -27,6 +27,12 @@ export function registerRung8(client: PlatformClient): void {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     intent: 'ConfirmAction',
     contextType: 'gallery.confirm',
+    // A deferred answer is still a TYPED answer: the immediate PENDING and the terminal
+    // APPROVED/DENIED are the same shape, so one result type describes both and this rung stays
+    // discoverable by `findIntent('ConfirmAction', ctx, 'gallery.confirmation')`. Rung 2, which
+    // hands back an ad-hoc object it never named, declares none — and is correspondingly
+    // invisible to result-typed discovery. That is the field working, not a gap.
+    resultType: 'gallery.confirmation',
     // The `handler` is the intent's UI side; declaring it wires the listener off `intent`
     // above. `action` is already validated against ConfirmInput by the platform.
     handler: ({ action }) => {

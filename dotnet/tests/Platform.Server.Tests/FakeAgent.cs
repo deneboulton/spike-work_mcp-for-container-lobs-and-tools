@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Fdc3.Core.Protocol;
 
-namespace McpBridge.Server.Tests;
+namespace Platform.Server.Tests;
 
 /// <summary>
 /// How a fake agent behaves once it is connected. The members are named for the failure they
