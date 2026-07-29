@@ -93,8 +93,17 @@ public sealed class Fdc3DiagnosticsTests
         var promptUuid = forwarded.GetProperty("meta").GetProperty("requestUuid").GetString()!;
         await registry.DeliverAsync(prompt, FindIntentResp(promptUuid, "chart-app", "ViewChart"), CancellationToken.None);
 
+        // Wait for the facts this test is about to ASSERT on, not merely for the collated response.
+        // The response reaching the asker and the per-peer measurements being recorded are
+        // different code paths, and the deadline releases them in no guaranteed order — so waiting
+        // only on the response leaves a window where the silent peer's latency has not landed yet,
+        // and the assertions below read a one-entry dictionary. That window is small enough to be
+        // invisible on a warm run and to open on a cold one, which is the worst kind of flake:
+        // it fails once, passes on rerun, and looks like an infrastructure hiccup.
         await AdvanceUntilAsync(time, TimeSpan.FromMilliseconds(1_600),
-            () => askerChannel.SentOfType(IntentMessageTypes.FindIntentResponse).Count > 0);
+            () => askerChannel.SentOfType(IntentMessageTypes.FindIntentResponse).Count > 0
+                && peerLatency.GetMeasurementSnapshot().Count >= 2
+                && peerFailures.GetMeasurementSnapshot().Count >= 1);
 
         var byAgent = peerLatency.GetMeasurementSnapshot()
             .ToDictionary(m => Tag(m, DiagnosticTags.Agent)!, m => m.Value);

@@ -798,16 +798,22 @@ Items that were opened and closed without a batch of their own. Recorded here ra
 
 ### Open, still
 
-- [ ] **`Fdc3DiagnosticsTests.A_fan_out_records_every_peers_latency_…` is flaky on a cold run**
-  (found 2026-07-29). Failed once on the first run after a fresh build, then passed 10/10 on
-  reruns; could not be reproduced to diagnose, so it is recorded rather than blind-fixed. It
-  advances a `FakeTimeProvider` in a poll loop while real background tasks run, which is
-  inherently sensitive to a cold JIT. Fix by waiting on an observable fact before advancing, the
-  way `BridgeHost` already does — not by widening the loop budget.
-- [ ] **`npm run typecheck` is permanently red.** `packages/{fdc3-agent,interop}/test/errorLiteralParity.test.ts`
-  import `node:fs`/`node:path`/`node:url` without `@types/node` in scope, so typecheck reports
-  errors in a clean tree. That means nobody can use it as a gate and a real new error would hide
-  in the noise. Fix: add the dev dependency and `"types": ["node"]` to the affected tsconfigs.
+- [x] **The cold-run flake in the per-peer latency test** (found and fixed 2026-07-29). Not a
+  timing fragility after all: the wait condition was **under-specified relative to the
+  assertions**. It advanced the clock until the collated `FindIntentResponse` reached the asker,
+  then asserted on the two per-peer latency measurements — which are recorded on a different path,
+  released by the deadline in no guaranteed order. The test could proceed with the silent peer's
+  measurement still in flight and read a one-entry dictionary. Invisible warm, open cold, so it
+  failed once and passed on rerun; it cost two false alarms while verifying other work. Fixed by
+  waiting on the facts asserted rather than a proxy for them — the rule `BridgeHost` already
+  states — and verified across three cold builds, the condition that produced both failures.
+- [x] **`npm run typecheck` passes in a clean tree** (done 2026-07-29). It reported errors on a
+  clean checkout, so nobody could use it as a gate and a real new error would have hidden in the
+  noise. `@types/node` was never a dependency, and installing it was not sufficient — the two
+  packages needed `types: ["node"]`, which the compiler's own diagnostic had been suggesting.
+  Those `node:fs`/`path`/`url` imports are load-bearing: they are how each package's FDC3 error
+  vocabulary is pinned to the vendored schema at run time rather than to a transcription, so the
+  fix supports the tests rather than narrowing them.
 
 ### Done 2026-07-29
 
