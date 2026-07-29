@@ -64,6 +64,11 @@ orchestration happen.
 
 ## Layout
 
+The table below is the map. For *"which component owns this thing?"* — the FDC3 error vocabulary,
+the readiness verdict, loop protection, the router seat — search
+[docs/CAPABILITIES.md](docs/CAPABILITIES.md), which lists per component what it owns, what it
+refuses and how it says so, what it deliberately does not own, and its known gaps.
+
 | Path | What |
 |---|---|
 | `packages/interop` | TS interop library: envelope bus over OpenFin IAB **or** dev WebSocket, FDC3-like intent/channel/broadcast router |
@@ -76,7 +81,7 @@ orchestration happen.
 | `packages/fdc3-agent` | Reference FDC3 Desktop Agent Bridging client (the independent second implementation): wire mirror, a `Fdc3Agent` that `findIntent`/`raiseIntent`s over `/fdc3`, golden-parity + live e2e tests |
 | `dotnet/src/Platform.Core` | Protocol-neutral core: registry, invocation dispatchers, resource/sampling coordination, bus + protocol (mirrors the TS wire contracts) |
 | `dotnet/src/Mcp.Core` | The MCP projection on top: tool + resource-template catalogs, task store, elicitation seam, log routing |
-| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types, frame codec, connection registry (references `Platform.Core` only) |
+| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types and the error vocabulary, frame codec, connection registry and quotas, intent catalog/router, peer fan-out, loop guard (references `Platform.Core` only) |
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through (so the two server libs never reference each other) |
 | `dotnet/src/Mcp.Server` | The MCP front end: dynamic MCP server, `/mcp`, per-session lifecycle, SDK↔wire mapping — `AddMcpSurface()` |
 | `dotnet/src/Fdc3.Server` | The FDC3 front end: `/fdc3` WebSocket, socket handler, idle sweep — `AddFdc3Surface()` |

@@ -1,0 +1,1299 @@
+# Capabilities: what each component owns
+
+A component-by-component inventory, written to be **searched**. When you want to know who owns a
+thing — the FDC3 error vocabulary, the readiness verdict, raise loop protection, agent naming,
+quota admission, the interop router seat — search this file for the term and land on the component
+that is authoritative for it.
+
+It is deliberately not the other three:
+
+- **ARCHITECTURE.md** says *why* the design is shaped this way. This file says *where a thing lives*.
+- **docs/SPEC-COVERAGE.md** and **docs/FDC3-COVERAGE.md** say what of each external spec is
+  implemented. This file says nothing about coverage.
+- **README.md** says how to run it.
+
+## How to read an entry
+
+Every component has the same five parts, and the last three are the point of the document:
+
+- **Owns** — what this component is authoritative for. The search terms live here.
+- **Refuses, and how it says so** — the condition, then *exactly* what the caller observes: the
+  error literal, the status code, the exception, the log line, or nothing at all. **A refusal that
+  is silent is marked silent**, because a silent drop is the single hardest behaviour to discover
+  from the code and the most expensive to rediscover in an incident.
+- **Does not own** — things a reader might reasonably expect to find here, and the component that
+  actually has them. Most wrong guesses about this repo are boundary guesses, so these lines are
+  load-bearing.
+- **Gaps and deviations** — the honest limitations, in place rather than in a footnote.
+- **Proven by** — where the claims are asserted, so "is this still true?" is answerable.
+
+Two things worth knowing before you use it. Every wire shape exists **twice** — a TypeScript zod
+schema and a C# record, with golden-JSON parity tests both ways — so "who owns this message shape"
+has two correct answers, and the TypeScript entries name each shape's C# twin. And the `.NET`
+entries are one per assembly, while the TypeScript entries go finer than one per package, because
+that is the granularity at which each side actually has distinct owners.
+
+**Keeping it true:** this is a description of code, so it goes stale the way code does. Update the
+affected entry in the same commit as any change to a component's surface, refusals, or boundaries —
+the same rule the audience docs already follow.
+
+## Index: where a thing lives
+
+| Thing | Owner |
+|---|---|
+| Bus envelope, topics, message kinds | `Platform.Core` / `@platform/interop` |
+| Internal error taxonomy (`TIMEOUT`, `NO_HANDLER`, …) | `Platform.Core` / `@platform/interop` |
+| Who is live and what they registered | `Platform.Core` (`CapabilityRegistry`) |
+| Who *could* run but isn't (launch hints) | `Platform.Core` (`LaunchDirectory`) |
+| Provider resolution verdicts (ambiguous, target not found) | `Platform.Core` (`ProviderResolver`) |
+| Ambiguity *policy* and the `targetAppId` convention | `Mcp.Core` (`ToolCatalog`) |
+| JSON Schema validation of arguments and results | `Platform.Core` (`SchemaCheck`) |
+| Invocation delivery, and the only thing topology changes | `Platform.Core` (`IInvocationDispatcher`) |
+| MCP tasks, retention, deferred results | `Mcp.Core` (`TaskStore`) |
+| Resource templates and the spec-fixed 100-value completion cap | `Mcp.Core` (`ResourceTemplateCatalog`) |
+| Asking the client's LLM (sampling) | seam in `Platform.Core`, implementation in `Mcp.Server` |
+| Asking a human (elicitation) | seam in `Platform.Core`, implementation in `Mcp.Server` |
+| MCP sessions, listChanged, the logging channel | `Mcp.Server` |
+| The readiness *contract* | `Platform.Hosting` (`IProtocolSurface`, `SurfaceReadiness`) |
+| The readiness *verdict*, `/readyz`, `/healthz` | `McpBridge.Server` |
+| FDC3 error literals (the closed 24-member union) | `Fdc3.Core` (`ResponseErrorDetail`) |
+| Agent naming, reserved names, duplicate-name policy | `Fdc3.Core` (`AgentNames`) |
+| Agent connection state machine, degradation, drain | `Fdc3.Core` (`AgentSession`) |
+| Per-agent quotas (in-flight, requests/sec) | `Fdc3.Core` (`AgentQuota`) |
+| Raise loop protection | `Fdc3.Core` (`RaiseLoopGuard`, `MaxRemoteHops`) |
+| Discovery fan-out, collation, `errorSources` | `Fdc3.Core` (`PeerIntentBroker`) |
+| The container as an asker (remote intents) | `Fdc3.Core` (`RemoteIntentCoordinator`, `RemoteIntentGateway`) |
+| Defensive binding of untrusted frames | `Fdc3.Core` (`Fdc3Json.TryBind`) |
+| The `/fdc3` endpoint, agent sweep | `Fdc3.Server` |
+| Composition root, OpenFin transport, dev `/bus` hub, telemetry export | `McpBridge.Server` |
+| Metrics and spans (the instruments themselves) | `Platform.Core` + `Fdc3.Core` diagnostics |
+| Every message shape as zod | `@platform/interop` |
+| Registration aggregation, satellite ingress | `@platform/kernel` |
+| The proxy intent listener that settles `getResult()` | `@platform/kernel` |
+| The interop router seat | `@platform/kernel` (`InteropRouterCore`) |
+| Launch-on-intent | `@platform/kernel` |
+| The app-facing registration API | `@platform/platform` (`PlatformClient`) |
+| Demand-driven resource hosting | `@platform/platform` |
+| The reference external Desktop Agent, and its provider mode | `@demo/fdc3-agent` |
+
+## .NET components
+
+### Platform.Core
+
+`dotnet/src/Platform.Core` — the protocol-neutral platform machinery: bus, wire envelope, capability
+registry, launch directory, provider resolution, invocation dispatch, resource/sampling coordination,
+diagnostics and bridge options. It lives here because every type in it passes the placement test —
+a second, non-MCP front end (`Fdc3.Core` is one) still needs it — and it references neither `Mcp.Core`
+nor the MCP SDK, a boundary the project reference graph enforces rather than convention.
+
+**Owns**
+
+- `Envelope` / `Participant` / `MessageKind` (`publish|request|response|error|progress`) — the platform bus wire envelope, `v: 1`
+- `Topics` — `platform/control`, `platform/sampling`, `platform/kernel/bridge`, `platform/kernel/ingress`, and the `Intent()`/`Channel()`/`Broadcast()`/`Replies()` builders
+- `ErrorCodes` — the whole internal taxonomy: `TIMEOUT`, `VALIDATION_FAILED`, `NO_HANDLER`, `AMBIGUOUS_HANDLER`, `DISCONNECTED`, `HANDLER_ERROR`, `ABORTED`, `PROTOCOL_ERROR`, `UNAUTHORIZED`, `INTERNAL`; `PlatformBusException` is their carrier
+- `BusConnection` (`IBusConnection`) — the bridge's bus seat: infinite jittered reconnect, re-subscribe on reconnect, correlated request/response with deadlines, bounded outbound publish queue (`OutboundQueueLimit`, default 500, oldest-dropped), non-terminal `onProgress` delivery
+- `IBusTransport` / `BusHub` / `LocalHubTransport` — the dev in-process fabric and its routing by topic subscription, sender excluded
+- `IgnoreRequest.Instance` — the sentinel a request handler returns to decline without answering, so several handlers can share one topic
+- `CapabilityRegistry` (`ICapabilityRegistry`) — live registrations keyed by `instanceId`; per-item validation, idempotent upsert, `Changed`/`Lifecycle` events, TTL `Sweep`, `LiveByApp()` (newest instance per appId wins)
+- `LaunchDirectory` (`ILaunchDirectory`) — launchable *hints* (`LaunchableApp`: appId, title, intents, icons) pushed by `kernel.registry`. Deliberately a separate store from the registry: hints, never contracts
+- `ProviderResolver` (`IProviderResolver`) — the routing rules: `Groups()` (capability name → live providers ordered by appId + latents), and `Resolve(name, arguments, targetAppId)` returning the closed `ProviderResolution` hierarchy (`Resolved`, `Ambiguous`, `NotFound`, `TargetNotFound`, `ValidationFailed`)
+- `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations
+- `IInvocationDispatcher` + `ResolvedInvocation` — the delivery seam; `DirectInvocationDispatcher` (app-direct) and `KernelIngressDispatcher` (kernel, deadline + 500ms `OuterGrace`)
+- `ControlPlane` (`IControlPlane`) — registration/heartbeat/unregister/`task.complete`/`kernel.registry` handling, `bridge.hello` announcement, `bridge.resync` for unknown heartbeats, and the app-direct↔kernel trust rule
+- `ResourceCoordinator` (`IResourceCoordinator`) — MCP resource semantics over channels: subscriber sets per channel, `channel.listeners` publishing, `channel.data` caching, `channel.snapshot` reads with cache fallback, provider-loss reconciliation, `DropSession`
+- `DeferredInvocationRegistry` (`IDeferredInvocationRegistry`) — the `appId:deferralId` correlation table between a task-augmented invocation and its out-of-band `task.complete`
+- `SamplingCoordinator` (`ISamplingCoordinator`) — the app→bridge `sampling.createMessage` leg and its own deadline
+- `ISamplingBroker` / `SamplingSessionSelector` / `NullSamplingBroker` — the neutral seam for "ask the connected client's LLM", plus the pure recency+capability selection rule
+- `IInteractionGate` / `NullInteractionGate` — the neutral seam for "ask a human" (`PickCandidateAsync`, `ConfirmAsync`) with `Unsupported` as the degradation contract
+- `BridgeOptions` (section `Bridge`) — `Transport`, `Topology`, `KernelAppId`, `HeartbeatIntervalMs`, `AppTtlMs`, `SweepIntervalMs`, `HelloIntervalMs`, `DefaultToolTimeoutMs`, `SnapshotTimeoutMs`, `SamplingTimeoutMs`, `DefaultSamplingMaxTokens`, `HubMaxFrameBytes`, `WebSocketKeepAliveMs`, `TaskApprovalTimeoutMs`, `TaskRetentionMs`, `ProgressThrottleMs`, `McpLogLevel`, `OpenFin*`
+- `BridgeDiagnostics` — the single `Meter`/`ActivitySource` named `OpenFin.McpBridge`, `DiagnosticTags`, `DiagnosticOutcomes`, `ResolutionOutcomes`, and the neutral instruments `mcpbridge.resolution.count`, `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active`, span `mcpbridge.dispatch`
+- Wire records: `CapabilityRegistration`, `ToolDefinition`/`ToolBinding`/`ToolAnnotations`/`IconDefinition`, `ResourceDefinition`, `ResourceTemplateDefinition`, `RegistrationAck`, `ToolResultEnvelope` (`platform.toolResult`), `DeferredResultEnvelope` (`platform.deferredResult`), `InvocationProgress`, `KernelIngressMessage`, `KernelRegistryMessage`, `SamplingCreateMessage`/`SamplingResultMessage`, `WsFrame`
+
+**Refuses, and how it says so**
+
+- Tool name not matching `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`, blank description, non-object `inputSchema`, `inputSchema` whose `type` is not `"object"` → per-item `RegistrationItemResult { Accepted = false, Error }` in the ack; the item is stripped from the stored registration and a warning logged
+- Intent binding without `intent` or without `contextType`; request binding without `topic`; any other binding type → `"unknown binding type '<x>'"` in the same per-item ack
+- Resource without a valid absolute URI, without a name, or with a binding type other than `"channel"`/no `channelId` → per-item ack error
+- Resource template without a `{variable}`, without a name, or without a `readTopic` → **stripped and logged only**; `RegistrationAck` has no per-template item list, so the client learns only that `Accepted` went false
+- Registration whose identity ≠ envelope source (app-direct) → `PlatformBusException(VALIDATION_FAILED, "registration identity (…) must match envelope source (…)")` back as an `error` envelope
+- Registration on the kernel link from any appId other than `Bridge:KernelAppId` (kernel topology) → `PlatformBusException(VALIDATION_FAILED, "only 'platform-kernel' may register on the kernel link (got '…')")`
+- `task.complete` whose `AppId` ≠ envelope source appId (app-direct only) → **silently dropped**, with a warning log; kernel mode does not re-check (the kernel enforces it before forwarding)
+- `task.complete` for a deferral key nobody registered → **silent no-op**, logged at Debug ("no awaiting task (dropped)")
+- Heartbeat from an unknown instance → `Heartbeat()` returns false, the bridge publishes `bridge.resync` for that instanceId and raises `ResyncRequested`
+- Malformed `capabilities.register` payload → `PlatformBusException(PROTOCOL_ERROR, "malformed capabilities.register payload")`
+- Malformed `sampling.createMessage` / empty messages → `PlatformBusException(PROTOCOL_ERROR, "malformed sampling.createMessage payload")`
+- Sampling with no capable client → `PlatformBusException(NO_HANDLER, "no connected agent client supports sampling — …")`; sampling past `SamplingTimeoutMs` → `TIMEOUT`
+- Arguments failing the provider's registered `inputSchema` → `ProviderResolution.ValidationFailed(detail)`, detail capped at five violations (or the literal `"does not match the registered schema"` when the evaluator produced no per-node errors); an unusable registered schema → `"registered schema is unusable: …"`
+- Several candidates and no `targetAppId` → `ProviderResolution.Ambiguous`; a named target that is neither live nor launchable → `TargetNotFound` **with** the candidate list
+- Intent dispatch to a launch target under app-direct → `PlatformBusException(NO_HANDLER, "'<app>' is not running, and launching apps requires the kernel topology")`
+- Any binding type other than `intent`/`request` at dispatch → `PlatformBusException(INTERNAL, "unsupported binding '<x>'")`
+- `Subscribe`/`ReadAsync` for a URI with no live provider → `PlatformBusException(NO_HANDLER, …)`; the message differs when the channel is *remembered* — `"the app providing <uri> is currently offline; existing subscriptions stay armed and will resume if it returns"`
+- Snapshot read that neither answers nor has a cached value → `PlatformBusException(TIMEOUT, "… did not answer the snapshot request and no cached data exists yet")`
+- Request while the bus is disconnected → `PlatformBusException(DISCONNECTED, "bus is not connected", retryable: true)`; every pending request is failed on session-down rather than left hanging
+- Response envelope with no `correlationId` → dropped with a warning; a response whose correlation is unknown (late after timeout) → **dropped silently**
+- `progress` envelope for an unknown or already-settled request → **dropped silently**; a throwing `onProgress` sink is swallowed with a warning
+- `ReportProgress` while disconnected → **dropped, never queued** (advisory by contract)
+- Publish while the outbound queue is over `OutboundQueueLimit` → oldest publish dropped with a warning
+- Bus hub frame of an unrecognised `WsFrameTypes` → dropped with a warning; a hub member whose delivery throws is detached
+
+**Does not own**
+
+- MCP vocabulary of any kind — `tools/*`, `resources/templates/*`, tasks, elicitation wire, `notifications/*` → `Mcp.Core` / `Mcp.Server`
+- FDC3 vocabulary of any kind, including the error literals → `Fdc3.Core`
+- Which client answers a sampling request, and how elicitation is phrased → `Mcp.Server` (`McpSamplingBroker`, `McpElicitationGate`) behind the two seams above
+- The `targetAppId` argument convention, merged tool descriptions, ambiguity *policy* → `Mcp.Core.ToolCatalog`; the resolver returns a verdict and stops
+- Any OpenTelemetry SDK dependency — instruments are BCL `Meter`/`ActivitySource`; subscription is `McpBridge.Server`'s
+- The OpenFin transport implementation and the dev `/bus` endpoint → `McpBridge.Server` (`OpenFinTransport`, `WebSocketHubHandler`)
+- ASP.NET types of any kind, including `IProtocolSurface` → `Platform.Hosting`
+
+**Gaps and deviations**
+
+- All state is in-process: a restart loses registrations, deferrals and cached channel data (apps re-register on the next hello)
+- `RecordResolution` tags `mcpbridge.capability` with the caller-supplied name **verbatim, including names that matched nothing** — unbounded cardinality from an untrusted source; a deployment must set explicit per-stream cardinality limits
+- The dispatch span is the last of the trace: no `traceparent` rides an `Envelope`, so kernel → router → app legs are correlated by invocation id only
+- Duplicate resource URIs across apps resolve last-writer-wins deterministically by appId, which is a silent shadowing rather than an error
+- `BusConnection._connectGate` and the hub's per-socket send semaphore are deliberately never disposed (documented in-place)
+- A registered instance that stops heartbeating survives up to `AppTtlMs` on the MCP surface; the container lifecycle path that beats it is TypeScript-side (kernel topology only)
+
+**Proven by** — `dotnet/tests/Platform.Core.Tests` (`CapabilityRegistryTests`, `ProviderResolverTests`, `SchemaCheckTests`, `InvocationDispatcherTests`, `ControlPlaneTests`, `ResourceCoordinatorTests`, `SamplingCoordinatorTests`, `SamplingSessionSelectorTests`, `DeferredInvocationRegistryTests`, `BusConnectionTests`, `ProtocolJsonTests`, `DiagnosticsTests`) — a project with a single project reference, so its inability to see `Mcp.Core` is itself the proof the neutral half stands alone.
+
+### Platform.Hosting
+
+`dotnet/src/Platform.Hosting` — three hosting seams and nothing else: `IProtocolSurface`,
+`SurfaceReadiness`, `IHostDrainSignal`. It is its own assembly rather than part of `Platform.Core`
+because it takes an ASP.NET dependency (`IEndpointRouteBuilder`) which the neutral core must not, and
+rather than part of either surface because `Mcp.Server` and `Fdc3.Server` must implement it without
+referencing each other.
+
+**Owns**
+
+- `IProtocolSurface` — `Name`, `MapEndpoints(IEndpointRouteBuilder)`, `ContributeReadiness(IDictionary<string, object?>) → SurfaceReadiness`
+- `SurfaceReadiness` — the readonly record struct verdict; `Ready` / `NotReady(reason)`, with the stated contract that **degraded-but-serving is ready** and a reason is required when it is not
+- `IHostDrainSignal` — "has shutdown begun", as a substitutable fact; `HostLifetimeDrainSignal` reads `IHostApplicationLifetime.ApplicationStopping`
+
+**Refuses, and how it says so**
+
+- Nothing at runtime — it is three declarations. Its enforcement is structural: a surface cannot be mounted by the host without implementing all three members, and the host cannot read a surface's internals because the only channel is an untyped dictionary plus a verdict
+
+**Does not own**
+
+- Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `McpBridge.Server`'s `/readyz`
+- Any surface's readiness keys or their meaning → each surface (`mcpSessions`/`mcpLimits`, `fdc3Agents`/`fdc3Limits`)
+- The host's own neutral readiness inputs (draining, bus connectivity) → `McpBridge.Server`
+
+**Gaps and deviations**
+
+- `ContributeReadiness` is called on every `/readyz` request and is contractually required to be cheap and non-blocking, but nothing enforces that
+- The dictionary is untyped `object?`, so a surface writing a non-serialisable value fails at response time rather than at compile time
+- There is no ordering contract between surfaces beyond DI registration order
+
+**Proven by** — `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` (the verdicts, including the draining one, which exists as a seam precisely so it can be substituted in a test host).
+
+### Mcp.Core
+
+`dotnet/src/Mcp.Core` — the MCP projection's SDK-free core: the tool catalog, the resource-template
+catalog, the durable task store, and per-session log routing. It references `Platform.Core` and never
+the reverse. Everything here fails the neutral placement test — a non-MCP front end would not want a
+`targetAppId` argument convention, a `resources/templates/list` projection or MCP's eight log
+severities — but none of it touches the MCP SDK either, which is what makes it unit-testable.
+
+**Owns**
+
+- `ToolCatalog` (`IToolCatalog`) — `List()` projecting `ProviderGroup`s into `CatalogTool`s (single-provider passthrough, or a merged tool with an injected `targetAppId` enum, merged description and merged icons), and `CallAsync` running peel-target → resolve → elicit → dispatch → unwrap → validate-output
+- `ToolCatalog.TargetAppIdArg` (`"targetAppId"`) — the constant that *is* MCP's way of naming a target
+- The deferred-result / MCP-tasks decision: a `platform.deferredResult` reply returns its `Immediate` value synchronously unless `taskAugmented` is true, in which case the call is held open on the deferral
+- Output-contract enforcement: a result violating the registered `outputSchema` becomes an error result, not a passthrough
+- `ResourceTemplateCatalog` (`IResourceTemplateCatalog`) — `resources/templates/list`, level-1 RFC 6570 matching for concrete expansions, template reads and `completion/complete`, all routed through `IInvocationDispatcher` as `request`-binding invocations
+- `ResourceTemplateCatalog.MaxCompletionValues = 100` — a `const`, deliberately not an option; MCP fixes it (`schema.ts` `CompleteResult`: *"Must not exceed 100 items"*)
+- `InMemoryTaskStore` (`ITaskStore`) — `TaskState` (`Working`/`Completed`/`Failed`/`Cancelled`), `TaskRecord`, per-task cancellation tokens, and the retention sweep bounded by `Bridge:TaskRetentionMs`
+- `SessionLogRouter` + `BridgeLogLevel` + `BridgeLogRecord` — the eight RFC 5424 severities as a neutral ascending enum, per-session minimum level, and the `Admits(level, minimum)` filter
+- `McpDiagnostics` — `mcpbridge.mcp.sessions.active`, `mcpbridge.mcp.tool.calls`, `mcpbridge.mcp.tool.duration`, span `mcpbridge.mcp.tool_call`, all created on `BridgeDiagnostics.Meter`
+
+**Refuses, and how it says so**
+
+- Unknown tool → error result: `"unknown tool '<name>' — it may have been unregistered (app closed?)"`
+- Ambiguous call the gate could not resolve → `"multiple apps can handle '<name>': <candidates>. Call again with 'targetAppId' set to one of them."`
+- User declined the ambiguity pick → `"the user declined to choose an app to handle '<name>', so the call was not made."`
+- User declined a launch → `"the user declined to launch '<app>', so '<name>' was not run."` (`AnsweredBy` set)
+- Named target that cannot handle the tool → `"no app '<target>' can handle tool '<name>'; candidates: …"`
+- Arguments failing the schema → `"arguments failed the tool's registered schema: <detail>"`
+- Result violating the registered `outputSchema` → `"the app '<app>' answered, but its response violates the tool's registered outputSchema: <detail>"` plus a warning log
+- Dispatch `TIMEOUT` → `"the app '<app>' did not answer within <n>s — it may be busy or awaiting user input"`; `DISCONNECTED` → `"the platform bus is currently disconnected; try again shortly"`; anything else → `"<CODE>: <message>"`
+- Task-augmented deferral with no decision inside `Bridge:TaskApprovalTimeoutMs` → error result `"… no decision arrived within <n>s, so the task did not complete."`; a genuine `tasks/cancel` rethrows `OperationCanceledException` so the executor records `Cancelled`, not `Failed`
+- Template read matching no live template → `PlatformBusException(NO_HANDLER, "no live app provides a resource template matching <uri>")`
+- Completion for an unknown template or a variable with no completion topic → `CompletionOutcome.Empty` (not an error — the spec-correct "no suggestions")
+- Completion whose dispatch failed → logged warning, `CompletionOutcome.Empty` — a **silent** degradation by design, because completion is mid-typing UX
+- More than 100 completion values → truncated to 100 with the true `Total` and `HasMore: true`
+- `UpdateStatus` on an already-terminal task → returns the existing record unchanged (never revives); `StoreResult` racing a `Cancel` → the `Cancelled` terminal wins
+- A log record below a session's minimum level → **not sent**, silently, per session
+
+**Does not own**
+
+- Which app answers, targeting rules, ambiguity detection, argument validation → `Platform.Core.ProviderResolver`
+- How a human is asked, and how a client's LLM is reached → `IInteractionGate` / `ISamplingBroker` implementations in `Mcp.Server`
+- Any SDK type — `CallToolResult`, `Tool`, `McpTask`, `LoggingLevel` → `Mcp.Server` (`McpSurfaceMap`, `McpTaskStoreAdapter`, `McpLogForwarder`)
+- Serving `tasks/get|result|list|cancel` — the store is driven through the SDK's `IMcpTaskStore` by `Mcp.Server`
+- Resolving `task.complete` frames into deferrals → `Platform.Core.ControlPlane`; the catalog only registers and awaits
+
+**Gaps and deviations**
+
+- The task store is in-memory: a bridge restart loses every pending task, and a client polling `tasks/get` gets "task not found". `ITaskStore` is the seam a durable store would replace
+- MCP's `input_required` task status is unused — the bridge never asks the client for more input mid-task; `McpTaskStatus.InputRequired` maps down to `Working`
+- `ListTasksAsync` has no pagination and ignores the cursor
+- URI-template matching is RFC 6570 **level 1 only** — a single `{variable}` per path segment; query, fragment and exploded variables are out of scope
+- The merged-tool surface advertises the *primary* provider's `outputSchema` while validating against the *answering* provider's, so same-named tools across desks must share an output contract or the advertised schema lies
+- `mcpbridge.tool` carries the caller-supplied tool name verbatim, including unknown ones — the same unbounded-cardinality gap as `mcpbridge.capability`
+
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` (`ToolCatalogTests`, `ToolCatalogElicitationTests`, `ResourceTemplateCatalogTests`, `TaskStoreTests`, `SessionLogRouterTests`, `McpDiagnosticsTests`).
+
+### Mcp.Server
+
+`dotnet/src/Mcp.Server` — the MCP front end as a server library: `AddMcpSurface()`, the fully dynamic
+MCP server, the `/mcp` streamable-HTTP endpoint, per-session lifecycle, and every place an official
+MCP SDK type is named. It sits above both cores because it is the only assembly allowed to see the
+SDK; everything below states its needs through seams (`ISamplingBroker`, `IInteractionGate`,
+`ITaskStore`) that this library implements or adapts.
+
+**Owns**
+
+- `AddMcpSurface()` — registers `McpDiagnostics`, `IToolCatalog`, `IResourceTemplateCatalog`, `ITaskStore`, `McpTaskStoreAdapter`, `McpTaskExecutor`, `ISamplingBroker`, `McpSessionRegistry`, `BridgeNotifier`, `McpLogForwarder`, the SDK server, `McpSurfaceWorker` and the `IProtocolSurface`
+- `McpProtocolSurface` — maps `/mcp`; contributes `mcpSessions` and `mcpLimits` (`defaultToolTimeoutMs`, `snapshotTimeoutMs`, `samplingTimeoutMs`, `defaultSamplingMaxTokens`, `taskApprovalTimeoutMs`, `taskRetentionMs`, `progressThrottleMs`, `logLevel`, `maxCompletionValues (spec-fixed)`); **always returns `SurfaceReadiness.Ready`**
+- The dynamic handler set — `WithListToolsHandler`, `WithCallToolHandler`, `WithListResourcesHandler`, `WithListResourceTemplatesHandler`, `WithReadResourceHandler`, `WithCompleteHandler`, `WithSubscribeToResourcesHandler`, `WithUnsubscribeFromResourcesHandler`, `WithSetLoggingLevelHandler` — every one reads the live registry rather than attribute-discovered static tools
+- Declared server capabilities: `Tools { ListChanged = true }`, `Resources { Subscribe = true, ListChanged = true }`, `Completions`, `Logging`, plus tasks (advertised by the SDK once `McpServerOptions.TaskStore` is set)
+- `McpSurfaceMap` — the only mapping of our wire records onto SDK types (`IconDefinition` → `Icon` with the single size descriptor promoted to a one-element list; `ToolAnnotations` → SDK `ToolAnnotations`)
+- `McpSessionRegistry` — live `McpServer`s with a monotonic connect sequence, so "most recently connected" is answerable
+- `McpSamplingBroker` (`ISamplingBroker`) — capability-gated session selection + `McpServer.SampleAsync`; the `maxTokens` fallback to `Bridge:DefaultSamplingMaxTokens`
+- `McpElicitationGate` (`IInteractionGate`) — SEP-1330 `TitledSingleSelectEnumSchema` for the ambiguity pick, an empty schema for a confirmation
+- `McpTaskExecutor` — the manual task lifecycle the SDK's automatic path cannot serve for a dynamic tool surface: create → return `CreateTaskResult` now → run in the background → `StoreResult`
+- `McpTaskStoreAdapter` (`IMcpTaskStore`) — the only place SDK task types meet the Core store; `CapTtl` caps a client-requested TTL at `Bridge:TaskRetentionMs`
+- `BridgeNotifier` — registry/launch-directory changes → `tools/list_changed` + `resources/list_changed`; channel data → `notifications/resources/updated` for subscribed sessions only
+- `McpLogForwarder` — the SDK adapter over `SessionLogRouter`; logger names `bridge.registry`, `bridge.tools`, `bridge.resources`, `bridge.launch`, `bridge.session`
+- `McpProgressRelay` — two independent lenses on `InvocationProgress`: `notifications/progress` (only with a client `progressToken`, throttled by `Bridge:ProgressThrottleMs`) and the log channel (always)
+- `McpSurfaceWorker` — attaches the notifier and log forwarder in its synchronous prelude (before the bus starts), then owns the task-retention sweep
+
+**Refuses, and how it says so**
+
+- A client that did not declare the elicitation capability → both gate methods return `Unsupported` **without touching the wire**, and the catalog silently takes its non-interactive path (fail-fast on ambiguity, automatic launch)
+- Elicitation `accept` with a missing/blank/non-string pick field → treated as `Declined`; `decline` and `cancel` are both "do not proceed"
+- No connected session declared the `sampling` capability → `SamplingOutcome.NoCapableClient` (a result, never a throw), which the coordinator turns into `NO_HANDLER`
+- `resources/read`, `resources/subscribe` failing in the core → re-thrown as `McpException($"{code}: {message}")`
+- A `completion/complete` whose `ref` is not a `ResourceTemplateReference`, or that carries no argument → an empty `CompleteResult` (there are no promptable completions)
+- Structured content that is not a JSON **object** → `StructuredContent` is left null and the value reaches the agent only through the text block; strict clients reject non-object structured content
+- `tasks/get|result|cancel` for an unknown task → `McpException("task not found: '<id>'")`; `GetTaskResultAsync` for a task with no stored result returns the JSON literal `null`
+- A notification to a dead or stalled session → **fire-and-forget, swallowed**: `BridgeNotifier` logs a warning, `McpLogForwarder` and `McpProgressRelay` log at Debug. Nothing is ever queued for a gone client
+- A progress frame inside the throttle window → **dropped, never queued**; progress is advisory and monotonic because the upstream owns the counter
+- A log record below the session's level → not sent (the filter is `SessionLogRouter`'s)
+
+**Does not own**
+
+- Per-envelope hot-path narration — the MCP logging channel covers **lifecycle only**, by design; a line per bus message would swamp both wire and client
+- The `sampling.createMessage` bus leg and its deadline → `Platform.Core.SamplingCoordinator`
+- Resolving deferrals from `task.complete` → `Platform.Core.ControlPlane`
+- `IResourceCoordinator`, `IProviderResolver`, `IInvocationDispatcher`, `IControlPlane` instances → registered by the host; this library only resolves them
+- The FDC3 surface, in any respect — the two server libraries never reference each other
+
+**Gaps and deviations**
+
+- Sampling is **text-only**: `CreateMessageRequestParams.Tools`/`ToolChoice` exist in SDK 1.4.1 and are deliberately never populated (SEP-1577 gap)
+- Elicitation, sampling and tasks are all reshaped by the MCP 2026-07-28 RC (SEP-2322 MRTR, SEP-2663); each is behind exactly one class so migration is a leaf change
+- The MCP surface can never report not-ready: zero connected sessions is its normal state, and an empty registry is an honest empty `tools/list`
+- The SDK's own task augmentation is bypassed entirely — it keys on `RequestContext.MatchedPrimitive`, which a fully dynamic surface never has
+- `McpProgressRelay` narrows our `double` progress to the SDK's `float` (lossless in practice, since the counter is a small monotonic integer)
+
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/McpBridge.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
+
+### Fdc3.Core
+
+`dotnet/src/Fdc3.Core` — the FDC3 Desktop Agent Bridging projection: the connection state machine,
+agent naming, per-agent quotas, the spec-shaped records, the frame codec, the error vocabulary, the
+intent catalog and router, the peer broker, the loop guard, and the container-origin remote-intent
+path. It references `Platform.Core` and **only** `Platform.Core` — the sibling of `Mcp.Core`, never a
+consumer of it. Bridging is `@experimental`, so every spec-shaped type lives inside this assembly and
+nothing outside may depend on a bridging message shape.
+
+**Owns**
+
+- `AgentSession` — one connected agent: `AgentConnectionState` (`Connecting → Authenticating → Active ⇄ Degraded → Draining → Closed`, with `Rejected` reachable only pre-`Active`), one bounded outbound channel drained by one pump task, `TrySend` (which **draws the liveness verdict itself**), `MarkSeen`, `TryRecoverDrainedQueue`, `AwaitResponses`/`TryRouteResponse`/`FailAllPending`, `DrainAsync`
+- `AgentSessionRegistry` (`IAgentSessionRegistry`, `IAgentPeers`) — the Bridge Connection Protocol: `hello` on accept (the bridge speaks first), handshake → auth → name → channel merge → `connectedAgentsUpdate`, all under one `_connectionGate` per the spec's atomicity requirement; the sweep; bulk teardown with a public departure broadcast; `ActivePeersExcept` / `ByAssignedName`
+- `AgentNames` — `Sanitize` (ASCII alphanumeric + `-_.`, max 64, fallback `"agent"`), `Assign` (derive `-2`…`-99` or refuse), `QualifyRemoteAppId` / `IsRemote` / `RemotePrefix = "ext:"`
+- `AgentQuota` + `QuotaRejection` (`None`/`InFlight`/`Rate`) — per-**session** admission control: a fixed one-second rate window tested first, then the in-flight ceiling; an `IDisposable` lease with a generation counter so a teardown-racing release cannot decrement past zero
+- `IAgentAuthenticator` + `DevOpenAgentAuthenticator` — the auth seam, its `CanVerify` property, and the **fail-closed** default
+- `IAgentChannel` + `AgentCloseReason` (`Normal`, `ProtocolError`, `FrameTooLarge`, `Unauthorized`, `Unresponsive`) — the transport seam, deliberately free of `System.Net.WebSockets`
+- `Fdc3BridgeOptions` (section `Fdc3`) — `Enabled`, `BridgeVersion`, `SupportedFdc3Versions` (`["2.2"]`), `AuthRequired`, `ContainerAgentName` (`openfin-container`), `DuplicateNamePolicy` (`derive`|`reject`), `HandshakeTimeoutMs` 10 000, `AgentTtlMs` 60 000, `DegradedGraceMs` 30 000, `SweepIntervalMs`, `OutboundQueueDepth` 256, `MaxFrameBytes` 1 MiB, `MaxInFlightRequestsPerAgent` 64, `MaxRequestsPerSecondPerAgent` 200, `DrainTimeoutMs` 2 000, `PeerRequestTimeoutMs` 1 500, `ForwardRaiseTimeoutMs` 60 000, `MaxRemoteHops` 4
+- `BridgingFrameCodec` + `FrameRejection` (`TooLarge`, `NotJson`, `NotAnObject`, `MissingType`, `MissingPayload`, `MissingMeta`, `PayloadMismatch`) — envelope-shape validation with **no escaping exceptions** and no trailing content after the JSON value
+- `Fdc3Json` — the FDC3 wire's own `JsonSerializerOptions` (separate from `PlatformJson` on purpose) and `TryBind<T>`, the only sanctioned way to bind an untrusted payload (a missing `required` member **throws** in System.Text.Json, so a `null` check is not coverage)
+- `ResponseErrorDetail` — the closed 24-member FDC3 error vocabulary as a type with a private constructor, `From`/`TryFrom`/`FromPeer`, and a `JsonConverter` that refuses a non-member in **both** directions. It types both `payload.error` and every item of `meta.errorDetails`
+- `ResolveError` / `ResultError` / `BridgingError` — the literal constants; `Fdc3ErrorMap` — the **phase-split** mapping from a `ProviderResolution` or a `PlatformBusException` to a literal
+- Spec-shaped records: `ConnectionStepTypes` + `HelloMessage`/`HandshakeMessage`/`AuthenticationFailedMessage`/`ConnectedAgentsUpdateMessage`; `AgentRequestMessage`/`BridgeRequestMessage`/`AgentResponseMessage`/`BridgeResponseMessage`/`AgentErrorResponseMessage`/`BridgeErrorResponseMessage` and their metas; `AppIdentifier`, `DesktopAgentIdentifier`, `BridgeParticipantIdentifier`, `DesktopAgentImplementationMetadata`; `IntentMessageTypes`, `AppIntent`, `AppMetadata`, `IntentMetadata`, `IntentResolution`, `IntentResult`
+- `ChannelsState.Snapshot` — step 5's merge ("existing state takes precedence"; unknown context types appended, never reordered) and step 7's discard when the last agent leaves
+- `IntentCatalog` (`IIntentCatalog`) — the FDC3 projection over the same `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses: `FindIntent`, `FindIntentsByContext`, `RaiseAsync` returning `RaiseOutcome.Accepted`/`Failed`. The `type`-strip-then-restamp symmetry that makes an FDC3 raise byte-identical to an MCP `tools/call`
+- `IntentRequestRouter` (`IIntentRequestRouter`) — the socket-origin wire face: quota admission, clone-then-background, local raise vs. forward, `SocketRelay` writing both spec phases back down the origin socket, `SendCollated`/`SendRaw`/`SendError`
+- `PeerIntentBroker` (`IPeerIntentBroker`) + `PeerAsk` + `IRaiseRelay` + `IntentCollation` — one fan-out and one forwarded-raise implementation shared by both origins; `Stamp` (the bridge, not the peer, adds `desktopAgent`)
+- `RaiseLoopGuard` (`IRaiseLoopGuard`) — the in-process re-entrancy guard keyed on the **(agent, app) pair**, counted so concurrent raises of the same pair do not clear each other
+- `RemoteIntentGateway` (`IRemoteIntentGateway`) + `RemoteIntentCoordinator` (`IRemoteIntentCoordinator`) — the container-origin direction over `platform/fdc3/remote`; `CollectingRelay` accumulating both phases into one bus response
+- `Fdc3RemoteTopics.Remote`, `RemoteIntentMessageTypes` (`fdc3.remote.findIntent` / `…findIntentsByContext` / `…raiseIntent`), `RemoteRaisePhase` (`resolution`/`result`), and the request/response records including `route`, `source`, `errorDetail` and `errorPhase`
+- `Fdc3Diagnostics` — `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections`, `.requests.active`, `.requests.rejected`, `.raise.duration`, `.fanout.duration`, `.peer.answer.duration`, `.peer.failures`, `.outbound.drops`; spans `mcpbridge.fdc3.raise`, `.fanout`, `.raise.forward`; and the vocabularies `IntentDirections`, `IntentOperations`, `ConnectionRejectReasons`, `RequestRejectReasons`, `PeerFailureReasons`
+
+**Refuses, and how it says so**
+
+- Undecodable or oversized frame → the socket is **closed** with `AgentCloseReason.FrameTooLarge` / `ProtocolError` and the description `BridgingError.MalformedMessage`; no response frame, because before the handshake there is no correlation to answer on
+- Any non-`handshake` frame while `Connecting` → closed, `ProtocolError`, `"expected handshake"`
+- Handshake that does not bind the schema → closed with `MalformedMessage`
+- Auth failure → `authenticationFailed` **queued first**, then the socket closed (`Unauthorized`); the failure message never distinguishes "unknown key" from "bad signature" — a precise failure on a loopback socket is a free oracle
+- Requested name already taken, `DuplicateNamePolicy=reject` (or 99 derivations exhausted) → `authenticationFailed` `"the requested agent name is unavailable"` then close; `ContainerAgentName` is permanently taken
+- Any frame in a terminal state → closed, `"frame received in a terminal state"`
+- No handshake within `HandshakeTimeoutMs` → `Rejected` + closed, `"handshake timeout"`
+- Socket closed (`!ChannelOpen`) → removed immediately, short-circuiting the grace entirely
+- Silence past `AgentTtlMs` → `Degraded` (not closed); `Degraded` past `DegradedGraceMs` → closed, `Unresponsive`. **The sweep's grace is the single closer** — nothing tears an agent down out of band on a second refused enqueue
+- A refused enqueue (queue at `OutboundQueueDepth`, or a `Closed`/`Rejected` session) → `TrySend` returns false, increments `mcpbridge.fdc3.outbound.drops`, and demotes an `Active` session to `Degraded`. The frame is **dropped**, never queued or retried
+- A well-formed frame of a type this bridge does not implement (channels, broadcast) → **silently dropped** after `MarkSeen`, logged at Debug. An agent that broadcasts reaches nothing and is told nothing
+- A response frame with no `meta.requestUuid` → dropped with a warning; a response with no waiter (late, or duplicate) → dropped at Debug
+- A peer's `meta.errorDetails[0]` that is not a JSON string → ignored rather than read (a `GetString()` on another kind would have escaped the receive loop)
+- Quota exceeded → `bridgeErrorResponse` on the matching response type quoting the `requestUuid`, carrying `ResolveError.ResolverUnavailable`; the agent stays connected. **With no `requestUuid` there is nowhere to answer, so the request is silently dropped** (still counted)
+- Malformed `findIntentRequest` / `findIntentsByContextRequest` / `raiseIntentRequest` (including a missing `app.appId`) → `BridgingError.MalformedMessage` on the matching response type
+- Context that is not an object with a non-empty string `type` → `ResolveError.MalformedContext`
+- No app registers the intent → `ResolveError.NoAppsFound`; the intent exists but not at the named app → `ResolveError.TargetAppUnavailable`; arguments failing the target's `inputSchema` → `ResolveError.MalformedContext`
+- Dispatch failures, phase-split: `HANDLER_ERROR` → `ResultError.IntentHandlerRejected`; `TIMEOUT` → `ResolveError.IntentDeliveryFailed` before resolution, `ResultError.NoResultReturned` after; `NO_HANDLER` → `IntentDeliveryFailed`; `DISCONNECTED` → `TargetInstanceUnavailable` / `NoResultReturned`; `UNAUTHORIZED` → `IntentDeliveryFailed` (the open case)
+- A raise naming an unknown `desktopAgent` → `ResolveError.DesktopAgentNotFound`; an agent raising at itself through the bridge → `ResolveError.TargetAppUnavailable`, `"an agent cannot raise at itself through the bridge"`
+- Container-origin raise naming no agent or the container's own → `ResolveError.TargetAppUnavailable`; route at `MaxRemoteHops` or a target already on the route → `ResolveError.IntentDeliveryFailed`; a raise that would re-enter an in-flight inbound raise → `IntentDeliveryFailed`, `"… refusing to close the loop"`
+- A peer that answers nothing inside `PeerRequestTimeoutMs` → an `errorSource` with `BridgingError.ResponseToBridgeTimedOut`; a peer whose queue was full → the same wire literal but a different log line and `PeerFailureReasons.QueueFull`; a peer whose success payload will not bind → `BridgingError.MalformedMessage`; a peer's own error literal is carried through, **sanitised** through `FromPeer` with `IntentDeliveryFailed` as the fallback
+- A target agent's malformed `intentResolution`/`intentResult` on a forwarded raise → `BridgingError.MalformedMessage` to the origin with the responder recorded as the error source, rather than relaying the bad frame
+- A target that dies mid-raise → `FailAllPending` fails every waiter immediately with `BridgingError.AgentDisconnected`, ahead of any timer
+- An internal exception in a background handler → `ResolveError.ResolverUnavailable`, `"internal error"` — **the same literal a quota refusal uses**, so an agent cannot tell them apart
+- Any `findIntent`/`findIntentsByContext` carrying a non-empty `resultType` → **no container app matches at all** (`ResultTypeExcludesEverything`), because no registration declares an output type and the spec's filter is a MUST
+
+**Does not own**
+
+- Registering a remote agent's apps into `CapabilityRegistry` — bridging has **no `addIntentListener` message**, so remote apps are discovered only by fan-out and never enter the registry. That is why they never reach the MCP surface: the exclusion is **structural, not a filter** in `ToolCatalog`
+- Which container app answers, argument validation, deadlines → `Platform.Core.ProviderResolver` / `IInvocationDispatcher`; the catalog owns no routing rules of its own
+- WebSockets, close codes, and the `/fdc3` route → `Fdc3.Server`
+- The kernel-side half of the container-origin path (the interop broker's `handleInfoForIntent`, `handleFiredIntent`, the proxy result listener) → the TypeScript kernel package
+- Channel *messaging* — `broadcast`, `PrivateChannel.*` — despite owning the connect-time channel-state merge
+- `open`, `findInstances`, `getAppMetadata` — out of scope
+- The agent role (joining someone else's bridge) — this process only hosts
+
+**Gaps and deviations**
+
+- A quota refusal is **wire-indistinguishable** from the internal-error path: FDC3 has no "rate limited" member, so both send `ResolveError.ResolverUnavailable`. The distinguishing detail lives in a WARNING log and in `mcpbridge.fdc3.requests.rejected{reason}`
+- A post-connection policy refusal (`UNAUTHORIZED`) has no clean member and maps to `ResolveError.IntentDeliveryFailed` — still open
+- A repeated agent-supplied `requestUuid` is dispatched twice — a caller-facing idempotency gap, unfixable cleanly because FDC3 has no "duplicate request" member
+- The rate window is **fixed, not sliding**: an agent can send up to 2× the ceiling across a window boundary
+- Recovery from `Degraded` on an inbound frame proves the peer is *talking*, not *listening*. A peer whose bytes the OS accepts but whose process never reads them flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal at this layer closes it
+- `route`-based loop protection cannot cross a socket (bridging frames are spec-fixed), so a cycle through two cooperating peer agents is bounded only by the per-agent quotas, not detected
+- `resultType` filtering excludes every container app until an intent binding can declare a result type
+- Standard-context per-type validation is not implemented — only the base `context.schema.json` rule plus the target's own `inputSchema`, which does nothing for a raise aimed at a remote app
+- `AppMetadata.resultType` is deliberately left unset rather than filled with the binding's input context type
+- `AgentNames.QualifyRemoteAppId` / `IsRemote` exist and are tested but are **not called from production code** — remote apps never enter the registry, so the namespacing is a latent guard rather than an active one
+- Unknown fields on an inbound frame are tolerated but never round-tripped: the bridge re-emits only what it models
+- `Fdc3Diagnostics` tags most instruments with the agent name, whose value set is unbounded; `requests.rejected` deliberately omits it for that reason
+
+**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
+
+### Fdc3.Server
+
+`dotnet/src/Fdc3.Server` — the FDC3 front end as a server library: `AddFdc3Surface()`, the `/fdc3`
+WebSocket endpoint and its receive loop, the WebSocket channel adapter, the sweep worker and the
+remote-intent worker. It exists separately from `Fdc3.Core` for the same reason `Mcp.Server` does:
+the state machine must be drivable without a socket, a Kestrel host or a real clock, so everything
+transport-shaped is pushed up here.
+
+**Owns**
+
+- `AddFdc3Surface()` — binds `Fdc3BridgeOptions` with `ValidateDataAnnotations().ValidateOnStart()`, registers `Fdc3Diagnostics`, `IAgentAuthenticator`, `IIntentCatalog`, `IPeerIntentBroker`, `IRaiseLoopGuard`, `IIntentRequestRouter`, `AgentSessionRegistry` behind both `IAgentSessionRegistry` and `IAgentPeers`, `IRemoteIntentGateway`, `IRemoteIntentCoordinator`, `Fdc3SocketHandler`, and the two hosted services
+- `Fdc3ProtocolSurface` — maps `/fdc3` **only when `Fdc3:Enabled`**; contributes `fdc3Agents` (name, state, lastSeen per agent) and `fdc3Limits` (every effective bound and timeout, `authRequired` as a posture)
+- `Fdc3SocketHandler` — accept → `hello` → receive loop → guaranteed teardown in a `finally`; the transport accumulation ceiling `MaxFrameBytes + 1`, checked **mid-message** so a never-terminated message cannot grow unbounded
+- `WebSocketAgentChannel` — the only place in the FDC3 stack that knows what a WebSocket is; `AgentCloseReason` → RFC 6455 close status (`MessageTooBig`, `ProtocolError`, `PolicyViolation`, `EndpointUnavailable`, `NormalClosure`), and close-reason truncation to 120 UTF-8 **bytes** without splitting a surrogate pair
+- `Fdc3SweepWorker` — drives `SweepAsync` on `Fdc3:SweepIntervalMs` through the injected `TimeProvider`, and drains every agent concurrently at shutdown
+- `Fdc3RemoteIntentWorker` — a loop-less hosted service that attaches `RemoteIntentCoordinator` before the bus connects and disposes it at shutdown
+
+**Refuses, and how it says so**
+
+- A non-WebSocket request to `/fdc3` → `400` with the body `"expected a websocket upgrade"`
+- `Fdc3:Enabled=false` → the route is **not mapped at all**; the request 404s rather than being answered rudely
+- Accumulated message bytes over `MaxFrameBytes + 1` → the session is removed with `FrameTooLarge` mid-message, before the last continuation frame arrives
+- `AgentFrameOutcome.Closed` from the registry → the receive loop returns and the `finally` tears the session down
+- A `WebSocketException` → `Unresponsive` + `"socket error"`, logged at Info; a cancelled token → `"bridge shutting down"`
+- A close on an already-closing socket → swallowed ("the peer went first")
+- `Fdc3:AuthRequired=true` with an authenticator that cannot verify → `SurfaceReadiness.NotReady("requires authentication but no verifier is configured — every agent handshake will be refused")`, which the host turns into a `503` prefixed `fdc3: `
+- Degraded agents → deliberately **not** a not-ready condition; they are reported in `fdc3Agents` and nothing more
+
+**Does not own**
+
+- The connection state machine, naming, quotas, the intent surface, the error vocabulary → `Fdc3.Core`
+- The WebSocket keep-alive interval — that is Kestrel-level (`Bridge:WebSocketKeepAliveMs`) and set once by the host for every socket it accepts
+- The bus connection the remote-intent coordinator subscribes on → the host
+- The port it listens on, and the loopback binding → the host's Kestrel `Urls`
+
+**Gaps and deviations**
+
+- `/fdc3` is co-hosted on the bridge's existing listener rather than bound in the spec's **RECOMMENDED 4475–4575** range, so agents must be pointed at a URL instead of discovering the bridge by scanning. Knowing deviation; reversible by mapping a second Kestrel endpoint
+- No TLS: loopback HTTP only
+- The endpoint is unauthenticated by default (`Fdc3:AuthRequired=false`), and loopback is not an authorisation boundary — any local process can connect and be assigned an agent name
+- `Fdc3SweepWorker` uses the injected `TimeProvider` for its `PeriodicTimer`, which is what makes the deadlines fake-clock testable; the socket handler's loop does not
+
+**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`ReadinessTests` for the surface contribution and the auth 503, `ProtocolAbuseTests` for the oversized frame closing only its own socket, `ShutdownTests` for the announced bounded drain).
+
+### McpBridge.Server
+
+`dotnet/src/McpBridge.Server` — the composition root and nothing else: Kestrel + Serilog, the
+OpenTelemetry pipeline, the platform bus (transport selection, the dev `/bus` hub, the bridge's own
+seat), the neutral core services both surfaces project, the health endpoints, and the neutral runtime
+loops. It is the only project that may know both protocol surfaces exist, and the only one that
+references the OpenTelemetry SDK.
+
+**Owns**
+
+- `Program.cs` — every DI registration for the neutral core; `AddMcpSurface()` and `AddFdc3Surface()` registered **before** `BridgeWorker` so surface lifecycle hooks attach before the bus delivers anything
+- Transport selection: `Bridge:Transport=openfin` → `OpenFinTransport`, anything else → `LocalHubTransport` over `BusHub`
+- Dispatcher selection: `Bridge:Topology=kernel` → `KernelIngressDispatcher`, else `DirectInvocationDispatcher` — both handed `BridgeDiagnostics` explicitly
+- `GET /healthz` — pure liveness, `200 {"status":"ok"}`, consulting nothing that can legitimately be not-ready
+- `GET /readyz` — the verdict plus the effective configuration: `status`, `transport`, `topology`, `apps`, `launchable`, host `limits`, and each surface's own keys. `status` values: `ready` (200), `draining`, `bus disconnected`, `surface not ready` (all 503). The body is identical either way
+- The verdict order: **draining first** (a draining host's dead bus is the consequence, not the cause), then bus connectivity, then surface verdicts joined with `; ` and each prefixed by the surface's `Name`
+- `app.Map("/bus")` — the dev-mode platform bus WebSocket endpoint, a host concern rather than a protocol surface
+- `WebSocketHubHandler` — adapts one dev socket to a `BusHub` member; per-socket send lock; mid-message ceiling at `Bridge:HubMaxFrameBytes`
+- `OpenFinTransport` — the container-mode `IBusTransport` over `OpenFin.Net.Adapter`: one IAB topic per platform topic, `DownOnce` per-connect down-signal guard, self-instance loopback filtering, and the `JsonElement` → plain CLR tree conversion the adapter's `Publish(string, object)` requires
+- `BridgeWorker` — attach the control plane and sampling coordinator, connect the bus (retrying forever), publish `bridge.hello` on `Bridge:HelloIntervalMs`, sweep the registry on `Bridge:SweepIntervalMs` against `Bridge:AppTtlMs`
+- `TelemetryOptions` (section `Telemetry`) — `Enabled`, `ServiceName` (`mcp-bridge`), `ConsoleMetrics`, `ConsoleMetricIntervalMs`, `ConsoleTraces`, `Otlp`, `OtlpEndpoint`; the OTel pipeline subscribes **by name** to `BridgeDiagnostics.MeterName` / `ActivitySourceName`
+- One `UseWebSockets` policy (`Bridge:WebSocketKeepAliveMs`) for every socket the host accepts — Kestrel-level, so it cannot be per-surface
+- Serilog's two-stage bootstrap, so a `ValidateOnStart` failure is logged rather than silent
+
+**Refuses, and how it says so**
+
+- Any options section failing `[Range]`/`[Required]`/`[AllowedValues]`/`[Url]` → the **process fails to start** (`ValidateOnStart`), with the bootstrap logger capturing it and `Log.Fatal("bridge terminated unexpectedly")` on the way out
+- A non-WebSocket request to `/bus` → `400`, `"expected a websocket upgrade"`
+- A `/bus` frame over `Bridge:HubMaxFrameBytes` → the socket is closed with `MessageTooBig`, checked mid-message
+- A malformed `/bus` JSON frame → logged at Warning and **skipped**; the socket stays open
+- An IAB message that will not deserialise, has no `Id`, originates from this instance, or whose `envelope.Topic` disagrees with the IAB topic it arrived on → **dropped**, the middle case silently (that is the no-loopback rule)
+- An IAB publish failure → `PlatformBusException(DISCONNECTED, "IAB publish failed: …", retryable: true)`
+- Shutdown begun → `/readyz` 503 `"draining"`, *before* the bus is consulted
+- Bus not connected → 503 `"bus disconnected"`, with an OpenFin-specific reason naming the runtime and the security realm
+- Any surface reporting not-ready → 503 `"surface not ready"` with `"<name>: <reason>"`
+
+**Does not own**
+
+- How either protocol surface is built, or its endpoint path → `AddMcpSurface()` / `AddFdc3Surface()`; the host maps endpoints through `foreach (IProtocolSurface) MapEndpoints` and names neither protocol
+- The MCP `listChanged`/logging forwarders and the task-store sweep → `Mcp.Server`'s own hosted service (tasks are an MCP concept)
+- The FDC3 sweep and the remote-intent attach → `Fdc3.Server`'s workers
+- Surface-specific readiness keys or verdicts → the surfaces
+- Any instrument definition — it subscribes by name and defines none
+
+**Gaps and deviations**
+
+- `/healthz` and `/readyz` are **unauthenticated**, and `/readyz` names the topology, the connected agents and every tuned limit. Right for loopback, wrong for anything else
+- `/readyz` answers *"can I reach the fabric"*, not *"is anyone home"*: under `Transport=openfin` the .NET adapter launches a runtime if none is up and joins the IAB itself, so a bridge with no desks running reports **ready**. "The desks are gone" must be read from `apps`/`launchable`
+- No exporter is on by default — `Telemetry:Otlp`, `ConsoleMetrics` and `ConsoleTraces` are all off, because a dev machine has no collector and the console is also the demo's narration
+- No log correlation (trace/span ids are not stamped into Serilog), and no ASP.NET/HttpClient auto-instrumentation
+- Single-instance assumptions throughout: one bridge process, one container; the OpenFin licence key in the manifests is a placeholder (reported on `/readyz` as a boolean, never the value)
+- The project name is now a misnomer — it hosts two protocols. The rename is a tracked, purely mechanical decision about timing
+- `Bridge:HubMaxFrameBytes` and `Fdc3:MaxFrameBytes` carry the same 1 MiB default but are deliberately **separate knobs**, because they bound two transports facing two populations
+
+**Proven by** — `dotnet/tests/McpBridge.Server.Tests` (`BridgeHost`/`FakeAgent` harness over `WebApplicationFactory<Program>`, plus `IsolationTests`, `SlowConsumerTests`, `AgentFailureTests`, `ProtocolAbuseTests`, `QuotaTests`, `ReadinessTests`, `ShutdownTests`) — the only suite that drives the assembled host over its real endpoints with several agents connected at once.
+
+## TypeScript packages
+
+### @platform/interop
+
+`packages/interop` — the shared wire: every platform message shape as a zod schema, the envelope bus that carries them, the transports underneath, and the FDC3-like intent/channel/broadcast routers on top. It lives here and not in `@platform/platform` because the bridge-facing *contract* is consumed by three unrelated consumers — apps (via `@platform/platform`), the kernel/router (`@platform/kernel`), and the demo apps directly — none of which should depend on the registration ergonomics.
+
+**Owns**
+
+- `Envelope` / `EnvelopeSchema` / `createEnvelope` / `PROTOCOL_VERSION` (= 1) — the one frame every platform message is wrapped in. C# twin: `dotnet/src/Platform.Core/Protocol/Envelope.cs`.
+- `MessageKind` — `publish` | `request` | `response` | `error` | `progress`. `progress` is the only non-terminal kind. C# twin: `MessageKind` in `Envelope.cs`.
+- `AttestedIdentity` / `stripAttestation` — the container-stamped `(uuid, name)`. Deliberately **absent from `EnvelopeSchema`** and stripped by every transport's `send`; it is an in-process fact with no C# twin (the .NET bridge sits outside the container's attestation).
+- `Topics` — `platform/control`, `platform/sampling`, `platform/intents/<name>`, `platform/channels/<id>`, `platform/broadcast/<type>`, `platform/replies/<instanceId>`. C# twin: `Topics` in `Envelope.cs`.
+- `KernelTopics` — `platform/kernel/bridge`, `platform/kernel/ingress`, `platform/router/route`, `platform/kernel/query`. C# twin: constants on `Topics` in `Envelope.cs` (C# flattens them into one class; TS keeps a separate object).
+- `Fdc3RemoteTopics.remote` = `platform/fdc3/remote` — the container-as-asker link. C# twin: `dotnet/src/Fdc3.Core/Protocol/RemoteIntentMessages.cs`.
+- Control-plane shapes (`protocol/control.ts`): `bridge.hello`, `heartbeat`, `capabilities.register`, `capabilities.unregister`, `bridge.resync`, `task.complete`, `ControlMessageSchema`. C# twin: `Platform.Core/Protocol/Messages.cs`.
+- Registration shapes (`protocol/capabilities.ts`): `ToolDefinitionSchema`, `ToolBindingSchema` (`intent` | `request`), `ResourceDefinitionSchema`, `ResourceTemplateDefinitionSchema`, `ResourceTemplateCompletionSchema`, `IconSchema`, `ToolAnnotationsSchema`, `CapabilityRegistrationSchema`, `RegistrationAckSchema`, `TOOL_NAME_PATTERN`. C# twin: `Platform.Core/Protocol/Capabilities.cs`.
+- Invocation shapes (`protocol/messages.ts`): `IntentRaiseSchema` (`intent.raise`), `ChannelDataSchema`, `ChannelListenersSchema`, `ChannelSnapshotRequestSchema`/`…ResponseSchema`, `BroadcastSchema`, `ContextSchema`. C# twin: `Platform.Core/Protocol/Messages.cs`.
+- Result wrappers: `TOOL_RESULT_TYPE` = `platform.toolResult` + `ToolResultEnvelopeSchema` (carries `resourceLinks`), `DEFERRED_RESULT_TYPE` = `platform.deferredResult` + `DeferredResultEnvelopeSchema` (carries `deferralId`/`immediate`). C# twin: `Platform.Core/Protocol/Messages.cs`.
+- Kernel shapes (`protocol/kernel.ts`): `InvocationSchema`, `KernelIngressSchema`, `RouterRouteSchema`, `KernelQueryHandlersSchema`, `KernelRegistrySchema`, `AppRegistrySchema`, `INVOCATION_PROGRESS_TYPE` = `invocation.progress` + `InvocationProgressSchema`. C# twin: `Platform.Core/Protocol/KernelMessages.cs`.
+- Sampling shapes (`protocol/sampling.ts`): `SAMPLING_CREATE_MESSAGE_TYPE` = `sampling.createMessage`, `SamplingMessageSchema`, `SamplingCreateMessageSchema`, `SamplingResultSchema`. C# twin: `Platform.Core/Protocol/SamplingMessages.cs`.
+- Remote-intent shapes (`protocol/fdc3Remote.ts`): `RemoteIntentMessageTypes` (`fdc3.remote.findIntent` / `…findIntentsByContext` / `…raiseIntent`), `Fdc3ResponseErrorDetailSchema` (the closed 24-member `ErrorMessages` union), `Fdc3AppIdentifierSchema`, `Fdc3AppIntentSchema`, `Fdc3IntentResolutionSchema`, `Fdc3IntentResultSchema`, `RemoteRoutSchema`/`RemoteRaisePhase`. C# twin: `Fdc3.Core/Protocol/RemoteIntentMessages.cs`.
+- `WsFrameSchema` — the dev hub's `sub`/`unsub`/`env`/`ping`/`pong`. C# twin: `Platform.Core/Protocol/WsFrame.cs`.
+- `ErrorCodes` / `PlatformError` / `SerializedError` / `isPlatformError` — the one error taxonomy: `TIMEOUT`, `VALIDATION_FAILED`, `NO_HANDLER`, `AMBIGUOUS_HANDLER`, `DISCONNECTED`, `HANDLER_ERROR`, `ABORTED`, `PROTOCOL_ERROR`, `UNAUTHORIZED`, `INTERNAL`. C# twin: `ErrorCodes` in `Platform.Core/Protocol/Envelope.cs`.
+- Utilities: `withRetry`, `withTimeout`, `backoffDelay` (full jitter), `sleep`, `DEFAULT_RETRY`, `TypedEmitter`, `createLogger`/`setLogLevel`, `newId`.
+- `connectInterop` / `Interop` — the app-facing entry point that picks the transport, starts the bus, and opportunistically attaches the native FDC3 handle.
+
+**Refuses, and how it says so**
+
+- A sender that writes `attested` into its own JSON → zod's `z.object` drops the undeclared key at parse; only a transport can set it post-parse. **Silent** by construction.
+- An `Icon.src` that is not `https:` or `data:image/*` → not refused here; the guard is in `@platform/platform` (`assertIconsSafe`).
+- A tool `name` outside `TOOL_NAME_PATTERN` (`/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/`) → the registration frame fails `CapabilityRegistrationSchema` at whichever boundary parses it.
+- A `timeoutMs` above 120 000 on a tool or template → schema failure (`.max(120_000)`).
+- Prose where the FDC3 wire wants a literal → `Fdc3ResponseErrorDetailSchema` is a rejecting `z.enum`, so a `RemoteRaiseIntentResponse` carrying an explanation in `error`/`errorDetails` fails to parse. Prose has one legal home on this link: the non-spec `errorDetail` field.
+- `connectInterop` with `nativeBroker` set but no reachable broker → `interop.native` is `undefined`; **never a boot failure**.
+
+**Does not own**
+
+- Enforcing input against a tool's registered schema → `@platform/platform` (app side) and the .NET bridge (`IProviderResolver`) — the interop layer validates envelope/wire shape only.
+- The MCP tool/resource projection (`tools/list`, `resources/templates/list`) → `Mcp.Core`/`Mcp.Server`.
+- FDC3 Desktop Agent **Bridging** frame shapes → `packages/fdc3-agent/src/wire.ts` (TS) and `Fdc3.Core/Protocol` (C#). `protocol/fdc3Remote.ts` restates only the *api* types the container's own link speaks, deliberately not importing from the reference agent.
+- Any registry of who handles what → `@platform/kernel`'s `KernelRegistry` and the bridge's `CapabilityRegistry`.
+
+**Gaps and deviations**
+
+- `IconSchema.sizes` is a **single string** (`'48x48'`); MCP 2025-11-25 `Icon.sizes` is an *array* of strings. `dotnet/src/Mcp.Server/McpSurfaceExtensions.cs` wraps it (`Sizes = [i.Sizes]`) at the MCP boundary — so the registration wire is narrower than the spec by design, not by accident.
+- `IconSchema` omits MCP's `theme` field entirely; a registering app cannot express a light/dark icon variant.
+- Sampling is **text-only**: `SamplingMessageSchema` is `{ role, text }`. SEP-1577 tools-in-sampling has no wire here.
+- `Fdc3IntentResultSchema` models the `context` and void arms only — the FDC3 `channel` arm is absent rather than accepted (TASKS Stage 5 item 5).
+- `protocol/fdc3Remote.ts` duplicates FDC3 api types that also exist in `packages/fdc3-agent/src/wire.ts`. The duplication is deliberate (agent independence) and unguarded by a cross-package test — only the shared `errorLiteralParity` suites pin both to the vendored schema.
+
+**Proven by** — `packages/interop/test/protocol.test.ts`, `bus.test.ts`, `router.test.ts`, `retry.test.ts`, `progress.test.ts`, `attestation.test.ts`, `nativeFdc3.test.ts`, `fdc3Remote.test.ts`, `errorLiteralParity.test.ts` (re-derives the FDC3 union from the vendored `api.schema.json` at run time). All unit; no live tests in this package.
+
+### PlatformBus
+
+`packages/interop/src/bus/bus.ts` — one connection per app instance, multiplexing all platform traffic over a `Transport` with uniform resilience semantics. It sits above the transports and below the routers so that reconnection, correlation and deadlines are written exactly once.
+
+**Owns**
+
+- `subscribe(topic, handler)` — refcounted; the transport subscription is created on the first handler and torn down on the last.
+- `publish(topic, payload)` — fire-and-forget, buffered while reconnecting.
+- `request(topic, payload, { timeoutMs, signal, onProgress })` — correlated request/response with a hard deadline.
+- `handleRequests(topic, handler)` — serve requests; the return value becomes the response, a throw becomes an `error` envelope.
+- `reportProgress(request, payload)` — interim `progress` envelopes on the requester's inbox.
+- `IGNORE_REQUEST` — the sentinel a handler returns to decline without answering.
+- The **reply inbox** convention: responses go to `platform/replies/<requester instanceId>`, never the shared topic.
+- **Session epochs** — a late `onDown` from a replaced session is discarded by epoch comparison.
+- `BusState` (`idle`/`connecting`/`connected`/`reconnecting`/`closed`) and the `stateChanged`/`connected` events.
+
+**Refuses, and how it says so**
+
+- `request()` while not `connected` → throws `PlatformError(DISCONNECTED, "cannot send request while <state>")`, `retryable: true`. Requests are never queued.
+- A request nobody answers within `timeoutMs` (default 10 000) → rejects `TIMEOUT`; the pending entry is removed by `onTimeout`.
+- The session drops with requests in flight → every pending rejects `DISCONNECTED "session down: <reason>"`, retryable. Never leaked.
+- `publish()` on a **closed** bus → dropped with a `warn` log. The caller gets no error — a **silent** refusal.
+- `publish()` past `outboundQueueLimit` (default 200) while reconnecting → the **oldest** queued publish is dropped with a warn log. Silent to both ends.
+- `reportProgress()` while not connected → returns immediately; the frame is dropped, never queued.
+- A `progress` frame whose `correlationId` is unknown, already settled, or whose request passed no `onProgress` → dropped silently; the pending map is deliberately untouched.
+- A `response`/`error` with no `correlationId` → warn log, dropped. An uncorrelated one (late/duplicate) → debug log, dropped.
+- A request handler that throws → the error travels back as an `error` envelope carrying `PlatformError.from(err, HANDLER_ERROR).toJSON()`, plus a `warn` log.
+- `start()` in any state but `idle` → throws `PlatformError(INTERNAL, "start() called in state <state>")`.
+- A topic handler that throws → logged at `error`; the remaining handlers for that topic still run.
+
+**Does not own**
+
+- Knowing who handles an intent → `IntentRouter` has no registry either; the authority is `KernelRegistry` (container) or the bridge's `CapabilityRegistry`.
+- Reconnect *transport* mechanics (socket lifetimes, ping/pong) → `WebSocketTransport`.
+- Envelope validation → the transports parse with `EnvelopeSchema` before handing the bus anything.
+
+**Gaps and deviations**
+
+- Reconnect is infinite with no circuit breaker; a permanently-dead hub produces an endless warn-log loop.
+- The outbound queue has no per-topic fairness — one chatty topic can evict another's publishes.
+
+**Proven by** — `packages/interop/test/bus.test.ts` (unit).
+
+### Transports (`Transport` / `TransportSession`)
+
+`packages/interop/src/transport/` — three interchangeable ways to move envelopes: `OpenFinTransport` (the container IAB), `WebSocketTransport` (the bridge's dev `/bus` hub), `MemoryTransport`/`MemoryHub` (tests and no-dependency fallback). They live behind one interface so the bus's resilience logic is transport-agnostic and OpenFin stays out of the dependency graph (structural typing on `fin`, no `@openfin/core`).
+
+**Owns**
+
+- `isOpenFin()` / `getOpenFin()` — the host probe that decides which transport `connectInterop` picks.
+- **Attestation capture** (`OpenFinTransport.readSender`) — normalising the runtime's sender into `AttestedIdentity`, accepting both the `(message, { uuid, name })` form OpenFin `stable` 44.146 actually delivers and the positional `(message, uuid, name)` form the older docs describe.
+- The **no-loopback** rule — every transport drops a participant's own publishes (`OpenFinTransport` by `source.instanceId`, `MemoryHub` by member identity, the dev hub server-side).
+- Application-level ping/pong liveness on the WebSocket (`pingIntervalMs` 10 000, `pongTimeoutMs` 5 000) and socket-scoped event guards.
+
+**Refuses, and how it says so**
+
+- IAB message failing `EnvelopeSchema` → `warn` "dropping malformed envelope from IAB", dropped. **Silent to the sender** (a publish has no reply path).
+- IAB envelope whose `topic` differs from the subscribed topic → `warn` "dropping envelope with mismatched topic", dropped.
+- An IAB sender shape `readSender` cannot read → the envelope is delivered **unattested** rather than with a bogus identity; the instance falls back to heartbeat/TTL liveness. Silent, and deliberately so — a malformed attestation would be strictly worse than none.
+- `fin` absent when `OpenFinTransport.connect` touches the IAB → `PlatformError(DISCONNECTED, 'OpenFin runtime (fin) is not available')`, `retryable: false`.
+- IAB `publish` throwing → `PlatformError(DISCONNECTED, 'IAB publish failed: …')`, retryable.
+- WebSocket connect failing or exceeding `connectTimeoutMs` (5 000) → `PlatformError(DISCONNECTED, 'websocket connect failed: <url>')` retryable; the socket is closed on timeout.
+- `send`/`sendFrame` while the socket is not `OPEN` → `PlatformError(DISCONNECTED, 'websocket is not open')`, retryable.
+- A frame that is not JSON, or fails `WsFrameSchema` → `warn` + drop.
+- No inbound traffic within `pongTimeoutMs` of a ping → `session.onDown('no traffic within …ms of ping')`.
+- Events from a socket already replaced by a reconnect → ignored (`markDown` compares identity). This is the guard against reconnect death-spirals under background-tab socket churn.
+- `MemoryTransport.send`/`subscribe` while disconnected → `PlatformError(DISCONNECTED, 'memory transport is not connected')`, retryable.
+
+**Does not own**
+
+- Reconnection policy and backoff → `PlatformBus.connectLoop`.
+- The dev hub *server* (`/bus`) → `dotnet/src/McpBridge.Server` composition root.
+- Deciding whether an app is under a container → the callers (`connectInterop`, `createDefaultLauncher`, kernel/router boot) each call `isOpenFin()` themselves.
+
+**Gaps and deviations**
+
+- `OpenFinTransport` subscribes with `{ uuid: '*' }` — it cannot filter by publisher at the IAB level, so topic-level fan-out is the only isolation.
+- `WebSocketTransport` carries no auth; the dev hub is loopback-only and unauthenticated.
+- Neither the WebSocket nor the memory transport can attest anything, so every attestation-derived guarantee (attested registration, lifecycle eviction) is a **container-only** property.
+
+**Proven by** — `packages/interop/test/attestation.test.ts`, `bus.test.ts` (via `MemoryTransport`) — unit.
+
+### Native FDC3 attach (`attachNativeFdc3`)
+
+`packages/interop/src/transport/nativeFdc3.ts` — the opportunistic handle onto the container's own FDC3 fabric, plus the reserved shapes the native planes ride. It lives in `interop` rather than in `platform` or `kernel` because three consumers need it: the app client (dual-wiring intent listeners), the router (native delivery), and the kernel broker (its own proxy listener).
+
+**Owns**
+
+- `attachNativeFdc3(brokerUuid, logger)` → `NativeFdc3 | undefined` — connect to a kernel-owned interop broker and obtain an FDC3 2.0 handle.
+- `Fdc3Subset` / `Fdc3PrivateChannel` / `Fdc3Listener` / `Fdc3IntentResolution` / `Fdc3IntentMetadata` — the structurally-typed sliver of OpenFin's FDC3 2.0 surface (the `on*` function forms; no 2.2 `addEventListener`).
+- `NATIVE_RESULT_TYPE` = `platform.nativeResult`, `wrapNativeResult` / `unwrapNativeResult` — the context-shaped envelope every native intent result rides, because FDC3 2.0 drops a result object with no `type` (`getResult()` → `NoResultReturned`).
+- `RESOURCE_STREAM_INTENT_PREFIX` = `platform.GetResourceStream:`, `resourceStreamIntent(channelId)` / `resourceStreamChannelId(intent)` — the reserved per-channel stream intent.
+- `RESOURCE_REQUEST_CONTEXT` = `platform.resource.request`, `RESOURCE_DATA_CONTEXT` = `platform.resource.data`.
+
+**Refuses, and how it says so**
+
+- Not under OpenFin → returns `undefined` immediately, **no log, no throw**. Absence is a normal mode.
+- `fin.Interop.connectSync` missing → `warn` "native fdc3 unavailable: fin.Interop.connectSync is missing", returns `undefined`.
+- A broker that hangs or throws → bounded by `CONNECT_TIMEOUT_MS` (3 000); `warn` "native fdc3 attach failed — falling back to the bus plane", returns `undefined`. **It never throws**, which is why every consumer treats `undefined` as "bus only" rather than handling a rejection.
+- A client that connects but yields no FDC3 handle (`getFDC3Sync`/`getFDC3` both absent or throwing) → the half-attached client is released via `client.disconnect?.()` in a `finally`, then `undefined`. This is the one leak path and it is closed explicitly.
+
+**Does not own**
+
+- Installing the broker → `createKernelInteropOverride` in `@platform/kernel`, called from `apps/platform-services/src/kernel/boot.ts`.
+- Deciding *when* to attach → `connectInterop({ nativeBroker })`; each app/window passes `{ uuid: 'platform-kernel' }` only under `isOpenFin()`.
+- Retrying a failed attach → the caller. `Interop.native` is settled once at connect; `KernelInteropBroker` is the only consumer that busts its own memo and retries.
+
+**Gaps and deviations**
+
+- `Fdc3Subset` covers `addIntentListener`, `raiseIntent` and `createPrivateChannel` only — no `broadcast`/`addContextListener`/`getUserChannels` on the app-facing handle.
+- The lifecycle getters on `Fdc3PrivateChannel` (`onAddContextListener`/`onUnsubscribe`/`onDisconnect`) are all optional and probed; a handle missing them degrades to a stream with no demand signal.
+- `disconnect` is optional; on a runtime that does not expose it the interop client is never released.
+
+**Proven by** — `packages/interop/test/nativeFdc3.test.ts` (unit; covers the two `undefined` paths and the result-envelope round trip). The attach itself is only exercised for real by the orchestrator's live OpenFin runs.
+
+### IntentRouter / ChannelClient / BroadcastClient
+
+`packages/interop/src/router/` — the FDC3-like verbs over the platform bus: intents as request/response, channels as named streams with a demand signal, broadcast as fan-out by context type. They are thin by design: routing policy lives in the kernel/bridge, so these hold no registry.
+
+**Owns**
+
+- `IntentRouter.addIntentListener(intent, handler)` / `raiseIntent(intent, context, { target, timeoutMs, signal })` — the bus intent plane on `platform/intents/<name>`.
+- The `IntentHandler` meta contract: `{ intent, raisedBy }`, where `raisedBy` is `env.source.appId`.
+- `ChannelClient.publish` / `onData` / `onListenerCount` / `serveSnapshots` — the data plane on `platform/channels/<id>`.
+- `BroadcastClient.broadcast` / `addContextListener` — one topic per context type.
+
+**Refuses, and how it says so**
+
+- A payload on an intent topic that fails `IntentRaiseSchema` → `PlatformError(PROTOCOL_ERROR, 'malformed intent.raise on <topic>')` with the first three zod issues in `details`, delivered as an `error` envelope to the raiser.
+- A raise whose `intent` differs from the listener's, or whose `target.appId`/`target.instanceId` is another participant → `IGNORE_REQUEST`. **Completely silent** — no reply at all, which is what lets a targeted raise ride a shared topic.
+- An unaddressed raise with no live handler → **`TIMEOUT`**, not `NO_HANDLER`. The router has no registry; only the bridge and the kernel can fail fast.
+- `raiseIntent`/`broadcast` with a context missing a non-empty string `type` → `ContextSchema.parse` throws a raw **zod** error, not a `PlatformError`.
+- Channel messages for the wrong `channelId`, or of the wrong discriminated type → dropped silently by `onData`/`onListenerCount`; `serveSnapshots` returns `IGNORE_REQUEST`.
+
+**Does not own**
+
+- Ambiguity or launch resolution → `InteropRouterCore` (kernel topology) / the bridge's `IProviderResolver`.
+- The subscriber **count** on `channel.listeners` → the .NET bridge authors it from MCP-side `resources/subscribe` only; a passive bus join never inflates it.
+- Producer start/stop → `hostResource` in `@platform/platform`.
+
+**Gaps and deviations**
+
+- An unaddressed raise answered by whichever handler replies first — there is no first-writer-wins arbitration, so two live listeners on the bus plane race.
+- `raisedBy` is `env.source.appId`, an honour-system claim; on the native plane it degrades to the literal `'native'` (see `@platform/platform`).
+
+**Proven by** — `packages/interop/test/router.test.ts` (unit).
+
+### @platform/kernel
+
+`packages/kernel` — the container kernel and Interop Router *cores*, as plain classes with no window, no React and no OpenFin dependency. The windows that host them are `apps/platform-services`; the split exists so every kernel behaviour is testable headlessly with a `MemoryHub` and a fake `LifecycleSource`.
+
+**Owns**
+
+- `KernelControlPlane` — the container's registration authority and satellite ingress.
+- `KernelRegistry` — live instances and their capabilities.
+- `InteropRouterCore` — invocation delivery and launch-on-intent.
+- `createKernelInteropOverride` / `DEFAULT_CONTAINER_AGENT_NAME` (`openfin-container`) — the OpenFin interop-broker override.
+- `NativeResourceBridge` — the router-side native resource plane.
+- `ContainerLifecycleWatcher` / `LifecycleSource` — container lifecycle as liveness.
+- `AppDirectory` — the hosted app-registry client.
+- `AllowAllIngressGate` / `IngressGate` — the satellite ingress seam.
+- `BrowserTabLauncher` / `OpenFinWindowLauncher` / `createDefaultLauncher` / `AppLauncher`.
+
+**Does not own**
+
+- Any bus topic constants or message shapes → `@platform/interop`.
+- The MCP surface (tool merging, `targetAppId` enums, schema validation before dispatch) → the .NET bridge. `KernelRegistry`'s doc states this explicitly: the kernel validates envelope identity and wire shape, the bridge validates schemas.
+- Window creation policy or the app-registry document itself → `apps/platform-services`.
+
+**Proven by** — `packages/kernel/test/kernel.test.ts`, `attestedRegistration.test.ts`, `lifecycle.test.ts`, `nativeResource.test.ts`, `remoteIntents.test.ts` (all unit) and `remoteIntents.live.test.ts` **(live** — needs a bridge on `:7346` reporting `transport: "wshub"`; skips itself otherwise).
+
+### KernelControlPlane
+
+`packages/kernel/src/controlPlane.ts` — the kernel *is* the thing answering `platform/control` in kernel topology, so apps speak the identical protocol they speak to the bridge in app-direct. It owns registration, forwarding, eviction and the satellite ingress choke point.
+
+**Owns**
+
+- The app-facing contract on `Topics.control`: `bridge.hello` (its own `sessionId`, `heartbeatIntervalMs` default 5 000), `capabilities.register` → `RegistrationAck`, `heartbeat`, `capabilities.unregister`, `task.complete`, `bridge.resync`.
+- The kernel↔bridge link on `KernelTopics.kernelBridge`: forwarded registrations (delegated identity, payload untouched), heartbeat relay, `kernel.registry` launch-metadata push, and **replay of every registration on every bridge hello** (the healing path — no dirty flags, no retry queue).
+- Satellite ingress on `KernelTopics.kernelIngress` — the single choke point every invocation passes through, with a −250 ms hop margin (`Math.max(budget, 500)`) so the innermost timeout surfaces first, and progress relayed up the *same* correlation.
+- Liveness queries on `KernelTopics.kernelQuery` (`kernel.query.handlers`).
+- Sampling forwarding on `Topics.sampling` — app → kernel → bridge, relayed back along both correlations. `samplingForwardTimeoutMs` default 65 000, an **outer** bound only.
+- `attestationVerdict` — the one helper both authority-bearing app→kernel messages run: registration and `task.complete` (and `capabilities.unregister`).
+- `DEFAULT_HOSTING_UUIDS` = `['interop-router']` — the allow-list of container uuids trusted to host *other* apps' windows, and the reason a launch-on-intent desk attesting `{ uuid: 'interop-router', name: 'fx-trader' }` is accepted.
+- `announceEviction` — the single path both TTL and lifecycle evictions take, publishing the same `capabilities.unregister` frame to **both** `kernelBridge` and `Topics.control`.
+- `KernelActivity` kinds: `register`, `unregister`, `evict`, `lifecycle`, `resync`, `bridge-hello`, `forward`, `ingress`, `ingress-rejected`, `unauthorized`, `warn`.
+- Defaults: `appTtlMs` 15 000, `sweepIntervalMs` 5 000, `helloIntervalMs` 10 000, `forwardTimeoutMs` 3 000.
+
+**Refuses, and how it says so**
+
+- Malformed `capabilities.register` → `PlatformError(PROTOCOL_ERROR, 'malformed capabilities.register payload')` on the correlated response, first three zod issues in `details`.
+- `registration.appId`/`instanceId` ≠ `env.source` → `VALIDATION_FAILED` naming both sides. Honour-system — it only proves the message is internally consistent, because the sender wrote both.
+- A claimed `appId` the container contradicts → `UNAUTHORIZED` "registration of X refused: claimed appId X but the container attests uuid/name", plus an `unauthorized` activity line naming both. Nothing is registered.
+- A registration whose `instanceId` is already held by a **different** app → `KernelRegistry.register` returns `false` → `UNAUTHORIZED` "instanceId already belongs to another app" + `unauthorized` activity. This is the one claim attestation cannot catch, because everything the rogue says about *itself* is true.
+- `capabilities.unregister` for another `appId`, or failing attestation → **silently dropped** with an `unauthorized` activity line. It is a publish, so there is no correlation to fail — the activity feed is the only signal.
+- `task.complete` for another `appId`, or failing attestation → **silently dropped** with an `unauthorized` activity line. Same reason.
+- **Unattested** messages → *accepted*. Deliberate: the dev WebSocket and in-memory transports cannot attest, and refusing would outlaw dev-browser and app-direct mode. Enforcement is exactly as strong as the plane the message arrived on.
+- Heartbeats → **pointedly not gated**. They carry no authority and sit on the hottest path.
+- A heartbeat from an unknown `instanceId` → not relayed to the bridge; instead a `bridge.resync` is published on `Topics.control` naming that instance, with a `resync` activity line.
+- Ingress failing the gate → `PlatformError(UNAUTHORIZED, 'ingress rejected: <reason>')` + `ingress-rejected` activity. `UNAUTHORIZED` rather than `VALIDATION_FAILED` because a policy refusal cannot be reshaped past.
+- Malformed `kernel.ingress` / `sampling.createMessage` / `kernel.query` payloads → `PROTOCOL_ERROR` on the correlated response; the sampling case never touches the bridge.
+- A foreign `bridge.hello` on `platform/control` → a `warn` activity line "is an app-direct bridge running?" — narrated, never acted on.
+- A registration forward that fails → **not** surfaced to the app (it is registered with the kernel); a `warn` log, healed on the next bridge hello.
+- `start()` twice → `PlatformError(INTERNAL, 'kernel already started')`.
+
+**Does not own**
+
+- Delivering an invocation → `InteropRouterCore` (the kernel hands off on `KernelTopics.routerRoute`).
+- Native FDC3 brokering → `createKernelInteropOverride`, installed separately at the composition root.
+- Listening to `fin.System` → `ContainerLifecycleWatcher`, injected as a `LifecycleSource` so the control plane keeps zero OpenFin dependency.
+- Schema sanitization of registered tools → the .NET bridge.
+- Deciding a satellite's credentials → `IngressGate` (a stub here; see below).
+
+**Gaps and deviations**
+
+- `AllowAllIngressGate` accepts everything. The property that is real is *where* the gate sits, not what it checks.
+- Registration forwarding is fire-and-forget from the app's perspective: an ack means the **kernel** accepted, not the bridge.
+- `task.complete` is best-effort with no ack or resend — a frame lost while the bus is down means the approval window simply expires.
+- Eviction announcements rely on the no-loopback rule to avoid echoing; a transport that delivered a participant's own publishes would break that assumption (the registry check makes it a no-op even then).
+
+**Proven by** — `packages/kernel/test/kernel.test.ts`, `attestedRegistration.test.ts`, `lifecycle.test.ts` (unit).
+
+### KernelRegistry
+
+`packages/kernel/src/registry.ts` — the kernel's view of live app instances, keyed by `instanceId`. Leaner than the bridge's `CapabilityRegistry` on purpose: validating the same thing in two codebases is how two validators drift.
+
+**Owns**
+
+- `register(registration, attested?)` — idempotent upsert per `instanceId`, returning `false` on a cross-app collision.
+- `heartbeat(instanceId)` → `false` for unknown instances (the caller's cue to ask for a resync).
+- `unregister(appId, instanceId)`, `sweep(ttlMs)`, `evictByContainerIdentity({ uuid, name? })`.
+- `ownerOfResourceChannel(channelId)` — in-process resolution of a `platform.GetResourceStream:<id>` raise; **not a wire shape**.
+- `liveHandlersOf(intent, contextType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery.
+- `LiveInstance` including the stored `attested` identity, which is what makes a later `window-crashed {uuid, name}` able to name which registrations died.
+- The `changed` event with reasons `register` | `unregister` | `evict`.
+
+**Refuses, and how it says so**
+
+- An upsert whose existing entry belongs to a different `appId` → returns `false` (the control plane turns that into `UNAUTHORIZED`). No state is mutated.
+- `unregister` for an `instanceId` whose entry belongs to another `appId` → returns `false`, nothing removed, no event.
+- `evictByContainerIdentity` against an **unattested** instance → never matches, silently. That is the correct answer, not a gap: guessing by `appId` would let one container event evict an unrelated WebSocket-connected app. Those instances keep the TTL backstop.
+- A re-registration carrying no attestation → the previous attestation is **kept**, never erased (`attested ?? existing?.attested`). Attestation is a property of the plane, not of the message.
+
+**Does not own**
+
+- The launchable-app list → `AppDirectory`.
+- Which of several live handlers should answer → `InteropRouterCore` (targeting/ambiguity) and the bridge.
+- Tool/resource schema validity → the .NET bridge.
+
+**Gaps and deviations**
+
+- `ownerOfResourceChannel` is first-match-wins; two apps registering the same `channelId` is undefined behaviour rather than a refusal.
+- `registeredAt` is preserved across an upsert but nothing tracks *how many* times an instance re-registered.
+
+**Proven by** — `packages/kernel/test/lifecycle.test.ts` (`KernelRegistry.evictByContainerIdentity` block), `attestedRegistration.test.ts`, `remoteIntents.test.ts` (the discovery-narrowing block) — unit.
+
+### InteropRouterCore
+
+`packages/kernel/src/router.ts` — every validated invocation entering the container is delivered by this window: to a live instance, or by launching the declaring app first. It is stateless about liveness on purpose — two components tracking "who is alive" is a split-brain generator, so it asks the kernel.
+
+**Owns**
+
+- The `KernelTopics.routerRoute` handler, and the deadline chain: `deadline = now + (invocation.timeoutMs ?? defaultTimeoutMs 10 000) − hopMarginMs 250`.
+- Targeting, ambiguity and the launch decision for intent invocations; direct topic dispatch for `request` invocations.
+- **Launch-on-intent**: `AppLauncher.launch(entry)` then polling `kernel.query.handlers` every `launchPollIntervalMs` (300) until the app's *own live registration* appears. The registry's intent declarations are routing hints, never schema contracts.
+- Progress narration via `ProgressReporter` (`progressThrottleMs` 100, `progressMaxUpdates` 20), emitted unconditionally — the router cannot know whether the far MCP client asked for it, and the bridge relays only if it did. The "waiting" frame is paced to ~1 s rather than per poll tick.
+- The FDC3 context stamp: `{ ...payload, type: invocation.contextType }` — the router is the last hop that knows the binding.
+- Native delivery (`raiseNative`) when `options.native` is present: `fdc3.raiseIntent(intent, context, { appId })` → `getResult()` → `unwrapNativeResult`, raced against the remaining deadline.
+- `RouterActivity` kinds: `route`, `raise`, `launch`, `launch-blocked`, `error`; the `launchBlocked` event carrying `{ entry, error }`.
+
+**Refuses, and how it says so**
+
+- Malformed `router.route` payload → `PROTOCOL_ERROR` with the first three zod issues.
+- More than one live handler and no target → `AMBIGUOUS_HANDLER` listing every candidate appId, "address a target".
+- No live handler and no launchable candidate → `NO_HANDLER` "…and the app registry declares no launchable one".
+- No live handler and several launchable candidates → `AMBIGUOUS_HANDLER` listing them.
+- A target that is neither live nor declared launchable *for that intent* → `NO_HANDLER` naming both facts.
+- An intent invocation whose `payload` is not a JSON object → `PROTOCOL_ERROR` "intent invocation payload must be a JSON object".
+- A launched app that does not register before the deadline → `TIMEOUT` "launched 'X' but it did not register within the invocation deadline", `retryable: true`.
+- `BrowserTabLauncher` blocked by a popup blocker (`window.open` returns `null`) → `PlatformError(INTERNAL, …, { retryable: true })` naming the fix, **and** a `launchBlocked` event so the router window can render a click-to-launch card. This is the dev-browser path; under OpenFin window creation is a platform API and cannot be blocked.
+- `OpenFinWindowLauncher` with no `fin` → `INTERNAL` "OpenFin runtime not available in this window".
+- A native raise that overruns → `TIMEOUT` from `withTimeout`; any other fault is normalised through `PlatformError.from` at the raise seam, because `getResult()` is thinner than our taxonomy.
+- A native raise **never falls back to the bus** per invocation. A partial-attach container (router native, app not) fails the call honestly rather than papering over a broken fabric.
+- `start()` twice → `PlatformError(INTERNAL, 'router already started')`.
+
+**Does not own**
+
+- Who is alive → `KernelControlPlane`/`KernelRegistry` via `kernel.query.handlers`.
+- The gate on incoming invocations → `IngressGate` at the kernel; the router trusts what the kernel forwards.
+- The launch *mechanism* → `AppLauncher`.
+- Elicitation (asking a human which desk, or whether to launch) → the .NET bridge, before the invocation ever reaches ingress.
+
+**Gaps and deviations**
+
+- Native delivery targets by **appId only** — `invocation.target.instanceId` has no native mapping, so two windows of one app are indistinguishable on the native plane (the bus plane still honours `instanceId`).
+- The "wait for registration" loop is a poll; a production kernel would offer an await-app-ready subscription.
+- One extra bus round trip per intent for the liveness query, by design.
+
+**Proven by** — `packages/kernel/test/kernel.test.ts` (`ingress → router → app` and `router native FDC3 delivery` blocks) — unit.
+
+### Kernel interop broker (`createKernelInteropOverride`)
+
+`packages/kernel/src/interopBroker.ts` — the `interopOverride` `fin.Platform.init` installs, making the kernel window *be* the container's Desktop Agent rather than sit beside it. It exists because a bare OpenFin platform's `handleFiredIntent` is **unimplemented**, so without it every `raiseIntent` in the container rejects.
+
+**Owns**
+
+- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable.
+- `handleFiredIntent` — programmatic targeting via `setIntentTarget`, **never a resolver dialog**.
+- The three-level addressing precedence: an explicit `target.desktopAgent` naming another agent → remote; else an explicit `appId` → local; else `resolveIntentTarget(intent)` (the resource-stream case) → local; else an error.
+- `targetIntent` — the `{uuid,name}` → `{uuid}` fallback some runtimes require.
+- The **proxy listener** that settles a remote raise's `getResult()`: an interop client to its own broker, one memoised intent listener per intent *name*, the raise targeted at the kernel's own identity, and the relayed remote result returned from that listener.
+- `REMOTE_RAISE_TOKEN` = `platform.remoteRaiseToken` — the correlation stamped on a **copy** of the context (FDC3 base contexts are `additionalProperties: true`, and the copy reaches nothing but the kernel's own listener).
+- `NOTHING_CONTEXT_TYPE` = `fdc3.nothing` for a raise that carried no context.
+- `PROXY_DELIVERY_WINDOW_MS` = 30 000 — the sweep on a parked remote answer.
+- `KernelBrokerHooks` — the seam through which the composition root supplies registry lookups and the three bridge calls, keeping this file free of transport plumbing.
+- `DEFAULT_CONTAINER_AGENT_NAME` = `openfin-container`.
+- The sanctioned `any` confinement: the runtime hands us an `InteropBroker` base class no structural interface can express.
+
+**Refuses, and how it says so**
+
+- A targetless raise with no `resolveIntentTarget` hit → throws `Error('no target on intent raise — kernel routes programmatically only, no resolver')`, rejecting the app's `raiseIntent`. **Never a dialog.**
+- A raise naming another `desktopAgent` but no `appId` → `Error("a raise at desktop agent 'X' must name an appId")` — the same rule as on the socket, where `raiseIntentRequest` MUST carry `app`.
+- A remote raise with no `raiseRemoteIntent` hook wired → `Error("no bridge link — cannot raise …")`.
+- A failed remote raise → throws an `Error` whose **message is the FDC3 error literal** (`answer.error`), so a container app branches on the same literal a remote agent would. It surfaces on the raise even when the failure was in the *result* phase, because a failed answer carries no `IntentResolution` to build from.
+- A fan-out that throws or is unwired → **swallowed**; the app still gets the container's own apps, with an activity line "remote fan-out unavailable (…) — answering with container apps only". Narrowing discovery is never worth failing a call over.
+- Peers that answered with an error → surfaced only as an activity line naming them and their `errorDetails`; FDC3's `AppIntent` has nowhere to put provenance.
+- A proxy listener that could not be registered while on-container → an activity line "no proxy listener for 'X' — the raise resolves but getResult() will not settle". Loud on purpose: a silent version would be the least diagnosable failure available.
+- A delivery at the proxy listener whose token matches nothing (arrived after its sweep, or something else targeted the kernel) → the listener **throws** `Error("no remote answer is waiting for this 'X' delivery")`. Returning nothing would look like a legitimate void result.
+- A failed attach → **both** memos (`proxyFdc3` and the per-intent listener) are dropped so the next raise retries. `attachNativeFdc3` reports a merely-busy runtime as `undefined` rather than a throw, so memoising it would strand every later raise on one unlucky boot moment.
+
+**Does not own**
+
+- Speaking to other Desktop Agents → the .NET `Fdc3.Core`/`Fdc3.Server`; the broker only calls the hooks.
+- The bus wiring behind those hooks → `apps/platform-services/src/kernel/boot.ts` (`askBridge` on `platform/fdc3/remote`).
+- Loop protection → the bridge (`Fdc3:MaxRemoteHops`, `IRaiseLoopGuard`). The broker only supplies `source.appId` for the guard.
+- Authorisation. `callerAppId` reads `name` before `uuid` and is explicitly *attribution, not authorisation*; the authorisation-grade version is the control plane's attested-registration check.
+
+**Gaps and deviations**
+
+- The **return shapes** of all three overridden methods are `Promise<unknown>` in OpenFin's own declarations. Answering with an FDC3 `AppIntent`/`AppIntent[]` is an assumption about how OpenFin's FDC3 layer maps broker answers, confirmed only by the live run of 2026-07-27.
+- Three further runtime assumptions live in `proxyRemoteResult` (that the intent object passed to `setIntentTarget` is the one delivered, that a kernel-window client is addressable by the kernel's identity, that a handler's return value settles `getResult()`); each fails safe as an unsettled `getResult()`, never a wrong result.
+- The container agent name exists in two places (here and the bridge's `Fdc3:ContainerAgentName`); a mismatch costs a refusal, not a loop. Demo-grade, recorded in `docs/PRODUCTION-READINESS.md`.
+- The proxy client and its listeners are **never released** — they live as long as the platform provider window. Bounded by the container's intent vocabulary, not by traffic.
+- **Reloading the kernel window silently stops intent delivery.** The broker is installed once by `fin.Platform.init`, apps' interop clients stay bound to that installation, so after a provider reload no handler runs, nothing is logged, and `getResult()` hangs until the container is relaunched. Open item in TASKS.md; the fix would be apps re-attaching on a provider-restart event plus the kernel refusing loudly if a broker is already installed.
+
+**Proven by** — `packages/kernel/test/remoteIntents.test.ts` (unit; discovery merge, remote routing, the proxy listener incl. concurrent same-intent raises and the attach retry), `nativeResource.test.ts` (`kernel interop broker resolver` block), and `remoteIntents.live.test.ts` **(live** — real bridge + real independent agent, though it drives the *wire* with a bus client standing in for the kernel; the runtime mapping itself is only proven by the orchestrator's OpenFin runs).
+
+### NativeResourceBridge
+
+`packages/kernel/src/nativeResourceBridge.ts` — the **router-side** half of native resource streaming. It lives in the router, not the kernel, because the data plane must stay off the kernel window: control through the orchestrator, data point-to-point.
+
+**Owns**
+
+- Per-channel demand translation: on the bus `channel.listeners` 0→1 edge it raises `platform.GetResourceStream:<channelId>` **untargeted** (the kernel broker resolves the owner from its registry), takes the `PrivateChannel` from `getResult()`, and republishes each `platform.resource.data` context onto the bus channel — so the bridge's cache and `notifications/resources/updated` machinery is entirely untouched.
+- Teardown on →0: drop the context listener, `pc.disconnect?.()`. **No PC pooling** — re-raised next time demand appears.
+- Channel **discovery by snooping** `platform/control` registrations — no new wire shape and no shadow registry.
+- The late-router heal: a heartbeat from an instance whose registration it never saw earns a `bridge.resync` on `Topics.control`, paced by `RESYNC_REASK_MS` (10 000).
+- Reconciliation of a count flap that lands mid-handover (`engaging` / `dirtyWhileEngaging` — deferred, then reconciled **once** against the final level, never level-triggered forever).
+- `handoverTimeoutMs` default 3 000.
+
+**Refuses, and how it says so**
+
+- A handover that times out or throws → `warn` log "native resource handover failed; bus plane still serves this channel"; `pc`/`dataListener` reset. **No error reaches the MCP side** — the bus plane keeps serving, so mixed containers never break. Re-engages on the next real demand edge.
+- Demand falling to 0 (or `stop()`) while a handover is in flight → the freshly-minted PC is disconnected rather than leaked. Checked twice: after `getResult()` and again after the awaited `addContextListener`.
+- A registration frame that fails `RegisterCapabilitiesSchema` → returned silently, no reconcile.
+- `start()` twice → a plain `Error('NativeResourceBridge already started')` (not a `PlatformError`).
+
+**Does not own**
+
+- The subscriber count → the .NET bridge authors `channel.listeners` from MCP-side `resources/subscribe` only. The router's own bus join is passive and never inflates it.
+- Minting the PrivateChannel → the app side (`createNativeResourcePlane` in `@platform/platform`).
+- Snapshots — `resources/read` is request/response and **stays on the bus** in both modes.
+- Crash translation for a dead app's PC → `ContainerLifecycleWatcher` + `KernelControlPlane.announceEviction`, which publishes `capabilities.unregister` on `platform/control` where this class is listening.
+
+**Gaps and deviations**
+
+- One asymmetric edge is accepted: an app whose native attach succeeded while the **router's** failed has handed its demand signal to a consumer that never engages — its producer stalls rather than double-runs (the safe direction).
+- Discovery is snoop-only, so correctness depends on the resync heal; a router that restarts and whose resync frames are all lost stays blind to that instance until it re-registers for another reason.
+
+**Proven by** — `packages/kernel/test/nativeResource.test.ts` (unit; incl. the late-router heal and the mid-handover count flap).
+
+### ContainerLifecycleWatcher
+
+`packages/kernel/src/lifecycleWatcher.ts` — runtime lifecycle events in, registry evictions out. It exists because heartbeats can only infer death from silence (honour-system, and a whole TTL window late) while the runtime simply knows: the 4B spike timed `view-crashed` at ~12 ms after a task-manager kill, against ~60 s of blindness from both candidate demand primitives.
+
+**Owns**
+
+- The watched `fin.System` event set: `view-crashed`, `window-crashed`, `application-crashed` (crash → evict **and** destroy); `view-destroyed`, `window-closed`, `application-closed` (close → evict only); `window-not-responding` (grace timer); `window-responding` (cancel).
+- `APPLICATION_SCOPED` = `application-crashed`, `application-closed` — their `name` is dropped deliberately so eviction takes **every** window of the dead application.
+- The **grace timer** for a frozen window: `notRespondingGraceMs` default 15 000, matching the control plane's `appTtlMs` so the one case lifecycle cannot decide immediately is never *slower* than the backstop. Repeated stalls do not extend it.
+- Grace-timer storage as `uuid → (window name → timer)`, nested rather than a composite key because the container, not us, owns the rule about what characters a uuid or window name may contain.
+- `destroyViaOpenFin` — `View.destroy()` / `Window.close(true)` / `Application.quit(true)` by event kind. Destroying the corpse is what frees the container's own channel primitives; evicting only fixes the MCP surface.
+- `LifecycleObservation` / `LifecycleDisposition` (`evict` | `grace-armed` | `grace-cancelled` | `observed`) — every event it sees is narrated, mapped or not.
+- The `LifecycleSource` seam the control plane accepts.
+
+**Refuses, and how it says so**
+
+- An event carrying no `uuid` → narrated as `observed` with "…carried no uuid — ignored" and **not acted on**. A shape surprise must surface on the feed rather than become a bogus eviction.
+- An event the runtime does not emit → each subscription is wrapped **individually**; a rejection or throw costs a `warn` for that one event and the rest of the set is still wired.
+- A `destroyEntity` hook that throws synchronously or rejects → `warn` "could not destroy crashed entity". It runs through a resolved promise specifically so a synchronous throw cannot escape into the runtime's event dispatch and take the rest of that event's listener chain with it.
+- No `fin.System` surface (dev browser) → an `info` log "container lifecycle liveness inactive (heartbeat/TTL only)" and every path is inert. `attached` reports `false`.
+- `start()` twice → `PlatformError(INTERNAL, 'ContainerLifecycleWatcher already started')`.
+- A grace cancel is deliberately **uuid-tolerant**: a nameless cancel clears the whole application's bucket. A missed cancel is the worst failure available — the timer would outlive the entity and evict a *relaunched* instance with the same container identity.
+
+**Does not own**
+
+- Which registrations a dead entity held → `KernelRegistry.evictByContainerIdentity`.
+- Announcing the eviction downstream → `KernelControlPlane.announceEviction`. The watcher's feed line says "evict **signal**" because one death is a cascade (`window-crashed`, then `application-crashed`/`application-closed`/`window-closed` within ~60 ms) and only the first takes anything.
+- Whether to run at all → the composition root constructs it behind `isOpenFin()`.
+
+**Gaps and deviations**
+
+- Destroying the corpse is **unconditional** — it runs on every crash event, including entities that never joined the platform. Deliberate: the kernel is the platform provider, the target is already dead, and gating on "did we have a registration?" would skip exactly the case where an app died mid-registration while holding channel connections.
+- Our desks are classic apps, so a kill fires `window-crashed`, **not** the `view-crashed` the 4B spike measured on a views-based harness. Betting on the spike's event name alone would have shipped a watcher that never fired.
+- No coverage at all in dev-browser or app-direct mode; heartbeat/TTL is the whole story there.
+
+**Proven by** — `packages/kernel/test/lifecycle.test.ts` (unit; incl. the cascade, the uuid-tolerant cancel, a rejecting and a synchronously-throwing destroy hook, and the one-bad-event-costs-one-event wiring).
+
+### AppDirectory, launchers and IngressGate
+
+`packages/kernel/src/appDirectory.ts`, `launcher.ts`, `ingressGate.ts` — the three host-specific seams the kernel and router depend on but do not implement. Each is an interface plus one or two concretes, so the routing logic that calls them stays host-agnostic.
+
+**Owns**
+
+- `AppDirectory.fetch(url)` / `lookup(appId)` / `declaringIntent(intent)` / `toKernelRegistryMessage()` — the client for the hosted app registry (`apps/platform-services/public/app-registry.json`).
+- The standing rule that the registry is **launch metadata, not registration**: no schemas travel in `kernel.registry`, because schemas belong to the running app and a registry copy would drift from the deployed code.
+- `AppLauncher` with `BrowserTabLauncher` (dev, `window.open(url, appId)` — named so relaunching reuses the tab) and `OpenFinWindowLauncher` (`fin.Window.create({ name: appId, url, autoShow: true, 1280×820 })`). `createDefaultLauncher()` picks by `isOpenFin()`.
+- `IngressGate` / `IngressVerdict` — the seam every satellite invocation passes through, plus `AllowAllIngressGate`.
+
+**Refuses, and how it says so**
+
+- Registry unreachable → `PlatformError(INTERNAL, 'app registry unreachable at <url>', { retryable: true })`. Both boot files catch it and log "launch-on-intent disabled" — the kernel's core job does not depend on it.
+- Registry returning non-2xx → `INTERNAL` "…returned <status>", retryable.
+- Registry that fails `AppRegistrySchema` → `VALIDATION_FAILED` "…is malformed" with the first three issues. Loud on purpose: a malformed registry is a deploy-time defect, not a runtime blip, and routing with a half-parsed document would be worse.
+- `AllowAllIngressGate.validate` → always `{ ok: true }`. **It refuses nothing.** The `Envelope` parameter is unused today and is exactly what a real gate needs (source identity plus the transport session it arrived on).
+
+**Does not own**
+
+- Where a satellite's API key lives → deliberately **not on the wire**: `KernelIngressSchema` has no key field to "fill in later", because a key repeated in every payload gets logged, replayed and eventually pasted somewhere it should not be. Production credentials ride the transport/session.
+- Refreshing the registry — it is fetched once at boot in both windows. A production kernel would refresh periodically or on a push.
+
+**Gaps and deviations**
+
+- The ingress gate is a stub; the property that is real is that every invocation passes through exactly one choke point.
+- `BrowserTabLauncher`'s `window.open` outside a user gesture is popup-blocked by default, which is exactly what an MCP-triggered launch is — hence the retryable error and the router window's click-to-launch card. Some embedded browsers **navigate the Interop Router's own tab** instead of opening a new one, which kills the router's bus seat and makes every subsequent invocation time out; the recovery is to reopen `router.html`.
+
+**Proven by** — `packages/kernel/test/kernel.test.ts` (launch-on-intent via a fake `AppLauncher`) — unit. `AppDirectory.fetch`'s failure paths are not directly covered.
+
+### @platform/platform
+
+`packages/platform/src/client.ts` — the app-facing registration API: zod in, JSON Schema on the wire. It is a separate package from `interop` because it is the only place that calls `z.toJSONSchema()` on an *app-authored* schema, which is why `zod` is a `peerDependency: ^4` here and an ordinary dependency in `interop`/`kernel`.
+
+**Owns**
+
+- `connectPlatform(options)` → `PlatformClient`.
+- `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`.
+- `registerRequestTool(spec)` — served on `toolRequestTopic(appId, name)` = `platform/tools/<appId>/<name>`.
+- `registerResource(spec)` → `ResourceHostHandle<T>`.
+- `registerResourceTemplate(spec)` — reads on `templateReadTopic(appId, templateName)` = `platform/templates/<appId>/<name>/read`, completions on `templateCompletionTopic(...)` = `.../complete/<variable>`. `ExtractPathVars<T>` types `read`'s variables and `complete`'s keys from the `{var}` names at **compile** time.
+- `unregisterTool(name)` / `unregisterResource(uri)` / `whenRegistered()` / `close()`.
+- `toolResult(structured, { resourceLinks })` and `deferredResult(deferralId, immediate, { resourceLinks })` — the two result wrappers.
+- `resolveDeferred(deferralId, result)` — the out-of-band `task.complete`, keyed by id rather than a closure because the listener that created the draft and the button that approves it are different call stacks.
+- `requestSampling(request)` — the inverted arrow; default `timeoutMs` 65 000, an **outer** bound only.
+- The **sync machinery**: a dirty-version reconciliation loop, not a message queue. Every mutation bumps `version`; a single-flight `syncLoop` re-sends the **full** capability set until `ackedVersion` catches up, with a 25 ms debounce collapsing a startup burst into one message and jittered backoff (`registrationBaseMs` 500, `registrationCapMs` 10 000) on failure.
+- Re-registration triggers: a `bridge.hello` with a new `sessionId`, a directed `bridge.resync` naming *this* instance, and a bus reconnect (`connected` with `reconnected: true`).
+- Heartbeats at the cadence `bridge.hello` advertises (initial default 5 000).
+- `pagehide` → best-effort `capabilities.unregister` **plus suspend**; `pageshow` with `persisted: true` → resume and re-register. Suspension is the anti-zombie measure: without it a bfcached page's stray timer tick emits a heartbeat, earns a resync, and resurrects a surface nobody can see.
+- `assertIconsSafe` — the registration-time icon scheme guard.
+- Dual-wiring: when `interop.native` is present, the **same** `runValidated` body is also wired via `native.fdc3.addIntentListener`, with results wrapped by `wrapNativeResult`.
+
+**Refuses, and how it says so**
+
+- A duplicate tool name → `PlatformError(VALIDATION_FAILED, 'tool already registered: <name>')`, thrown synchronously at the register call.
+- A duplicate resource `uri` or template `uriTemplate` → `VALIDATION_FAILED` "resource already registered" / "resource template already registered".
+- An `input` schema that is not an object schema → `VALIDATION_FAILED` `tool "<name>": input schema must be an object schema (got type "<x>")`, at **registration** rather than at call time.
+- An icon `src` that is not `https:` or `data:image/*` → `VALIDATION_FAILED` `<label>: icon src must be an https: URL or a data:image/* URI (rejected "<first 40 chars>")`. This closes `javascript:`, `data:text/html`, `http:`, `file:` at the boundary the platform owns. It is **not** sanitization: a `data:image/svg+xml` payload can still carry active content, and rendering it inert stays the consuming MCP client's job.
+- Handler input failing the registered zod schema → `PlatformError(VALIDATION_FAILED, 'invalid input for tool <name>')` with up to **5** `path: message` issue strings. Identical body on both the bus and native planes.
+- Any `register*` / `unregisterTool` / `unregisterResource` / `resolveDeferred` / `requestSampling` after `close()` → `PlatformError(DISCONNECTED, 'platform client closed')`. `whenRegistered()` rejects with the same.
+- A registration ack that fails `RegistrationAckSchema` → `PROTOCOL_ERROR` 'malformed registration ack from bridge'; the sync loop treats it as a failed attempt and retries.
+- A registration attempt that fails for any reason → **retried forever** with jittered backoff. The caller sees nothing except a pending `whenRegistered()` and `warn` logs — there is no give-up path.
+- `unregisterTool` / `unregisterResource` with an unknown name/uri → a **silent no-op**, not an error.
+- No connected client declaring the MCP `sampling` capability → `requestSampling` rejects with `PlatformError` code **`NO_HANDLER`** (raised by the bridge), which apps are expected to render in-UI rather than treat as a crash. `TIMEOUT` if the model is too slow.
+- A sampling result that fails `SamplingResultSchema` → `PROTOCOL_ERROR` 'malformed sampling result from bridge'.
+- `resolveDeferred` for a `deferralId` nobody is awaiting → **silently dropped at the bridge**. Apps may return `deferredResult` unconditionally; a manual, non-agent draft is harmless.
+- A native intent-listener wire that fails → `warn` "native intent listener wiring failed; bus path unaffected". Fire-and-forget, so a slow or failed native attach never delays or breaks bus registration.
+- `close()` teardown errors on the native listener → swallowed; teardown must not throw.
+
+**Does not own**
+
+- Enforcing the *output* schema → the .NET bridge validates handler results against the registered `outputSchema` before the MCP client sees them. The app re-validating (as both desks do with `CreateFxOrderResult.parse`) is belt-and-braces.
+- Merging same-named tools across apps, or the `targetAppId` enum → the bridge.
+- Where a deferred result goes → the bridge correlates `appId:deferralId` to a still-awaiting MCP task.
+- Choosing which sampling-capable client answers → the bridge picks the most recently connected one.
+- Which plane delivers → `Interop.native`'s presence, decided in `connectInterop`.
+
+**Gaps and deviations**
+
+- Only `handler`-carrying specs are **dual-wired**. A decoupled listener added via `addIntentListener` is **bus-only**, so an app choosing that form is unreachable on the native plane. Every in-repo app uses the `handler` form.
+- On the native plane `meta.raisedBy` falls back to the literal `'native'`, because OpenFin's FDC3 2.0 implementation delivers no `metadata.source.appId` to an intent listener. Stage 4C's attestation work does not close this — it attests the sender of a *bus* envelope, whereas this gap is inside the FDC3 fabric's own intent delivery.
+- zod `.transform()` and refinements validate in-handler but never reach the wire schema (`z.toJSONSchema` with `io: 'input'`), so the bridge's pre-dispatch check is looser than the app's.
+- No `rawSchema(jsonSchema)` escape hatch — a team that already has JSON Schema, or uses a different validator, cannot register without zod (ARCHITECTURE design-feedback #2, open).
+- `task.complete` is best-effort with no ack or resend.
+- `close()` disposes handles and sends a goodbye but cannot guarantee delivery; the TTL remains the backstop for crashes.
+
+**Proven by** — `packages/platform/test/client.test.ts` (unit; 22 cases covering bulk registration, retry-until-available, resync, both intent planes and their unwiring, icon rejection, sampling both ways, deferrals, templates, and the native resource plane).
+
+### hostResource, DemandSource and the native resource plane
+
+`packages/platform/src/resourceHost.ts`, `nativeResourcePlane.ts`, `schema.ts` — the app-side resource lifecycle and the zod→JSON Schema conversion. `hostResource` is separately exported so an app can drive a producer without the whole registration client.
+
+**Owns**
+
+- `hostResource(channels, spec)` → `{ publish, producing, dispose }` — serves `channel.snapshot` (i.e. `resources/read`) and starts/stops the producer on the demand source's 0→1 / →0 edges.
+- `DemandSource` — the injectable demand signal. Default: the bridge-authored bus `channel.listeners` count. Injected: PrivateChannel lifecycle.
+- The **exclusive arbitration** rule: with an injected demand source the bus count is observed *only to be logged and ignored*, because under the native plane the router is itself a bus subscriber and reacting to both would double-count one logical consumer.
+- The **one bus copy per datum** rule: `spec.onPublish` *replaces* the bus publish (the native plane fans out to PCs, the router republishes the single bus copy).
+- `createNativeResourcePlane(native, channelId, logger)` — wires `platform.GetResourceStream:<channelId>`, mints a fresh `PrivateChannel` per raise as the intent **result** (the only handover shape FDC3 gives a PC), and derives demand from `onAddContextListener` / `onUnsubscribe` / `onDisconnect`.
+- The `live` vs `listening` set distinction: a consumer that connects but never listens adds **no** demand; the +1 is on `onAddContextListener`, not on handover. Tracked separately so the router's →0 teardown (which fires unsubscribe *and* disconnect) decrements at most once.
+- `toJsonSchema(schema)` (draft-2020-12, `io: 'input'`, `$schema` stripped) and `toToolInputSchema(schema, toolName)`.
+
+**Refuses, and how it says so**
+
+- A fabric handle with no `createPrivateChannel` → `createNativeResourcePlane` returns `undefined` with a `warn` "native fabric cannot mint PrivateChannels — resource stays on the bus plane". Never throws.
+- A stream-intent listener that fails to wire → `warn` "native resource intent wiring failed; bus plane unaffected"; the promise rejection is caught, not propagated.
+- A `pc.broadcast` that throws → `warn` "PrivateChannel broadcast failed"; the remaining PCs still receive the datum.
+- A producer `start` that throws → logged at `error`; `stop` stays undefined so `producing` reports `false` and the next 0→1 edge retries.
+- A producer `stop` that throws → logged at `error`; teardown continues.
+- `publish` after `dispose` → silently returns.
+- A raise arriving after `dispose` → the freshly-minted PC is disconnected immediately and still returned (the handover contract needs a value).
+- An input schema whose JSON Schema `type` is not `object` → `VALIDATION_FAILED` at registration (see `PlatformClient`).
+
+**Does not own**
+
+- The subscriber count's truth → the .NET bridge.
+- Consuming the PrivateChannel → `NativeResourceBridge` in `@platform/kernel` (the router).
+- Snapshots on the native plane — `resources/read` is request/response and **stays on the bus** in both modes; the bridge serves reads snapshot-first with its cache only as fallback.
+
+**Gaps and deviations**
+
+- No PC pooling: a PC is minted on 0→1 and disconnected on →0, re-raised next time.
+- If the app's attach succeeded but the router's failed, the producer **stalls** rather than double-running — the safe failure direction, and the reason partial-fabric detection was pushed to the lifecycle work.
+- `toJsonSchema` silently loses `.transform()`/refinement semantics; only the structural shape reaches the wire.
+
+**Proven by** — `packages/platform/test/client.test.ts` (the native-plane cases: PC-driven demand, PC-only publishing, dispose unwiring the stream intent) — unit.
+
+### @demo/fdc3-agent
+
+`packages/fdc3-agent` — a minimal FDC3 Desktop Agent Bridging **client** that shares no code with the bridge. It exists so the bridge's wire is proven FDC3-shaped rather than accidentally C#-shaped, and so a demo can show an external process raising into the container. Zero dependencies (global `WebSocket`, Node 22+); `zod` is a peer.
+
+**Owns**
+
+- `wire.ts` — the TS mirror of the C# bridging records, field names quoted verbatim from `spec/fdc3/v2.2.3/packages/fdc3-schema/schemas/{api,bridging}/`. C# twins: `Fdc3.Core/Protocol/BridgingEnvelopes.cs`, `BridgingIdentity.cs`, `IntentApiTypes.cs`, `IntentMessages.cs`, `ResponseErrorDetail.cs`.
+- `IntentMessageTypes` — `findIntentRequest`/`Response`, `findIntentsByContextRequest`/`Response`, `raiseIntentRequest`/`Response`, `raiseIntentResultResponse`.
+- `ConnectionStepTypes` — `hello`, `handshake`, `authenticationFailed`, `connectedAgentsUpdate`.
+- `ResolveError` / `ResultError` / `BridgingError` — verbatim and complete, including that the timeout member's **wire value** is `ResponseToBridgeTimedOut` while the spec's TypeScript names the key `ResponseTimedOut`.
+- `ResponseErrorDetailSchema` — the closed 24-member `ErrorMessages` union, as a **rejecting** `z.enum`. That rejection is what makes the package evidence: keeping it permissive is what let the bridge emit prose in `meta.errorDetails` unnoticed.
+- `Fdc3Agent` — `connect()` (bridge speaks first with `hello`, the agent replies `handshake`, the bridge answers with the **assigned** name in `connectedAgentsUpdate`), `findIntent`, `findIntentsByContext`, `raiseIntent`, `close()`.
+- The two-phase raise contract: the promise settles on `raiseIntentResultResponse`, and the preceding `IntentResolution` is handed back via the `onResolution` callback and in the resolved `{ resolution, result }`.
+- **Provider mode** (`provides: { apps, onRaise }`) — answering the `findIntentRequest` / `findIntentsByContextRequest` / `raiseIntentRequest` frames the bridge forwards, which is what makes it a peer other agents and the container can discover and raise at.
+- `Fdc3BridgeError` — carries `fdc3Error` plus `errorDetails`, and suppresses the redundant parenthetical when the details say nothing the literal does not.
+- `assignedName` — the name the **bridge** assigned, never the one proposed.
+
+**Refuses, and how it says so**
+
+- Any response whose `meta.errorDetails` or `payload.error` is not a member of the union → the zod parse **throws**. A bridge that writes prose there fails this agent's parse, by design.
+- A raise request with no `app` → `RaiseIntentRequestPayloadSchema` rejects. Bridged raises are always pre-targeted.
+- A context with no non-empty string `type` → `ContextSchema` rejects. (The *result* context is deliberately lenient — `IntentResultSchema.context` is any record — so a container desk's structured output need not be reshaped into a formal FDC3 context.)
+- Provider mode, a raise at an app it does not front → `respondError(raiseIntentResponse, ResolveError.TargetAppUnavailable)`.
+- Provider mode, a `findIntent` no app handles → `respondError(findIntentResponse, ResolveError.NoAppsFound)`.
+- Provider mode, an `onRaise` that throws → `respondError(raiseIntentResultResponse, ResultError.IntentHandlerRejected)`.
+- The human explanation for any of the above goes to `console.warn`, **never onto the frame** — the agent holds itself to the standard it exists to check.
+- Connect not completing within `requestTimeoutMs` (default 3 000, the spec's recommended client wait) → `Error('timed out connecting to the fdc3 bridge')`.
+- `authenticationFailed` → `Error('authentication failed: <message>')`.
+- The socket closing with requests in flight → every pending fails with `BridgingError.AgentDisconnected`. A dropped socket is a stronger signal than any timer.
+- A frame that is not JSON, or matches nothing → silently ignored.
+
+**Does not own**
+
+- Declaring its apps to anyone. `provides` is a purely **local** declaration: FDC3 bridging has **no `addIntentListener` message** (confirmed against the vendored `schemas/bridging/` file set — there is no such schema), so a peer's apps are only ever learned by the bridge fanning a `findIntent` out and this handler answering it.
+- Assigning its own name → the bridge is "ultimately responsible for assigning each Desktop Agent a name"; a client only proposes via `requestedName`.
+- Reconnection, channels, `open`, `findInstances`, `getAppMetadata`, broadcast → none are implemented; the agent speaks the intent subset only.
+- The container's own FDC3 shapes → `packages/interop/src/protocol/fdc3Remote.ts` restates those separately, on purpose, so this package stays independent of everything in the container.
+
+**Gaps and deviations**
+
+- No reconnect: `close()` or a dropped socket is terminal for the instance.
+- No `IntentResult` **channel** arm.
+- Provider mode's instance ids are synthesised (`app.instanceId ?? '<appId>-1'`) — good enough for a reference agent, not a real instance registry.
+- `metadataOf` self-stamps `desktopAgent` with its own assigned name; this once masked a real bridge defect (the bridge was not stamping `desktopAgent` on collated peers' `AppMetadata`, which `agent-bridging/ref/findIntent.md` assigns to the bridge). Fixture coverage now exists for the unstamped-peer case.
+
+**Proven by** — `packages/fdc3-agent/test/wire.test.ts` (unit; golden-JSON parity with the C# `IntentWireGoldenTests`), `errorLiteralParity.test.ts` (unit; re-derives the union from the vendored `api.schema.json` at run time), `e2e.live.test.ts` **(live** — needs a bridge on `:7346` with `transport: "wshub"`; registers its own desk over `/bus` then raises over `/fdc3`), `two-agent.live.test.ts` **(live** — two independent agents, `/healthz` check only).
+
+### @demo/fx-contracts
+
+`packages/fx-contracts` — the published demo-domain vocabulary, deliberately not app-local. It is a package rather than a shared file because the mechanical forcing function is real: the bridge advertises **one** `outputSchema` for a merged tool (the primary provider's) while validating each call against the *answering* provider's, so same-named tools across desks must share an output contract or the advertised schema lies about runtime results.
+
+**Owns**
+
+- `OrderStatus` — `PENDING_APPROVAL` | `QUOTED` | `FILLED` | `REJECTED`, the full lifecycle across both desks.
+- `CreateFxOrderResult` — `{ orderId, status, deskMessage, rate? }`, the one output contract both desks register for `create-fx-order`. `rate` is optional because the sales desk quotes up front while the trader desk has none until approval.
+
+**Refuses, and how it says so**
+
+- A status outside the published lifecycle → zod enum failure at the app's own `.parse()` call, before the result leaves the handler.
+- A non-positive `rate`, or a result missing `orderId`/`status`/`deskMessage` → zod failure.
+
+**Does not own**
+
+- App **input** schemas — those stay app-local on purpose (Desk 7 books to `DEMO-DESK-7`, Desk 4 to `SALES-DESK-4`), and the platform carries them opaquely as JSON Schema.
+- Enforcing that both desks actually register the same contract — nothing checks it; the coupling is by convention plus this package's existence.
+- Any wire shape. It has no C# twin and never crosses the platform protocol as a named type; it becomes an anonymous JSON Schema in the registration.
+
+**Gaps and deviations**
+
+- Zero runtime coupling to the bridge: if one desk drifted to a different output schema the failure would surface as a runtime validation error on a call, not at registration.
+
+**Proven by** — `packages/fx-contracts/test/contracts.test.ts` (unit).
+
+## Demo apps
+
+### apps/fx-trader
+
+`apps/fx-trader` — the primary demo desk (React 19 + Vite, dev port 5173): FX order ticket, blotter, quote panel, Desk Assistant and a platform activity feed. It is the integrated showcase — `create-fx-order` alone combines an intent tool, an output contract, annotations, an icon, a resource link and a deferred/task-shaped result in one call.
+
+**Registers** (`src/platform/boot.ts`, appId `fx-trader`, title *FX Trader — Desk 7*)
+
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
+- `get-fx-quote` — request tool, annotations `{ readOnlyHint: true, idempotentHint: true }`, served headlessly by the pricer.
+- `fx://orders/{orderId}` — resource template; `read` answers from the live blotter (plus the pending ticket), `complete.orderId` autocompletes from the same source so every id offered is readable.
+- `fx://blotter` — channel resource on `fx.blotter`; `start` publishes on real blotter changes **and** runs a 6.5 s simulated flow, both torn down on →0.
+- Broadcast listener on `demo.fx.instrument`.
+
+**Demonstrates** — deferred/task-shaped approval (`approveDraft`/`rejectDraft` → `resolveDeferred`), the resource-link → subscribe → fill loop, ad-hoc deregistration (`setPricerOnline(false)` removes just `get-fx-quote`), and **sampling** (`summariseBlotter` — the desk consuming the agent).
+
+**Refuses, and how it says so**
+
+- A `LIMIT` order with no `limitRate` → the handler throws `Error('LIMIT orders require limitRate')` → `HANDLER_ERROR` to the caller. A business rule the schema cannot express.
+- A second order while a ticket is already parked → `Error('a ticket is already awaiting trader approval — try again shortly')`. Only one draft at a time.
+- A template read for an unknown id → `Error("no order 'X' on Desk 7 — it may have settled off-screen or never existed")`, delivered as a clean structured error, never a hang.
+- `summariseBlotter` with an empty blotter → returns `{ error: 'The blotter is empty…' }` without calling the bridge.
+- `summariseBlotter` with no sampling-capable client → catches `NO_HANDLER` and returns the bridge's message as `{ error }` for the panel. **The degradation is the demo as much as the success path.**
+
+**Does not own**
+
+- Validating its own tool input → the platform does it against `CreateFxOrderInput` before the handler runs; the handler only adds business rules.
+- The `targetAppId` enum or which desk answers → the bridge.
+- The order-status vocabulary → `@demo/fx-contracts`.
+
+**Gaps and deviations**
+
+- `nativeBroker: { uuid: 'platform-kernel' }` is passed only under `isOpenFin()`, so the native plane is container-only.
+- The simulated flow runs only while someone is subscribed, so a read of `fx://blotter` on a cold desk returns whatever the human put there.
+
+**Proven by** — no app-level test suite. Its capabilities are exercised by `packages/fdc3-agent/test/e2e.live.test.ts` **(live**, against a stand-in desk with the same shapes) and by the orchestrator's live OpenFin runs.
+
+### apps/fx-sales
+
+`apps/fx-sales` — the second desk (dev port 5174), whose whole point is registering the **same** tool name and intent as fx-trader with different behaviour: it auto-quotes and returns `QUOTED` immediately rather than parking a ticket for a human.
+
+**Registers** (`src/boot.ts`, appId `fx-sales`, title *FX Sales — Desk 4*)
+
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, its **own** app-local `CreateFxOrderInput` (default account `SALES-DESK-4`), the **shared** `CreateFxOrderResult` output, `timeoutMs` 10 000, the same annotation triple, teal "4" icon. Returns `toolResult(output, { resourceLinks: [fx://sales/rfqs] })`.
+- `fx://sales/rfqs` — channel resource on `fx.sales.rfqs`, streaming the RFQ log while subscribed.
+- `broadcastInstrument(pair)` — publishes `demo.fx.instrument` for the cross-app broadcast demo.
+
+**Demonstrates** — multi-provider merging and the `targetAppId` enum, dynamic registration (late-loading it emits `tools/list_changed` with no restart), launch-on-intent (it is the app the kernel demo deliberately leaves closed), and the shared-output-contract rule.
+
+**Refuses, and how it says so**
+
+- A currency pair not in `BASE_RATES` → `Error("sales desk does not quote <pair>")` → `HANDLER_ERROR`.
+- A result that does not satisfy `CreateFxOrderResult` → the app's own `.parse()` throws before returning. Belt-and-braces: the bridge validates against the registered `outputSchema` anyway.
+
+**Does not own**
+
+- Any approval loop — that behavioural contrast with fx-trader is the reason `targetAppId` matters.
+- The order-status vocabulary or the output contract → `@demo/fx-contracts`.
+
+**Gaps and deviations**
+
+- No resource template and no sampling; it is deliberately the thinner desk.
+- Its input schema differs from fx-trader's while sharing the tool name — legitimate, because only the *output* contract must be shared, but it means the merged tool's advertised input is the primary provider's.
+
+**Proven by** — no app-level test suite; exercised by live runs and the FDC3 live e2e's `fx-sales` assertions.
+
+### apps/platform-services
+
+`apps/platform-services` — one Vite server (dev port 5175), two pages: `kernel.html` and `router.html`. It is the **composition root** for everything in `@platform/kernel`, plus the host of the app-registry document. Nothing here is reusable logic; the logic is in the package.
+
+**Registers** — nothing with the platform API. It takes two bus seats: `platform-kernel` and `interop-router`.
+
+**Owns**
+
+- `src/kernel/boot.ts` — installs the interop broker via `fin.Platform.init({ interopOverride })` **before** the bus seat exists (nothing can raise an intent before init returns), wires `KernelBrokerHooks` to `platform/fdc3/remote` through `askBridge`, fetches the app registry, constructs `ContainerLifecycleWatcher` behind `isOpenFin()`, and starts `KernelControlPlane`.
+- `src/router/boot.ts` — attaches the native fabric (`nativeBroker: { uuid: 'platform-kernel' }` under OpenFin), picks the launcher via `createDefaultLauncher()`, starts `InteropRouterCore`, and starts `NativeResourceBridge` **only** when `interop.native` is present.
+- `public/app-registry.json` — the hosted registry: `fx-trader` (5173), `fx-sales` (5174), `capability-gallery` (5176), each with declared intents and an icon.
+- The two remote-call deadlines: `REMOTE_DISCOVERY_TIMEOUT_MS` 3 000 (strictly outside the bridge's 1 500 ms per-peer budget, so the bridge's partial-result answer — which names the slow peer — surfaces instead of a timeout that names nobody) and `REMOTE_RAISE_TIMEOUT_MS` 65 000.
+- `containerApp()` — stamping container apps with `DEFAULT_CONTAINER_AGENT_NAME`.
+- The two windows' activity feeds (`useActivity.ts`, `KernelApp.tsx`, `RouterApp.tsx`), including the manual **Launch ▸** card the router shows on a `launchBlocked` event.
+
+**Refuses, and how it says so**
+
+- `fin.Platform.init` unavailable or throwing (dev browser, a classic-app manifest, not a platform provider) → caught, `warn` "native intent brokering disabled". The kernel's bus-plane duties are unaffected and apps stay on the bus delivery path.
+- App registry unreachable or malformed → caught in both boots, `warn` "app registry unavailable — launch-on-intent disabled". Deliberately non-fatal: the kernel's core job does not depend on it.
+- A bridge answer to a remote call that fails its schema → `schema.parse` throws, so a malformed answer fails as a validation error rather than as an undefined property three frames later.
+- `askBridge` before the bus seat is up → `Error('the kernel bus seat is not up yet')`.
+
+**Does not own**
+
+- Any kernel/router behaviour → `@platform/kernel`.
+- The MCP surface → the .NET bridge.
+- Refreshing the registry (boot-time fetch only).
+
+**Gaps and deviations**
+
+- The registry is fetched once at boot in each window; adding an app to the JSON needs a reload.
+- The kernel window must not be reloaded under OpenFin (see the interop-broker entry): a provider reload strands every app's interop client with no error anywhere.
+- In a dev browser, launching an app can navigate the router's own tab, killing its bus seat — reopen `router.html` to recover.
+
+**Proven by** — no test suite of its own; every class it composes is covered by `packages/kernel/test/*`.
+
+### apps/gallery
+
+`apps/gallery` — the Capability Gallery (dev port 5176, appId `capability-gallery`): the platform API as a graduated ladder, one small module per registration method under `src/rungs/`. Where the desks concentrate every capability into one dense call, this shows where the *floor* is — rung 1 is ~10 lines.
+
+**Registers** (`registerAllRungs`, rungs 1–8; rung 9 registers nothing)
+
+- rung 1 `echo-upper` — `registerRequestTool`, input schema + handler and nothing else.
+- rung 2 `set-status-banner` — `registerIntentTool` on `SetStatusBanner` / context `gallery.banner`; drives the visible banner. Returns an **object** even at the simplest rung, because MCP `structuredContent` must be a JSON object.
+- rung 3 `roll-dice` — request tool with a validated output contract.
+- rung 4 `desk-clock` — annotations (`readOnly`/`idempotent`) plus a branding icon.
+- rung 5 `gallery://ticks` — `registerResource` on channel `gallery.ticks`; the counter advances only between the 0→1 and →0 edges.
+- rung 6 `watch-ticks` — a `toolResult` carrying a `resource_link` to `gallery://ticks`.
+- rung 7 `gallery://notes/{noteId}` — `registerResourceTemplate` with live id autocompletion.
+- rung 8 `confirm-action` — intent tool on `ConfirmAction` / context `gallery.confirm`, returning `deferredResult` settled by the Approve/Deny buttons via `resolveConfirmation`.
+- rung 9 — **no registration**; `askAgent` calls `requestSampling`.
+
+**Demonstrates** — the per-capability cost in isolation; it is the spine of `docs/APP-TEAMS.md`, and `RUNGS` in `src/rungs/index.ts` is the metadata the UI and the docs both render.
+
+**Refuses, and how it says so**
+
+- rung 8, `resolveConfirmation` with no pending confirmation → silent early return.
+- rung 9, no sampling-capable client → catches `NO_HANDLER` and renders the message in the panel; any other error is rendered as its message. Never a crash.
+- Input validation for every rung is the platform's (`VALIDATION_FAILED` before the handler runs), not the rung's.
+
+**Does not own**
+
+- Any domain vocabulary — the rungs are deliberately trivial so the *registration* is the visible part.
+- The native resource plane's behaviour, though `gallery://ticks` is the resource the container demo drives natively.
+
+**Gaps and deviations**
+
+- Rungs 1–4 have no failure-path demonstration at all; they are floor examples by design.
+- The ladder covers registration methods, not the bridge-side features they unlock (elicitation, progress, tasks) — those are demonstrated by the desks and the bridge.
+
+**Proven by** — `apps/gallery/test/tickProducer.test.ts` (unit; the rung-5 producer's start/stop discipline). No other app-level tests.
+
