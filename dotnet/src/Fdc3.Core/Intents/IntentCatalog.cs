@@ -96,19 +96,16 @@ public sealed class IntentCatalog(
     public AppIntent? FindIntent(string intent, JsonElement? context, string? resultType)
     {
         var contextType = ContextType(context);
-        var apps = ResultTypeExcludesEverything(resultType)
-            ? []
-            : IntentGroups(intent)
-                .Where(g => contextType is null || BindingContextType(g) == contextType)
-                .SelectMany(AppsOf)
-                .ToList();
+        var apps = IntentGroups(intent)
+            .Where(g => contextType is null || BindingContextType(g) == contextType)
+            .SelectMany(g => AppsOf(g, resultType))
+            .ToList();
         return apps.Count == 0 ? null : new AppIntent { Intent = new IntentMetadata { Name = intent }, Apps = apps };
     }
 
     public IReadOnlyList<AppIntent> FindIntentsByContext(JsonElement context, string? resultType)
     {
         var contextType = ContextType(context);
-        if (ResultTypeExcludesEverything(resultType)) return [];
         return resolver.Groups()
             .Where(g => g.Primary.Tool.Binding.Type == "intent" && g.Primary.Tool.Binding.Intent is not null)
             .Where(g => contextType is null || BindingContextType(g) == contextType)
@@ -116,8 +113,12 @@ public sealed class IntentCatalog(
             .Select(byIntent => new AppIntent
             {
                 Intent = new IntentMetadata { Name = byIntent.Key },
-                Apps = byIntent.SelectMany(AppsOf).ToList(),
+                Apps = byIntent.SelectMany(g => AppsOf(g, resultType)).ToList(),
             })
+            // An intent every one of whose candidates the result-type filter removed is not an
+            // answer with an empty app list — it is not an answer. findIntent reports the same
+            // situation as NoAppsFound, and the array form must agree with it.
+            .Where(a => a.Apps.Count > 0)
             .OrderBy(a => a.Intent.Name, StringComparer.Ordinal)
             .ToList();
     }
@@ -273,54 +274,71 @@ public sealed class IntentCatalog(
     private static string? BindingContextType(ProviderGroup group) => group.Primary.Tool.Binding.ContextType;
 
     /// <summary>
-    /// Whether a <c>resultType</c> filter rules out every container app — which, today, it always
-    /// does when one is asked for.
+    /// The <c>resultType</c> filter, applied per APP rather than per capability group.
     ///
-    /// The spec makes filtering mandatory: an optional context and/or <c>resultType</c> "may be
-    /// specified, which the resolver MUST use to filter the returned applications such that each
-    /// supports the specified input and result types" (<c>api/ref/DesktopAgent.md</c>). Our tool
-    /// registrations declare an intent and an INPUT context type and nothing about their output, so
-    /// there is no honest way to assert that an app supports a requested result type. Returning
-    /// candidates anyway would break the MUST in the direction that hurts — a caller who asked for
-    /// a chart back and got an app that never returns one — whereas returning none is merely
-    /// incomplete, and reports itself as <c>NoAppsFound</c>, which is the spec's own answer for
-    /// "nothing resolves this".
+    /// <para>The spec makes filtering mandatory: an optional context and/or <c>resultType</c> "may
+    /// be specified, which the resolver MUST use to filter the returned applications such that each
+    /// supports the specified input and result types" (<c>api/ref/DesktopAgent.md</c>), and the
+    /// conformance suite pins the comparison to an exact type name — <c>findIntent("cTestingIntent",
+    /// testContextX, "testContextZ")</c> returns only the app registered
+    /// <c>cTestingIntent(testContextX) =&gt; testContextZ</c> (<c>api/conformance/Intents-Tests.md</c>).
+    /// So this is an ordinal string equality, not a prefix or subtype relation.</para>
     ///
-    /// The real fix is to let app teams declare a result type on the intent binding, which is a
-    /// wire change (TASKS.md). Until then this is deliberately conservative rather than quietly
-    /// permissive.
+    /// <para><b>An app that declared nothing never matches a result-typed query.</b> That is the
+    /// same conformance table's answer — app <b>G</b>, registered with no result type, is excluded
+    /// from every result-typed search of the intent it shares — and it is the honest one here:
+    /// silence means "we do not know what this returns", and reading unknown as "matches" would
+    /// break the MUST in the direction that hurts, handing a caller who asked for a chart back an
+    /// app that may never produce one. It is why declaring the field is worth an app team's time,
+    /// and why the cost of not declaring it is visible rather than papered over.</para>
+    ///
+    /// <para>Two consequences worth naming. A launchable LATENT carries no binding at all — it is a
+    /// directory entry, not a registration — so it cannot declare a result type and is excluded
+    /// from result-typed discovery for exactly the reason above; result-typed discovery therefore
+    /// sees only what is running. And a <c>channel</c> / <c>channel&lt;type&gt;</c> query matches
+    /// nothing, because <c>CapabilityRegistry</c> refuses such a declaration outright: the
+    /// <c>Channel</c> arm of <c>IntentResult</c> is unimplemented, so no app here can honour one.
+    /// The spec's one non-exact rule — a <c>"channel"</c> request MUST also match apps returning
+    /// <c>channel&lt;someType&gt;</c> (<c>api/ref/DesktopAgent.md</c>) — is deliberately not coded,
+    /// having no declaration it could ever widen onto; it becomes required with that arm.</para>
     /// </summary>
-    private static bool ResultTypeExcludesEverything(string? resultType) => !string.IsNullOrEmpty(resultType);
+    private static bool MatchesResultType(string? declared, string? requested) =>
+        string.IsNullOrEmpty(requested) || string.Equals(declared, requested, StringComparison.Ordinal);
 
     /// <summary>
     /// The AppMetadata for one capability group's candidates: live providers (instance known),
-    /// then launchable latents (no instance — they are not running). Each is stamped with the
-    /// container's assigned desktopAgent name, the third addressing level FDC3 bridging adds.
+    /// then launchable latents (no instance — they are not running), each narrowed by
+    /// <paramref name="requestedResultType"/> per <see cref="MatchesResultType"/>. Each is stamped
+    /// with the container's assigned desktopAgent name, the third addressing level FDC3 bridging
+    /// adds.
     ///
-    /// <para><c>resultType</c> is deliberately LEFT UNSET. It means "the type of output returned
-    /// for any intent specified during resolution" (<c>api.schema.json</c>), and a registration
-    /// declares only the intent and the INPUT context type — nothing about what comes back. It was
-    /// previously filled with the binding's context type, which advertised the input as if it were
-    /// the output: a desk taking a <c>demo.fx.order</c> claimed to RETURN one while actually
-    /// answering with a deferred-result envelope. The field is nullable in the schema precisely so
-    /// an agent that does not know can say nothing, and saying nothing is the only honest option
-    /// until app teams can declare a result type on the binding (TASKS.md).</para>
+    /// <para><c>resultType</c> carries the provider's OWN declared output type — "the type of
+    /// output returned for any intent specified during resolution" (<c>api.schema.json</c>) — read
+    /// from that provider's binding rather than the group's primary. A capability group merges
+    /// same-named tools from several apps, and the field is a per-app claim on the wire, so
+    /// answering with the primary's value would attribute one desk's contract to another. An app
+    /// that declared none leaves the field absent: the schema types it nullable precisely so an
+    /// agent that does not know can say nothing.</para>
     /// </summary>
-    private IEnumerable<AppMetadata> AppsOf(ProviderGroup group)
+    private IEnumerable<AppMetadata> AppsOf(ProviderGroup group, string? requestedResultType)
     {
         var container = options.ContainerAgentName;
         foreach (var p in group.Providers)
         {
+            var declared = p.Tool.Binding.ResultType;
+            if (!MatchesResultType(declared, requestedResultType)) continue;
             yield return new AppMetadata
             {
                 AppId = p.App.AppId,
                 InstanceId = p.App.InstanceId,
                 DesktopAgent = container,
                 Title = p.App.AppTitle ?? p.Tool.Title,
+                ResultType = declared,
             };
         }
         foreach (var l in group.Latents)
         {
+            if (!MatchesResultType(null, requestedResultType)) continue;
             yield return new AppMetadata
             {
                 AppId = l.AppId,

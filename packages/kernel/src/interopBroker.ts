@@ -137,8 +137,16 @@ export interface KernelBrokerHooks {
    */
   containerAgentName?: string;
 
-  /** Container apps that register `intent` (optionally narrowed by context type), from the kernel registry. */
-  localAppsForIntent?: (intent: string, contextType?: string) => Fdc3AppMetadata[];
+  /**
+   * Container apps that register `intent`, from the kernel registry, narrowed by the caller's
+   * optional context type AND result type. Both narrowings are the spec's MUST — *"An optional
+   * input context object and/or `resultType` argument may be specified, which the resolver MUST
+   * use to filter the returned applications such that each supports the specified input and
+   * result types"* (`api/ref/DesktopAgent.md`) — so the container's own half of the answer
+   * filters on exactly what the remote half does, and a container app cannot tell from the
+   * result set which half a candidate came from.
+   */
+  localAppsForIntent?: (intent: string, contextType?: string, resultType?: string) => Fdc3AppMetadata[];
 
   /** Every intent some container app handles for a context type, one AppIntent per intent name. */
   localIntentsForContext?: (contextType?: string) => Fdc3AppIntent[];
@@ -217,7 +225,8 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         const intent: string = options?.name;
         const context = options?.context;
         const contextType: string | undefined = typeof context?.type === 'string' ? context.type : undefined;
-        const local = hooks?.localAppsForIntent?.(intent, contextType) ?? [];
+        const resultType: string | undefined = typeof options?.resultType === 'string' ? options.resultType : undefined;
+        const local = hooks?.localAppsForIntent?.(intent, contextType, resultType) ?? [];
 
         let remote: Fdc3AppMetadata[] = [];
         try {
@@ -225,7 +234,7 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
             type: RemoteIntentMessageTypes.findIntent,
             intent,
             ...(context ? { context } : {}),
-            ...(options?.resultType ? { resultType: options.resultType } : {}),
+            ...(resultType ? { resultType } : {}),
           });
           remote = answer?.appIntent.apps ?? [];
           if (answer?.errorSources?.length) {

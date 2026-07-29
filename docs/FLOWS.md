@@ -839,9 +839,9 @@ sequenceDiagram
     participant BR as Bridge FDC3 surface (RemoteIntentGateway)
     participant Z as Agent zenith
 
-    D->>K: fdc3.findIntent('ViewChart', context)
+    D->>K: fdc3.findIntent('ViewChart', context, resultType?)
     par container half (in-process)
-        K->>REG: liveHandlersOf(intent, contextType)
+        K->>REG: liveHandlersOf(intent, contextType, resultType)
         REG-->>K: [fx-sales@openfin-container]
     and peer half (bus → bridge → fan-out)
         K->>BR: fdc3.remote.findIntent [platform/fdc3/remote]

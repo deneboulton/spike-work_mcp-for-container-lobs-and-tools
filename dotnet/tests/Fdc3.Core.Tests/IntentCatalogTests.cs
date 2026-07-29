@@ -36,7 +36,9 @@ public sealed class IntentCatalogTests
         }
     }
 
-    private static CapabilityRegistration Registration(string appId, string instanceId) => new()
+    private const string ResultType = "fdc3.fx.orderAck";
+
+    private static CapabilityRegistration Registration(string appId, string instanceId, string? resultType = null) => new()
     {
         AppId = appId,
         InstanceId = instanceId,
@@ -53,7 +55,9 @@ public sealed class IntentCatalogTests
                 // as a real MCP intent-tool inputSchema is written.
                 InputSchema = JsonDocument.Parse(
                     """{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}""").RootElement,
-                Binding = new ToolBinding { Type = "intent", Intent = Intent, ContextType = ContextType },
+                // `resultType` defaults to null, so every test that does not care declares no
+                // output type — which is also the state that must NOT match a result-typed query.
+                Binding = new ToolBinding { Type = "intent", Intent = Intent, ContextType = ContextType, ResultType = resultType },
             },
         ],
     };
@@ -89,31 +93,100 @@ public sealed class IntentCatalogTests
         Assert.Equal("fx-trader", app.AppId);
         Assert.Equal("inst-1", app.InstanceId);
         Assert.Equal("openfin-container", app.DesktopAgent);
-        // resultType is the type of output an intent RETURNS (api.schema.json). A registration
-        // declares its input context type and nothing about its output, so the honest answer is
-        // silence — the field is nullable exactly so an agent that cannot know can say nothing.
-        // It used to carry the input context type, which claimed a desk returns what it consumes.
+        // resultType is the type of output an intent RETURNS (api.schema.json). This
+        // registration declared none, and the field is nullable exactly so an agent that cannot
+        // know says nothing rather than echoing the input context type back as if it were the
+        // output.
         Assert.Null(app.ResultType);
     }
 
     [Fact]
-    public void A_resultType_filter_matches_nothing_rather_than_claiming_support_we_cannot_verify()
+    public void A_declared_result_type_is_surfaced_on_AppMetadata()
+    {
+        var (catalog, registry, _, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
+
+        var app = Assert.Single(catalog.FindIntent(Intent, Context(), resultType: null)!.Apps);
+
+        // "The type of output returned for any intent specified during resolution"
+        // (spec/fdc3/v2.2.3/packages/fdc3-schema/schemas/api/api.schema.json) — the binding's
+        // OWN declaration, never its input context type.
+        Assert.Equal(ResultType, app.ResultType);
+        Assert.NotEqual(ContextType, app.ResultType);
+    }
+
+    [Fact]
+    public void A_result_typed_query_matches_the_apps_that_declared_that_exact_type()
     {
         // "An optional input context object and/or `resultType` argument may be specified, which
         // the resolver MUST use to filter the returned applications such that each supports the
-        // specified input and result types" (spec/fdc3/v2.2.3/…/api/ref/DesktopAgent.md). We hold
-        // no declared output type for any app, so returning candidates for a resultType query
-        // would break that MUST in the direction that hurts: a caller who asked for a chart back
-        // and got an app that never returns one. None is incomplete; wrong is worse.
+        // specified input and result types" (spec/fdc3/v2.2.3/…/api/ref/DesktopAgent.md), and the
+        // conformance suite pins the comparison to an exact type name (…/api/conformance/
+        // Intents-Tests.md: findIntent("cTestingIntent", testContextX, "testContextZ") returns
+        // only the app registered `cTestingIntent(testContextX) => testContextZ`).
         var (catalog, registry, _, _) = Build();
-        registry.Register(Registration("fx-trader", "inst-1"), "sess-1");
+        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
 
+        var matched = catalog.FindIntent(Intent, Context(), resultType: ResultType);
+        Assert.Equal("fx-trader", Assert.Single(matched!.Apps).AppId);
+        Assert.Equal("fx-trader", Assert.Single(Assert.Single(catalog.FindIntentsByContext(Context(), ResultType)).Apps).AppId);
+
+        // A different type is a different claim: no partial or prefix credit.
         Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "fdc3.chart"));
         Assert.Empty(catalog.FindIntentsByContext(Context(), resultType: "fdc3.chart"));
+    }
 
-        // …and the same queries without a resultType still resolve normally.
-        Assert.NotNull(catalog.FindIntent(Intent, Context(), resultType: null));
-        Assert.NotEmpty(catalog.FindIntentsByContext(Context(), resultType: null));
+    [Fact]
+    public void An_app_that_declared_no_result_type_is_excluded_from_a_result_typed_query()
+    {
+        // The conservative half of the MUST, and the whole reason declaring the field is worth an
+        // app team's time. Silence means "we do not know what this returns"; reading it as
+        // "matches anything" would hand a caller who asked for a chart back an app that may never
+        // produce one. The spec's own conformance table says the same — its app G, registered
+        // with no result type, is excluded from every result-typed search of the intent it shares.
+        var (catalog, registry, _, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
+        registry.Register(Registration("fx-sales", "inst-2", resultType: null), "sess-2");
+
+        var declared = catalog.FindIntent(Intent, Context(), resultType: ResultType);
+        Assert.Equal("fx-trader", Assert.Single(declared!.Apps).AppId);
+
+        // An UNFILTERED query still returns both — the exclusion is the filter's, not the
+        // registry's, and an app without a declared result type stays fully discoverable
+        // everywhere a result type was not asked for.
+        Assert.Equal(2, catalog.FindIntent(Intent, Context(), resultType: null)!.Apps.Count);
+        Assert.Equal(2, Assert.Single(catalog.FindIntentsByContext(Context(), resultType: null)).Apps.Count);
+    }
+
+    [Fact]
+    public void A_launchable_latent_is_excluded_from_a_result_typed_query()
+    {
+        // A latent is a directory entry, not a registration: it has no binding, so it can declare
+        // no result type and is excluded for the same reason an undeclared running app is.
+        // Result-typed discovery therefore sees only what is running — worth knowing, and the
+        // honest consequence of not inventing claims on a cold app's behalf.
+        var (catalog, registry, launch, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
+        launch.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Intent] }]);
+
+        Assert.Equal(2, catalog.FindIntent(Intent, context: null, resultType: null)!.Apps.Count);
+        var app = Assert.Single(catalog.FindIntent(Intent, context: null, resultType: ResultType)!.Apps);
+        Assert.Equal("fx-trader", app.AppId);
+    }
+
+    [Fact]
+    public void A_channel_result_type_query_matches_nothing_because_no_binding_can_declare_one()
+    {
+        // FDC3 spells a channel result "channel" or "channel<contextType>" (…/api/spec.md). The
+        // Channel arm of IntentResult is unimplemented here and CapabilityRegistry refuses such a
+        // declaration outright, so these queries have nothing to match — which is the correct
+        // answer, not a gap: an app that cannot hand back a channel must not be offered to a
+        // caller who asked for one.
+        var (catalog, registry, _, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
+
+        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "channel"));
+        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: $"channel<{ResultType}>"));
     }
 
     [Fact]

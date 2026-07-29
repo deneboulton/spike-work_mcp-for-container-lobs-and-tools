@@ -4,6 +4,7 @@ import {
   BLOTTER_CHANNEL,
   BLOTTER_URI,
   CREATE_FX_ORDER_INTENT,
+  CREATE_FX_ORDER_RESULT_TYPE,
   CreateFxOrderInput,
   CreateFxOrderResult,
   FX_ORDER_CONTEXT_TYPE,
@@ -108,6 +109,11 @@ function registerCapabilities(client: PlatformClient): void {
     icons: [DESK_ICON],
     intent: CREATE_FX_ORDER_INTENT,
     contextType: FX_ORDER_CONTEXT_TYPE,
+    // What a raise gets BACK, which is not what it sends in: the desk consumes a
+    // `demo.fx.order` and answers with an acknowledgement. Declaring it is what puts this
+    // desk in front of an FDC3 caller filtering discovery by result type; an intent tool
+    // that declares nothing is excluded from those searches, deliberately.
+    resultType: CREATE_FX_ORDER_RESULT_TYPE,
     handler: (input, meta) => {
       // `input` is already validated against CreateFxOrderInput by the platform. The
       // remaining checks are business rules the schema can't express.

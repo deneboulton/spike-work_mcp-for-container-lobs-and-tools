@@ -89,6 +89,30 @@ export interface IntentToolSpec<In extends z.ZodType = EmptyInput> extends ToolS
   intent: string;
   contextType: string;
   /**
+   * The FDC3 result type this intent RETURNS — *"The type of output returned for any intent
+   * specified during resolution"* (FDC3 `api.schema.json`). It surfaces on the app's
+   * `AppMetadata` and is what a result-typed `findIntent` filters on, so declaring it is how
+   * this desk becomes visible to `findIntent(intent, context, 'your.type')`.
+   *
+   * It is NOT derived from `output`, and deliberately so. `output` is a zod schema: it
+   * describes the SHAPE of the answer, while a result type is a NAME from a shared context
+   * vocabulary that two apps returning different shapes may still agree on (and that one app
+   * may keep across a shape change). There is nothing in a `z.object({ orderId, status })` to
+   * read that name off, so deriving it would mean inventing one — from the tool name, say —
+   * and inventing is exactly what result-typed discovery must not do: the invented name would
+   * change silently when a tool is renamed, and two desks answering the same merged tool would
+   * advertise two different result types for one contract. Declare it, and declare the same
+   * value everywhere a shared contract is answered.
+   *
+   * Omit it if the intent returns nothing, or nothing you can name. Omission is honest and has
+   * a cost that is meant to be felt: an app that declares no result type is excluded from every
+   * result-typed search, because "unknown" cannot be read as "matches".
+   *
+   * Channel result types (`channel`, `channel<fdc3.instrument>`) are refused by the bridge —
+   * the `Channel` arm of FDC3's `IntentResult` is not implemented here.
+   */
+  resultType?: string;
+  /**
    * The intent's app-side logic. When present, the listener is wired here behind input
    * validation (identical to a request tool's handler) using `spec.intent` as the single
    * source of truth; `unregisterTool` unwires it. `meta` mirrors what `addIntentListener`
@@ -501,7 +525,12 @@ class PlatformClientImpl implements PlatformClient {
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
       ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
-      binding: { type: 'intent', intent: spec.intent, contextType: spec.contextType },
+      binding: {
+        type: 'intent',
+        intent: spec.intent,
+        contextType: spec.contextType,
+        ...(spec.resultType !== undefined ? { resultType: spec.resultType } : {}),
+      },
     });
     // Canonical form: the spec owns the intent listener too, so `spec.intent` is the ONE
     // place the intent name appears — no `addIntentListener('X', …)` to keep in sync. The

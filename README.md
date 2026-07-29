@@ -221,13 +221,19 @@ const agent = new Fdc3Agent({ url: 'ws://localhost:7346/fdc3', requestedName: 'a
 await agent.connect(); // bridge speaks first (hello) → handshake → bridge assigns the name
 
 // discover: who can resolve this intent?
-const appIntent = await agent.findIntent('CreateFxOrder', { type: 'fdc3.fx.order' });
-//   → { intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId, desktopAgent: 'openfin-container' }, …] }
+const appIntent = await agent.findIntent('CreateFxOrder', { type: 'demo.fx.order' });
+//   → { intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId,
+//        desktopAgent: 'openfin-container', resultType: 'demo.fx.orderAck' }, …] }
+
+// …and you can narrow by what comes BACK. `resultType` is declared by the app team on the
+// intent binding, so this returns only desks that say they answer with an order ack — and
+// an app that declared nothing is excluded rather than assumed to match.
+await agent.findIntent('CreateFxOrder', { type: 'demo.fx.order' }, 'demo.fx.orderAck');
 
 // raise (pre-targeted — bridged raises always name the app), two-phase:
 const { resolution, result } = await agent.raiseIntent(
   'CreateFxOrder',
-  { type: 'fdc3.fx.order', symbol: 'EURUSD', side: 'BUY', quantity: 5_000_000 },
+  { type: 'demo.fx.order', pair: 'EURUSD', side: 'BUY', notional: 5_000_000 },
   { appId: 'fx-trader', desktopAgent: 'openfin-container' },
   (r) => console.log('taken by', r.source.instanceId), // phase 1: IntentResolution
 );

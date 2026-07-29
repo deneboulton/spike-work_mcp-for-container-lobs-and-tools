@@ -53,6 +53,33 @@ describe('kernel broker: FDC3 discovery merges the container and the bridge', ()
     expect(answer.apps[1].desktopAgent).toBe('zenith');
   });
 
+  it('passes the caller`s resultType to BOTH halves of the merge', async () => {
+    // The spec's filter is a MUST and it applies to the whole answer, so the container's own
+    // half must narrow on the same argument the fan-out carries. Passing it to only one half
+    // would make a container app's result-typed findIntent return candidates the identical
+    // query from an external agent had already excluded.
+    const asked: Array<string | undefined> = [];
+    const factory = createKernelInteropOverride({
+      localAppsForIntent: (intent, _contextType, resultType) => {
+        asked.push(resultType);
+        return resultType === 'fdc3.chart' ? [{ appId: 'fx-trader', instanceId: 'local-1' }] : [];
+      },
+      findRemoteIntent: async (request) => {
+        expect(request.resultType).toBe('fdc3.chart');
+        return { appIntent: { intent: { name: request.intent }, apps: [remoteApp('blotter', 'zenith')] } };
+      },
+    });
+    const broker = await factory(FakeInteropBroker);
+
+    const answer = await broker.handleInfoForIntent(
+      { name: 'ViewChart', context: { type: 'fdc3.instrument' }, resultType: 'fdc3.chart' },
+      { uuid: 'fx-trader', name: 'fx-trader' },
+    );
+
+    expect(asked).toEqual(['fdc3.chart']);
+    expect(answer.apps.map((a: { appId: string }) => a.appId)).toEqual(['fx-trader', 'blotter']);
+  });
+
   it('still answers with container apps when the bridge link is down', async () => {
     const activity: string[] = [];
     const factory = createKernelInteropOverride({
@@ -358,7 +385,7 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
 });
 
 describe('kernel registry: the container half of FDC3 discovery', () => {
-  const registration = (appId: string, instanceId: string, intent: string, contextType: string) => ({
+  const registration = (appId: string, instanceId: string, intent: string, contextType: string, resultType?: string) => ({
     appId,
     instanceId,
     appTitle: `${appId} desk`,
@@ -367,7 +394,7 @@ describe('kernel registry: the container half of FDC3 discovery', () => {
         name: `${intent}-tool`,
         description: 'x',
         inputSchema: { type: 'object' },
-        binding: { type: 'intent' as const, intent, contextType },
+        binding: { type: 'intent' as const, intent, contextType, ...(resultType ? { resultType } : {}) },
       },
     ],
     resources: [],
@@ -385,5 +412,42 @@ describe('kernel registry: the container half of FDC3 discovery', () => {
 
     expect(registry.liveIntentsForContextType().map((e) => e.intent)).toEqual(['CreateFxOrder', 'ViewChart']);
     expect(registry.liveIntentsForContextType('demo.fx.order').map((e) => e.intent)).toEqual(['CreateFxOrder']);
+  });
+
+  /**
+   * The container's own half of a result-typed `findIntent`. It must filter on exactly what the
+   * bridge's `IntentCatalog` filters on for the socket origin, or a container app and an external
+   * agent would get different answers to the same question about the same desks.
+   */
+  it('narrows handlers by declared result type, excluding apps that declared none', () => {
+    const registry = new KernelRegistry();
+    registry.register(registration('fx-trader', 'i-1', 'CreateFxOrder', 'demo.fx.order', 'demo.fx.orderAck') as never);
+    registry.register(registration('fx-sales', 'i-2', 'CreateFxOrder', 'demo.fx.order') as never);
+
+    // No result type asked for → both, exactly as before the field existed.
+    expect(registry.liveHandlersOf('CreateFxOrder').map((h) => h.appId).sort()).toEqual(['fx-sales', 'fx-trader']);
+
+    // Asked for → only the desk that declared that exact type. The undeclared one is excluded:
+    // "we do not know what this returns" cannot be read as "matches".
+    const matched = registry.liveHandlersOf('CreateFxOrder', 'demo.fx.order', 'demo.fx.orderAck');
+    expect(matched.map((h) => h.appId)).toEqual(['fx-trader']);
+    expect(matched[0]?.resultType).toBe('demo.fx.orderAck');
+
+    // A different type, and a channel request (which no binding can declare), match nothing.
+    expect(registry.liveHandlersOf('CreateFxOrder', undefined, 'demo.fx.order')).toEqual([]);
+    expect(registry.liveHandlersOf('CreateFxOrder', undefined, 'channel')).toEqual([]);
+  });
+
+  it('stamps a declared result type onto the context-first answer too', () => {
+    const registry = new KernelRegistry();
+    registry.register(registration('fx-trader', 'i-1', 'CreateFxOrder', 'demo.fx.order', 'demo.fx.orderAck') as never);
+    registry.register(registration('fx-sales', 'i-2', 'CreateFxOrder', 'demo.fx.order') as never);
+
+    const apps = registry.liveIntentsForContextType('demo.fx.order')[0]!.apps;
+
+    expect(apps.find((a) => a.appId === 'fx-trader')?.resultType).toBe('demo.fx.orderAck');
+    // Absent, not empty-string: the FDC3 field is nullable so an agent that does not know says
+    // nothing, and `AppMetadata` must not carry an invented value.
+    expect(apps.find((a) => a.appId === 'fx-sales')).not.toHaveProperty('resultType');
   });
 });

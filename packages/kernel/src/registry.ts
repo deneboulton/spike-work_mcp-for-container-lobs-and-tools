@@ -1,5 +1,5 @@
 import type { AttestedIdentity, CapabilityRegistration } from '@platform/interop';
-import { TypedEmitter } from '@platform/interop';
+import { resultTypeMatches, TypedEmitter } from '@platform/interop';
 
 export interface LiveInstance {
   registration: CapabilityRegistration;
@@ -159,23 +159,40 @@ export class KernelRegistry {
 
   /**
    * Live instances with a registered tool bound to the given named intent, optionally narrowed
-   * to those whose binding declares `contextType`.
+   * to those whose binding declares `contextType` and/or returns `resultType`, each carrying the
+   * result type its binding declares.
    *
-   * The narrowing serves FDC3 discovery, where `findIntent(intent, context)` means "who handles
-   * this intent FOR this kind of thing". It is a filter, not a requirement: an unnarrowed call
-   * (the router's liveness query) is unaffected.
+   * The narrowing serves FDC3 discovery, where `findIntent(intent, context, resultType)` means
+   * "who handles this intent FOR this kind of thing AND answers with that kind of thing" — a
+   * filter the spec makes a MUST (`api/ref/DesktopAgent.md`). It is not a requirement of the
+   * query: an unnarrowed call (the router's liveness query) is unaffected. Result-type matching
+   * is exact, and an app that declared none is excluded from a result-typed query rather than
+   * assumed to match — the same rule and the same reasoning as the bridge's `IntentCatalog`,
+   * which answers the other origin of this identical question.
    */
-  liveHandlersOf(intent: string, contextType?: string): Array<{ appId: string; instanceId: string; title?: string }> {
-    return this.all()
-      .filter((reg) =>
-        reg.tools.some(
-          (tool) =>
-            tool.binding.type === 'intent' &&
-            tool.binding.intent === intent &&
-            (contextType === undefined || tool.binding.contextType === contextType),
-        ),
-      )
-      .map((reg) => ({ appId: reg.appId, instanceId: reg.instanceId, ...(reg.appTitle ? { title: reg.appTitle } : {}) }));
+  liveHandlersOf(
+    intent: string,
+    contextType?: string,
+    resultType?: string,
+  ): Array<{ appId: string; instanceId: string; title?: string; resultType?: string }> {
+    const out: Array<{ appId: string; instanceId: string; title?: string; resultType?: string }> = [];
+    for (const reg of this.all()) {
+      const tool = reg.tools.find(
+        (t) =>
+          t.binding.type === 'intent' &&
+          t.binding.intent === intent &&
+          (contextType === undefined || t.binding.contextType === contextType) &&
+          resultTypeMatches(t.binding.type === 'intent' ? t.binding.resultType : undefined, resultType),
+      );
+      if (!tool || tool.binding.type !== 'intent') continue;
+      out.push({
+        appId: reg.appId,
+        instanceId: reg.instanceId,
+        ...(reg.appTitle ? { title: reg.appTitle } : {}),
+        ...(tool.binding.resultType ? { resultType: tool.binding.resultType } : {}),
+      });
+    }
+    return out;
   }
 
   /**
@@ -185,8 +202,8 @@ export class KernelRegistry {
    */
   liveIntentsForContextType(
     contextType?: string,
-  ): Array<{ intent: string; apps: Array<{ appId: string; instanceId: string; title?: string }> }> {
-    const byIntent = new Map<string, Array<{ appId: string; instanceId: string; title?: string }>>();
+  ): Array<{ intent: string; apps: Array<{ appId: string; instanceId: string; title?: string; resultType?: string }> }> {
+    const byIntent = new Map<string, Array<{ appId: string; instanceId: string; title?: string; resultType?: string }>>();
     for (const reg of this.all()) {
       for (const tool of reg.tools) {
         if (tool.binding.type !== 'intent' || !tool.binding.intent) continue;
@@ -194,7 +211,12 @@ export class KernelRegistry {
         const apps = byIntent.get(tool.binding.intent) ?? [];
         // One app may register several tools on one intent; it is still one candidate.
         if (!apps.some((a) => a.instanceId === reg.instanceId)) {
-          apps.push({ appId: reg.appId, instanceId: reg.instanceId, ...(reg.appTitle ? { title: reg.appTitle } : {}) });
+          apps.push({
+            appId: reg.appId,
+            instanceId: reg.instanceId,
+            ...(reg.appTitle ? { title: reg.appTitle } : {}),
+            ...(tool.binding.resultType ? { resultType: tool.binding.resultType } : {}),
+          });
         }
         byIntent.set(tool.binding.intent, apps);
       }

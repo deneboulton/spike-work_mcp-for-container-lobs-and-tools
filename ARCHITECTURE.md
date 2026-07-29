@@ -634,6 +634,53 @@ is a **bridge-side cache invalidated on `connectedAgentsUpdate`, behind the same
 protocol extension**. That seam is deliberately swappable; the reasoning is loud in
 `IntentRequestRouter`'s header and in [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
+### A result type is a declaration, and absence is one too
+
+FDC3 lets a caller narrow discovery by what an intent hands BACK:
+`findIntent(intent, context, resultType)`, filtered against `AppMetadata.resultType` — *"The type
+of output returned for any intent specified during resolution"* (`api.schema.json`). Nothing about
+a handler's *implementation* can supply that. A tool's `output` zod schema is the nearest
+candidate and it is the wrong one: it describes the SHAPE of an answer, while a result type is a
+NAME from a shared context vocabulary — two apps returning different shapes may honestly claim the
+same name, and one app may keep its name across a shape change. Deriving one from the other would
+mean inventing a name (from the tool name, say), and an invented name is a claim no app team ever
+made. So `resultType` is **declared**, as an optional field on the intent binding beside the
+`intent` and input `contextType` it completes: it is the FDC3 half of the contract, and a
+request-bound tool has neither an `AppMetadata` to carry it nor a `findIntent` to be filtered by.
+
+The filter is exact string equality. The spec's own conformance suite settles it — an app
+registered `cTestingIntent(testContextX) => testContextZ` is the only answer to
+`findIntent("cTestingIntent", testContextX, "testContextZ")` (`api/conformance/Intents-Tests.md`)
+— so there is no prefix, case-insensitive or subtype relation to be clever about.
+
+**The load-bearing decision is what an app that declared nothing means.** It means *unknown*, and
+unknown is not a match: such an app is excluded from every result-typed query, though it stays
+fully discoverable when no result type is asked for. The same conformance table says so (its app
+**G**, registered with no result, is excluded from result-typed searches of the intent it shares),
+and it is the honest reading regardless — reading silence as "matches" would hand a caller who
+asked for a chart back an app that may never produce one, which is the failure direction the MUST
+exists to prevent. The visible cost is deliberate: a launchable **latent** has no binding at all,
+so result-typed discovery sees only what is running, and an app team that skips the field is
+invisible to callers who use it. That cost is the incentive to declare it, and it is cheaper than
+a lie.
+
+**Channel result types are refused, not accepted-and-ignored.** FDC3 spells them `"channel"` or
+`"channel<contextType>"` (`api/spec.md`), and the `Channel` arm of `IntentResult` is unimplemented
+here — a handler returns a context or nothing. `CapabilityRegistry` therefore rejects such a
+declaration with a per-item registration error, so an app team learns at registration rather than
+discovering later that nothing ever matched it. The spec's one non-exact filter rule — a
+`"channel"` request MUST also match apps returning `channel<someType>` — is consequently *not*
+coded: it would have no declaration to widen onto. It becomes required the day that arm ships,
+which is the one place this decision is pinned to another.
+
+The same rule runs on both origins. `IntentCatalog` applies it per APP rather than per capability
+group (a group merges same-named tools from several apps, and the field is a per-app claim, so
+answering with the group primary's value would attribute one desk's contract to another), and the
+kernel's `KernelRegistry` applies the identical rule to the container's own half of a container
+app's `findIntent`. A container app and an external agent asking the same question about the same
+desks must get the same answer, or "you cannot tell which plane you are on" stops being true for
+discovery.
+
 ### The container as an asker, and the seam that made it possible (Stage 5 batch 3c)
 
 Batch 3 made the bridge a hub that can *initiate* requests to agents; 3c makes the **container**
@@ -922,6 +969,7 @@ platform.registerIntentTool({
   output: CreateFxOrderResult,
   intent: 'CreateFxOrder',          // the binding is derived from intent + contextType
   contextType: 'demo.fx.order',
+  resultType: 'demo.fx.orderAck',   // …and the FDC3 type the raise answers WITH
   handler: (input, meta) => { /* … */ },
 });
 

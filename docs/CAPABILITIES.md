@@ -113,6 +113,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 
 - Tool name not matching `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`, blank description, non-object `inputSchema`, `inputSchema` whose `type` is not `"object"` → per-item `RegistrationItemResult { Accepted = false, Error }` in the ack; the item is stripped from the stored registration and a warning logged
 - Intent binding without `intent` or without `contextType`; request binding without `topic`; any other binding type → `"unknown binding type '<x>'"` in the same per-item ack
+- Intent binding whose optional `resultType` is blank or names a CHANNEL (`"channel"`, `"channel<type>"`) → `"intent binding resultType must be a context type name; channel result types are not supported"` in the same per-item ack. The `Channel` arm of FDC3's `IntentResult` is unimplemented, so the declaration is refused at registration rather than accepted and left permanently unmatchable
 - Resource without a valid absolute URI, without a name, or with a binding type other than `"channel"`/no `channelId` → per-item ack error
 - Resource template without a `{variable}`, without a name, or without a `readTopic` → **stripped and logged only**; `RegistrationAck` has no per-template item list, so the client learns only that `Accepted` went false
 - Registration whose identity ≠ envelope source (app-direct) → `PlatformBusException(VALIDATION_FAILED, "registration identity (…) must match envelope source (…)")` back as an `error` envelope
@@ -360,7 +361,8 @@ nothing outside may depend on a bridging message shape.
 - A target agent's malformed `intentResolution`/`intentResult` on a forwarded raise → `BridgingError.MalformedMessage` to the origin with the responder recorded as the error source, rather than relaying the bad frame
 - A target that dies mid-raise → `FailAllPending` fails every waiter immediately with `BridgingError.AgentDisconnected`, ahead of any timer
 - An internal exception in a background handler → `ResolveError.ResolverUnavailable`, `"internal error"` — **the same literal a quota refusal uses**, so an agent cannot tell them apart
-- Any `findIntent`/`findIntentsByContext` carrying a non-empty `resultType` → **no container app matches at all** (`ResultTypeExcludesEverything`), because no registration declares an output type and the spec's filter is a MUST
+- A result-typed `findIntent`/`findIntentsByContext` → every app whose intent binding did not declare that **exact** result type is dropped (`MatchesResultType`), including every app that declared none and every launchable latent (which has no binding to declare one). An intent left with no candidates is omitted entirely rather than answered with an empty app list, so the by-context form agrees with `findIntent`'s `NoAppsFound`
+- A `channel` / `channel<type>` result-type query → matches nothing, because `CapabilityRegistry` refuses such a declaration outright; the spec's widening rule (a `"channel"` request must also match `channel<type>` apps) is not coded, having nothing to widen onto
 
 **Does not own**
 
@@ -380,9 +382,9 @@ nothing outside may depend on a bridging message shape.
 - The rate window is **fixed, not sliding**: an agent can send up to 2× the ceiling across a window boundary
 - Recovery from `Degraded` on an inbound frame proves the peer is *talking*, not *listening*. A peer whose bytes the OS accepts but whose process never reads them flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal at this layer closes it
 - `route`-based loop protection cannot cross a socket (bridging frames are spec-fixed), so a cycle through two cooperating peer agents is bounded only by the per-agent quotas, not detected
-- `resultType` filtering excludes every container app until an intent binding can declare a result type
+- Result-typed discovery sees only what is **running**: a launchable latent is a directory entry with no binding, so it can declare no result type and is excluded. A cold app that would have answered is therefore invisible to a caller who filters by result type
+- The spec's `channel` widening rule is unimplemented (see the refusals above); it becomes required with the `Channel` result arm
 - Standard-context per-type validation is not implemented — only the base `context.schema.json` rule plus the target's own `inputSchema`, which does nothing for a raise aimed at a remote app
-- `AppMetadata.resultType` is deliberately left unset rather than filled with the binding's input context type
 - `AgentNames.QualifyRemoteAppId` / `IsRemote` exist and are tested but are **not called from production code** — remote apps never enter the registry, so the namespacing is a latent guard rather than an active one
 - Unknown fields on an inbound frame are tolerated but never round-tripped: the bridge re-emits only what it models
 - `Fdc3Diagnostics` tags most instruments with the agent name, whose value set is unbounded; `requests.rejected` deliberately omits it for that reason
@@ -773,7 +775,7 @@ references the OpenTelemetry SDK.
 - `heartbeat(instanceId)` → `false` for unknown instances (the caller's cue to ask for a resync).
 - `unregister(appId, instanceId)`, `sweep(ttlMs)`, `evictByContainerIdentity({ uuid, name? })`.
 - `ownerOfResourceChannel(channelId)` — in-process resolution of a `platform.GetResourceStream:<id>` raise; **not a wire shape**.
-- `liveHandlersOf(intent, contextType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery.
+- `liveHandlersOf(intent, contextType?, resultType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery, each candidate carrying the `resultType` its binding declares. The result-type filter is exact and excludes apps that declared none — the same rule `IntentCatalog` applies to the socket origin, because a container app and an external agent must get the same answer about the same desks.
 - `LiveInstance` including the stored `attested` identity, which is what makes a later `window-crashed {uuid, name}` able to name which registrations died.
 - The `changed` event with reasons `register` | `unregister` | `evict`.
 
@@ -847,7 +849,7 @@ references the OpenTelemetry SDK.
 
 **Owns**
 
-- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable.
+- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable. The caller's `resultType` is passed to **both** halves, so the container's own apps are narrowed by exactly what the fan-out narrows peers by.
 - `handleFiredIntent` — programmatic targeting via `setIntentTarget`, **never a resolver dialog**.
 - The three-level addressing precedence: an explicit `target.desktopAgent` naming another agent → remote; else an explicit `appId` → local; else `resolveIntentTarget(intent)` (the resource-stream case) → local; else an error.
 - `targetIntent` — the `{uuid,name}` → `{uuid}` fallback some runtimes require.
@@ -996,7 +998,7 @@ references the OpenTelemetry SDK.
 **Owns**
 
 - `connectPlatform(options)` → `PlatformClient`.
-- `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`.
+- `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`. `spec.resultType` (optional) becomes the binding's declared FDC3 result type; it is **never derived from `spec.output`**, because a zod schema is a shape and a result type is a vocabulary name.
 - `registerRequestTool(spec)` — served on `toolRequestTopic(appId, name)` = `platform/tools/<appId>/<name>`.
 - `registerResource(spec)` → `ResourceHostHandle<T>`.
 - `registerResourceTemplate(spec)` — reads on `templateReadTopic(appId, templateName)` = `platform/templates/<appId>/<name>/read`, completions on `templateCompletionTopic(...)` = `.../complete/<variable>`. `ExtractPathVars<T>` types `read`'s variables and `complete`'s keys from the `{var}` names at **compile** time.
@@ -1141,6 +1143,7 @@ references the OpenTelemetry SDK.
 
 - `OrderStatus` — `PENDING_APPROVAL` | `QUOTED` | `FILLED` | `REJECTED`, the full lifecycle across both desks.
 - `CreateFxOrderResult` — `{ orderId, status, deskMessage, rate? }`, the one output contract both desks register for `create-fx-order`. `rate` is optional because the sales desk quotes up front while the trader desk has none until approval.
+- `CREATE_FX_ORDER_RESULT_TYPE` — `'demo.fx.orderAck'`, the FDC3 result type both desks declare on the `CreateFxOrder` binding. It lives here for the same forcing function one line up: two halves of a merged tool must not advertise different answers to `findIntent(…, resultType)`. It is a **name**, not a schema, which is why it is a separate export rather than something derived from `CreateFxOrderResult` — and it reads `orderAck` rather than `order` because what comes back acknowledges an order instead of being one.
 
 **Refuses, and how it says so**
 
@@ -1167,7 +1170,7 @@ references the OpenTelemetry SDK.
 
 **Registers** (`src/platform/boot.ts`, appId `fx-trader`, title *FX Trader — Desk 7*)
 
-- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order` / result type `demo.fx.orderAck`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
 - `get-fx-quote` — request tool, annotations `{ readOnlyHint: true, idempotentHint: true }`, served headlessly by the pricer.
 - `fx://orders/{orderId}` — resource template; `read` answers from the live blotter (plus the pending ticket), `complete.orderId` autocompletes from the same source so every id offered is readable.
 - `fx://blotter` — channel resource on `fx.blotter`; `start` publishes on real blotter changes **and** runs a 6.5 s simulated flow, both torn down on →0.
@@ -1202,7 +1205,7 @@ references the OpenTelemetry SDK.
 
 **Registers** (`src/boot.ts`, appId `fx-sales`, title *FX Sales — Desk 4*)
 
-- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order`, its **own** app-local `CreateFxOrderInput` (default account `SALES-DESK-4`), the **shared** `CreateFxOrderResult` output, `timeoutMs` 10 000, the same annotation triple, teal "4" icon. Returns `toolResult(output, { resourceLinks: [fx://sales/rfqs] })`.
+- `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order` / the **same** published result type `demo.fx.orderAck` the trader desk declares, its **own** app-local `CreateFxOrderInput` (default account `SALES-DESK-4`), the **shared** `CreateFxOrderResult` output, `timeoutMs` 10 000, the same annotation triple, teal "4" icon. Returns `toolResult(output, { resourceLinks: [fx://sales/rfqs] })`.
 - `fx://sales/rfqs` — channel resource on `fx.sales.rfqs`, streaming the RFQ log while subscribed.
 - `broadcastInstrument(pair)` — publishes `demo.fx.instrument` for the cross-app broadcast demo.
 
@@ -1268,13 +1271,13 @@ references the OpenTelemetry SDK.
 **Registers** (`registerAllRungs`, rungs 1–8; rung 9 registers nothing)
 
 - rung 1 `echo-upper` — `registerRequestTool`, input schema + handler and nothing else.
-- rung 2 `set-status-banner` — `registerIntentTool` on `SetStatusBanner` / context `gallery.banner`; drives the visible banner. Returns an **object** even at the simplest rung, because MCP `structuredContent` must be a JSON object.
+- rung 2 `set-status-banner` — `registerIntentTool` on `SetStatusBanner` / context `gallery.banner`; drives the visible banner. Returns an **object** even at the simplest rung, because MCP `structuredContent` must be a JSON object. Declares **no** `resultType` — it never names what it hands back, and is correspondingly invisible to result-typed discovery.
 - rung 3 `roll-dice` — request tool with a validated output contract.
 - rung 4 `desk-clock` — annotations (`readOnly`/`idempotent`) plus a branding icon.
 - rung 5 `gallery://ticks` — `registerResource` on channel `gallery.ticks`; the counter advances only between the 0→1 and →0 edges.
 - rung 6 `watch-ticks` — a `toolResult` carrying a `resource_link` to `gallery://ticks`.
 - rung 7 `gallery://notes/{noteId}` — `registerResourceTemplate` with live id autocompletion.
-- rung 8 `confirm-action` — intent tool on `ConfirmAction` / context `gallery.confirm`, returning `deferredResult` settled by the Approve/Deny buttons via `resolveConfirmation`.
+- rung 8 `confirm-action` — intent tool on `ConfirmAction` / context `gallery.confirm`, returning `deferredResult` settled by the Approve/Deny buttons via `resolveConfirmation`. Declares `resultType: 'gallery.confirmation'`: a deferred answer is still a typed one, since the immediate PENDING and the terminal APPROVED/DENIED share a shape.
 - rung 9 — **no registration**; `askAgent` calls `requestSampling`.
 
 **Demonstrates** — the per-capability cost in isolation; it is the spine of `docs/APP-TEAMS.md`, and `RUNGS` in `src/rungs/index.ts` is the metadata the UI and the docs both render.

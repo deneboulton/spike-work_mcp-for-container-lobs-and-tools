@@ -242,6 +242,50 @@ describe('PlatformClient registration', () => {
     expect(reg.resources[0]?.binding.channelId).toBe('fx.blotter');
   });
 
+  it('puts a declared result type on the intent binding, and omits it when undeclared', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    // Declared: what a raise gets BACK, which is not the input contextType beside it. This is
+    // what makes the desk visible to findIntent(intent, context, 'demo.fx.orderAck').
+    client.registerIntentTool({
+      name: 'create-fx-order',
+      description: 'Populate the order ticket',
+      input: z.object({ symbol: z.string() }),
+      output: z.object({ orderId: z.string() }),
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+      resultType: 'demo.fx.orderAck',
+    });
+    // Undeclared, with an `output` schema present — proof the field is NOT derived from the
+    // output shape. A zod object describes a shape; a result type is a name from a shared
+    // context vocabulary, and there is nothing in the shape to read the name off.
+    client.registerIntentTool({
+      name: 'set-banner',
+      description: 'Show a banner',
+      input: z.object({ text: z.string() }),
+      output: z.object({ banner: z.string() }),
+      intent: 'SetStatusBanner',
+      contextType: 'demo.banner',
+    });
+
+    await client.whenRegistered();
+    const reg = bridge.registrations.at(-1)!;
+    expect(reg.tools.find((t) => t.name === 'create-fx-order')?.binding).toEqual({
+      type: 'intent',
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+      resultType: 'demo.fx.orderAck',
+    });
+    expect(reg.tools.find((t) => t.name === 'set-banner')?.binding).toEqual({
+      type: 'intent',
+      intent: 'SetStatusBanner',
+      contextType: 'demo.banner',
+    });
+  });
+
   it('keeps retrying registration until the bridge becomes available', async () => {
     const hub = new MemoryHub();
     const client = await makeClient(hub);

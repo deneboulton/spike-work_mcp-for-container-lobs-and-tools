@@ -109,12 +109,23 @@ const REMOTE_DISCOVERY_TIMEOUT_MS = 3_000;
  */
 const REMOTE_RAISE_TIMEOUT_MS = 65_000;
 
-/** FDC3 AppMetadata for a container app, stamped with the container's own agent name. */
-const containerApp = (app: { appId: string; instanceId: string; title?: string }): Fdc3AppMetadata => ({
+/**
+ * FDC3 AppMetadata for a container app, stamped with the container's own agent name and the
+ * result type its intent binding declares. `resultType` stays absent when the app declared none:
+ * the field is nullable in `api.schema.json` so an agent that does not know what an app returns
+ * can say nothing, and inventing a value is what would make result-typed discovery lie.
+ */
+const containerApp = (app: {
+  appId: string;
+  instanceId: string;
+  title?: string;
+  resultType?: string;
+}): Fdc3AppMetadata => ({
   appId: app.appId,
   instanceId: app.instanceId,
   desktopAgent: DEFAULT_CONTAINER_AGENT_NAME,
   ...(app.title ? { title: app.title } : {}),
+  ...(app.resultType ? { resultType: app.resultType } : {}),
 });
 
 async function boot(): Promise<KernelBoot> {
@@ -150,8 +161,8 @@ async function boot(): Promise<KernelBoot> {
     resolveIntentTarget,
     // The container's own half of FDC3 discovery: an in-process registry read, merged by the
     // broker with the bridge's fan-out so an app sees one desktop rather than two halves.
-    localAppsForIntent: (intent, contextType) =>
-      (kernel?.registry.liveHandlersOf(intent, contextType) ?? []).map(containerApp),
+    localAppsForIntent: (intent, contextType, resultType) =>
+      (kernel?.registry.liveHandlersOf(intent, contextType, resultType) ?? []).map(containerApp),
     localIntentsForContext: (contextType): Fdc3AppIntent[] =>
       (kernel?.registry.liveIntentsForContextType(contextType) ?? []).map((entry) => ({
         intent: { name: entry.intent },

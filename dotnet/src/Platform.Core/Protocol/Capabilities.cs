@@ -15,6 +15,19 @@ public sealed record ToolBinding
     public string? Intent { get; init; }
     public string? ContextType { get; init; }
 
+    /// <summary>
+    /// What a raise of this intent RETURNS, as an FDC3 result type — "The type of output
+    /// returned for any intent specified during resolution" (<c>api.schema.json</c>). It rides
+    /// the BINDING rather than the tool because it is the FDC3 half of the contract, beside the
+    /// intent and input context type it completes; a request-bound tool has no
+    /// <c>AppMetadata</c> to surface it on and no <c>findIntent</c> to be filtered by.
+    ///
+    /// <para>Null is meaningful and is not "match anything": an app that declares nothing is
+    /// excluded from result-typed discovery. See <c>Fdc3.Core.Intents.IntentCatalog</c> for the
+    /// filter and the spec quotes behind it.</para>
+    /// </summary>
+    public string? ResultType { get; init; }
+
     // request binding
     public string? Topic { get; init; }
 }

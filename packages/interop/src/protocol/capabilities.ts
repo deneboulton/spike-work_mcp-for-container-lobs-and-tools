@@ -48,6 +48,47 @@ export const ToolAnnotationsSchema = z.object({
 });
 export type ToolAnnotations = z.infer<typeof ToolAnnotationsSchema>;
 
+/**
+ * Whether a declared result type names a CHANNEL result — FDC3 spells those `"channel"`
+ * or `"channel<contextType>"`: *"A channel may be requested by passing the string
+ * `"channel"` or a channel that returns a specific type via the syntax
+ * `"channel<contextType>"`, e.g. `"channel<fdc3.instrument>"`"*
+ * (`spec/fdc3/v2.2.3/website/docs/api/spec.md`).
+ *
+ * This platform answers the `Channel` arm of `IntentResult` as unsupported, so a binding
+ * may not declare one: a handler here returns a context or nothing, never a channel. The
+ * check exists so that an app team is refused at registration — the alternative, accepting
+ * the declaration and then never matching it, would leave a desk believing it is
+ * discoverable when it is not.
+ */
+export const isChannelResultType = (resultType: string): boolean =>
+  resultType === 'channel' || resultType.startsWith('channel<');
+
+/**
+ * Does an app whose intent binding declares `declared` satisfy a `findIntent` asking for
+ * `requested`? The spec's filter is a MUST — *"An optional input context object and/or
+ * `resultType` argument may be specified, which the resolver MUST use to filter the
+ * returned applications such that each supports the specified input and result types"*
+ * (`api/ref/DesktopAgent.md`) — and the conformance suite pins it to an exact type name:
+ * `findIntent("cTestingIntent", testContextX, "testContextZ")` returns *only* the app whose
+ * listener is written `cTestingIntent(testContextX) => testContextZ`
+ * (`api/conformance/Intents-Tests.md`).
+ *
+ * An app that declared NOTHING never matches a result-typed query. That is the same
+ * conformance table's answer — app **G**, registered `sharedTestingIntent2(testContextY)`
+ * with no result, is excluded from every result-typed search of that intent — and it is
+ * the honest one here too: silence is "we do not know what this returns", and a caller who
+ * asked for a chart back should not be handed an app that may never produce one.
+ *
+ * The one non-exact rule the spec defines is for channels — a request for `"channel"` MUST
+ * also match apps registered as returning `channel<someType>`. It is deliberately absent
+ * here because {@link isChannelResultType} makes a channel declaration unregisterable, so
+ * the widening would have no declaration to widen onto. It becomes reachable, and required,
+ * the day the `Channel` result arm ships.
+ */
+export const resultTypeMatches = (declared: string | undefined, requested: string | undefined): boolean =>
+  requested === undefined || requested === '' ? true : declared === requested;
+
 export const ToolBindingSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('intent'),
@@ -55,6 +96,25 @@ export const ToolBindingSchema = z.discriminatedUnion('type', [
     intent: z.string().min(1),
     /** Context type stamped onto the payload (FDC3-style `type` discriminator). */
     contextType: z.string().min(1),
+    /**
+     * What a raise of this intent RETURNS, as an FDC3 result type — *"The type of output
+     * returned for any intent specified during resolution"* (`api.schema.json`). It rides
+     * the BINDING rather than the tool because it is the FDC3 half of the contract, beside
+     * the `intent` and input `contextType` it completes; a request-bound tool has no
+     * `AppMetadata` to surface it on and no `findIntent` to be filtered by.
+     *
+     * Optional, and its absence is meaningful: an app that does not declare one is excluded
+     * from result-typed discovery rather than assumed to match (see
+     * {@link resultTypeMatches}). Channel result types are refused — see
+     * {@link isChannelResultType}.
+     */
+    resultType: z
+      .string()
+      .min(1)
+      .refine((t) => !isChannelResultType(t), {
+        message: 'channel result types are not supported (the Channel arm of IntentResult is unimplemented)',
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal('request'),
