@@ -457,14 +457,18 @@ recorded with the why). Nothing here is a bug.
 
 ## Projects
 
+This document explains *why* each of these is shaped as it is. For the inventory — what a component
+owns, refuses, deliberately does not own, and is known to lack — see
+[docs/CAPABILITIES.md](docs/CAPABILITIES.md), which is written to be searched rather than read.
+
 | Path | What it is |
 |---|---|
 | `packages/interop` | TypeScript interop library: the **platform bus** (envelope protocol over pluggable transports) and an **FDC3-like router** (intents, channels, broadcast) built on top of it. |
-| `packages/platform` | The **platform API**: MCP capability registration (`registerCapabilities`), tool hosts, resource hosts, heartbeating. Apps call this at startup. |
+| `packages/platform` | The **platform API**: MCP capability registration (`registerIntentTool` / `registerRequestTool` / `registerResource` / `registerResourceTemplate`), tool hosts, resource hosts, heartbeating. Apps call this at startup. |
 | `apps/fx-trader` | React 19 + Vite frontend: FX order ticket, blotter, quote panel. Registers its capabilities with the bridge on startup. |
 | `dotnet/src/Platform.Core` | Protocol-neutral platform machinery: capability registry (with liveness/TTL), invocation broker (correlation, timeouts, retries), provider resolution, resource/sampling coordination, bus transports, wire contracts. |
 | `dotnet/src/Mcp.Core` | The MCP projection on top of it: tool catalog, resource-template catalog, task store, elicitation seam, session log routing. References `Platform.Core`; never the reverse. |
-| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types, frame codec, connection registry. References `Platform.Core` only — never `Mcp.Core`. |
+| `dotnet/src/Fdc3.Core` | The FDC3 Desktop Agent Bridging projection: spec-shaped types and the error vocabulary, frame codec, connection registry and per-agent quotas, the intent catalog and router, peer fan-out, loop guard, and the container-origin remote-intent path. References `Platform.Core` only — never `Mcp.Core`. |
 | `dotnet/src/Platform.Hosting` | The `IProtocolSurface` seam the host composes protocol front ends through. One interface, an ASP.NET dependency, and nothing else — so `Mcp.Server` and `Fdc3.Server` implement it without seeing each other. |
 | `dotnet/src/Mcp.Server` | The MCP **front end** as a server library: the dynamic MCP server, `/mcp` endpoint, per-session lifecycle, and `McpSurfaceMap` (the SDK ↔ wire mapping). `AddMcpSurface()`/`IProtocolSurface`. |
 | `dotnet/src/Fdc3.Server` | The FDC3 **front end** as a server library: the `/fdc3` WebSocket endpoint, socket handler and idle-sweep worker. `AddFdc3Surface()`/`IProtocolSurface`. |
@@ -532,9 +536,11 @@ carries a `requestedName` and the bridge answers with an *assigned* name in
 `meta.source.desktopAgent` on everything it forwards is precisely what stops one agent
 impersonating another. It is also the outward restatement of Stage 4C-2's container rule:
 identity comes from the plane, never from the claim. Two agents cannot hold one name — the
-second claimant is derived (`acme` → `acme-2`) or refused, never merged onto the first — and
-remote app identities are namespaced structurally (`ext:<agent>/<appId>`) so a remote app can
-never collide with, target or unregister a container app.
+second claimant is derived (`acme` → `acme-2`) or refused, never merged onto the first — and a
+remote app can never collide with, target or unregister a container app, because a remote app is
+never registered at all. Bridging has no `addIntentListener`, so an agent never declares its apps
+to us; that exclusion is structural rather than a filter. (`AgentNames.QualifyRemoteAppId` reserves
+the `ext:<agent>/<appId>` namespace for a path that would need one — nothing calls it today.)
 
 **Trust posture: an external agent is an unattested plane.** Container apps get
 container-attested identity (the OpenFin IAB stamps `(uuid, name)` on every message); none of
@@ -903,27 +909,33 @@ Transport selection is automatic: if `window.fin` is present, OpenFin; otherwise
 
 ## Capability registration
 
-At startup an app builds its capability manifest and registers it against its `appId`:
+At startup an app declares its capabilities one at a time against its `appId`. Each call adds to
+the capability set and schedules a debounced sync, so the app never assembles a manifest itself:
 
 ```ts
 const platform = await connectPlatform({ appId: 'fx-trader' });
 
-await platform.registerCapabilities({
-  tools: [{
-    name: 'create-fx-order',
-    description: 'Populate the FX order ticket for user approval',
-    inputSchema: CreateFxOrderSchema,      // zod — serialized to JSON Schema
-    outputSchema: CreateFxOrderResult,
-    binding: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order' },
-  }],
-  resources: [{
-    uri: 'fx://blotter',
-    name: 'FX trade blotter',
-    mimeType: 'application/json',
-    binding: { type: 'channel', channelId: 'fx.blotter' },
-  }],
+platform.registerIntentTool({
+  name: 'create-fx-order',
+  description: 'Populate the FX order ticket for user approval',
+  input: CreateFxOrderInput,        // zod — serialized to JSON Schema
+  output: CreateFxOrderResult,
+  intent: 'CreateFxOrder',          // the binding is derived from intent + contextType
+  contextType: 'demo.fx.order',
+  handler: (input, meta) => { /* … */ },
+});
+
+platform.registerResource({
+  uri: 'fx://blotter',
+  name: 'FX trade blotter',
+  mimeType: 'application/json',
+  channelId: 'fx.blotter',
 });
 ```
+
+The app writes `input`/`output` and an intent; it never writes a `binding` — the client derives an
+intent binding from `intent` + `contextType`, and synthesises the topic for a request tool. That is
+why the wire shape and the app API are not the same shape.
 
 - Registration is **idempotent** per `(appId, instanceId)` and re-sent automatically on
   reconnect (the bridge announces a session id in `bridge.hello`; a new session id
@@ -931,8 +943,10 @@ await platform.registerCapabilities({
 - Apps heartbeat on `platform/control`; the bridge evicts registrations whose heartbeats
   lapse (TTL sweep) and emits MCP `listChanged` notifications when the tool/resource
   surface changes.
-- Bulk and single registration are both supported; the bridge validates every definition
-  (schema shape, name rules, binding integrity) and acks with per-item results.
+- There is exactly one registration message (`capabilities.register`, carrying the full
+  capability set): the client debounces the individual `register*` calls into it, so what
+  looks like bulk registration is a batching window, not a second mode. The bridge validates
+  every definition (schema shape, name rules, binding integrity) and acks with per-item results.
 
 ## Tool invocation (intent binding)
 

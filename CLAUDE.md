@@ -70,7 +70,10 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 - **Docs ship with the feature**: FLOWS.md diagram + README worked example +
   ARCHITECTURE.md decision note land in the same commit. The audience docs
   (`docs/APP-TEAMS.md`, `docs/USING-WITH-CLAUDE.md`, `docs/SPEC-COVERAGE.md`)
-  update in the same commit as any surface they describe.
+  update in the same commit as any surface they describe. `docs/CAPABILITIES.md` is the
+  per-component inventory (owns / refuses / does not own / gaps): update the affected entry
+  whenever a component's surface, refusals or boundaries change — a stale boundary claim
+  there is worse than no entry, because the file is written to be trusted as a lookup.
 - Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): stable =
   2025-11-25 on SDK 1.4.1; the 2026-07-28 RC reshapes tasks/elicitation/sampling —
   build those behind our own seams so migration is a leaf change.

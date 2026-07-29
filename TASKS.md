@@ -353,15 +353,20 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
 
 ### Decisions taken (Dene, 2026-07-26)
 
-- **The FDC3 bridge does NOT extend the MCP surface.** Remote agents' apps register into the
-  same `CapabilityRegistry`, but `ToolCatalog` excludes remote-backed providers — the gate
-  lives in the projection so the registry stays one source of truth.
+- **The FDC3 bridge does NOT extend the MCP surface.** The mechanism turned out to be
+  structural rather than a gate in the projection: bridging has no `addIntentListener`, so a
+  remote agent never declares its apps and they are never registered into `CapabilityRegistry`
+  at all — there is no remote-provider filter in `ToolCatalog` because nothing reaches it to
+  filter. Discovery of remote apps is `findIntent` fan-out, collated per call.
 - **Schema declaration is FDC3-native, not ours.** Remote agents declare `intent` +
   *context type* pairs the way `interop.intents.listensFor` does; validation runs against the
   **standard context schemas already vendored** (`packages/fdc3-context/schemas/context/`),
   with unknown types degrading to the base `context.schema.json`. This supersedes the earlier
   plan to require bespoke JSON Schemas from remote handlers — the spec's own SHOULD is to
   "enforce compliance with the expected behavior of intents… where enforceable by schema".
+  *Partly shipped: a bridged raise is checked against the base `context.schema.json` rule and
+  then the target's own registered `inputSchema`. Per-type standard-context validation is the
+  open item "Standard-context per-type validation for a bridged raise" below.*
 - **One server, shared.** `/fdc3` is co-hosted on the bridge's existing listener rather than
   binding in the spec's recommended 4475–4575 range; agents are pointed at a URL instead of
   discovering by scanning. Recorded as a knowing deviation in `docs/FDC3-COVERAGE.md`.
@@ -725,24 +730,35 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
   turns exactly them red), and phase-split because the two arms fail into different FDC3 error
   spaces. 292 xunit + 1 skipped. Live: 19 `fdc3-agent` + 90 `kernel` green — the two-agent live
   test performs a real forwarded raise, which is what proves the new bind does not reject
+  well-formed traffic.
 
-### Open, still
+### Found and fixed while doing other work
 
-- [ ] **A capabilities doc: what each component provides** (Dene, 2026-07-28). A searchable
-  component-by-component inventory — for every assembly and package in the repo (`Platform.Core`,
-  `Platform.Hosting`, `Mcp.Core`, `Mcp.Server`, `Fdc3.Core`, `Fdc3.Server`, `McpBridge.Server`, and
-  the TS packages `interop`, `kernel`, `fdc3-agent`, plus the apps), list what it **owns**: the
-  concepts, seams, wire shapes, registries, options and endpoints that live there. The use case is
-  lookup, not narrative — someone asking *"who owns X?"* (raise loop protection, the error
-  vocabulary, the readiness verdict, agent naming, quota admission) should find the answer by
-  searching one file. Plain formatting; a heading per component and a flat list under it is enough.
-  **Not happy-path only**: each component states its failure modes, what it refuses and how it says
-  so, what it deliberately does NOT own (with a pointer to who does), and its known gaps and
-  deviations — the boundaries and the negatives are the part that makes it worth searching, and the
-  part ARCHITECTURE.md's prose currently buries. Keep it distinct from `ARCHITECTURE.md` (why the
-  design is shaped this way) and `docs/SPEC-COVERAGE.md` / `docs/FDC3-COVERAGE.md` (what of each
-  spec is implemented); this one answers *where does a thing live*. Should be checked against the
-  code when a component's surface changes.
+Items that were opened and closed without a batch of their own. Recorded here rather than under
+"Open, still" because they are done.
+
+- [x] **A capabilities doc: what each component provides** (done 2026-07-29).
+  `docs/CAPABILITIES.md` — 28 entries across the seven .NET assemblies, the TS packages (finer
+  than one per package, because that is where their distinct owners actually sit) and the four
+  demo apps, plus a "where a thing lives" index covering 33 of the most-searched concepts. Every entry
+  has the same five parts, and the last three are the point: **refuses** names the condition and
+  exactly what the caller observes (with silent refusals marked as silent — the hardest behaviour
+  to find in code and the most expensive to rediscover in an incident), **does not own** points at
+  the component that does, and **gaps** carries the honest limitations in place rather than in a
+  footnote. The TS entries name each wire shape's C# twin, since "who owns this shape" has two
+  correct answers. Discoverable from README's Layout and ARCHITECTURE's Projects; CLAUDE.md now
+  requires the affected entry to move with any change to a component's surface or boundaries.
+  **Writing it found seven stale doc claims**, all fixed in the same commit: ARCHITECTURE
+  documented an app registration API (`registerCapabilities`, a bulk manifest with `inputSchema`/
+  `binding` fields) that does not exist — the real surface is one call per capability with
+  `input`/`output`, and the binding is derived, not written; ARCHITECTURE claimed "bulk and single
+  registration are both supported" where there is one message and a debounce window; ARCHITECTURE
+  attributed remote-app isolation to an `ext:<agent>/<appId>` prefix that no production path calls
+  (the isolation is real but structural — bridging has no `addIntentListener`, so remote apps are
+  never registered at all); the Stage 5 decisions block said the opposite of that same fact and
+  described standard-context validation as decided when it is still an open item; the
+  PRODUCTION-READINESS recap still listed per-agent quotas as missing; and ARCHITECTURE/README
+  both undersold `Fdc3.Core` as "spec-shaped types, frame codec, connection registry".
 - [x] **A `required`-member payload throws instead of answering `MalformedMessage`** (found
   2026-07-28 by batch 4c, fixed the same day). `System.Text.Json` returns null for a JSON `null`
   but **throws** for a missing `required` member, so every `payload is null` guard on this wire
@@ -764,6 +780,9 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
   through the shared helper. New `IntentFanoutTests` Theory covers all three request types (the
   bug was identical in each, so a fix applied to the noticed one would have left the others) and
   asserts the socket stays usable afterwards. Docs: FDC3-COVERAGE.
+
+### Open, still
+
 - [ ] **Let an intent binding declare its result type.** `AppMetadata.resultType` is *"the type of
   output returned for any intent specified during resolution"* (`api.schema.json`), and nothing in
   our registration wire says what a handler returns — so today the bridge leaves it unset and a
@@ -797,17 +816,17 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 ## Production readiness (added 2026-07-26)
 
 - [x] **`docs/PRODUCTION-READINESS.md` — the honest inventory** (created 2026-07-27; grows with the
-  spike). Covers the known shortcuts (dev-open FDC3 auth, in-memory state, no rate limits, no TLS,
+  spike). Covers the known shortcuts (dev-open FDC3 auth, in-memory state, no TLS,
   co-hosted port, single-instance, observability gaps) plus the loud **fan-out vs. `addIntentListener`**
   entry (fix is a bridge-side cache, not a wire extension). Living doc — extend as new shortcuts land.
   Original instruction: rather
   than half-building production concerns, write down what is demo-grade and what a real
   deployment needs, and put a matching comment at each shortcut in the code so the two cannot
   drift. Covers the whole spike, not just FDC3. Known entries: dev-open FDC3 auth (JWT seam
-  exists, unused); in-memory task/deferral/registry state that does not survive restart; no
-  rate limiting or per-agent quotas beyond the frame/queue bounds; no TLS story (loopback
-  only); the co-hosted `/fdc3` port; single-instance assumptions throughout; secrets and the
-  placeholder OpenFin licence key; observability gaps (metrics and tracing are batch 4).
+  exists, unused); in-memory task/deferral/registry state that does not survive restart; no TLS
+  story (loopback only); the co-hosted `/fdc3` port; single-instance assumptions throughout;
+  secrets and the placeholder OpenFin licence key; metric tag cardinality. (Per-agent rate and
+  in-flight quotas were on this list and are now implemented — batch 4c.)
 
 ## Architecture diagrams (added 2026-07-26)
 
