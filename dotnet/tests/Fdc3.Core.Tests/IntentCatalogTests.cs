@@ -62,15 +62,47 @@ public sealed class IntentCatalogTests
         ],
     };
 
+    /// <summary>A registration whose binding declares a CHANNEL result over an app-hosted channel.</summary>
+    private static CapabilityRegistration ChannelRegistration(string appId, string instanceId, string resultType)
+    {
+        var baseline = Registration(appId, instanceId, resultType);
+        return baseline with
+        {
+            Tools = [baseline.Tools[0] with
+            {
+                Binding = baseline.Tools[0].Binding with { ResultChannelId = $"{appId}.stream" },
+            }],
+        };
+    }
+
+    /// <summary>Records the calls a raise makes onto the result-channel plane, and mints a fixed id.</summary>
+    private sealed class FakeResultChannels : IResultChannelRegistry
+    {
+        public readonly List<(string AppId, string InstanceId, string BusChannelId, string? ContextType)> Minted = [];
+
+        public Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType)
+        {
+            Minted.Add((appId, instanceId, busChannelId, contextType));
+            return Fdc3Channel.PrivateChannel("pc-test");
+        }
+
+        public void RecordAgentCreated(string channelId, string creatorAgent) { }
+        public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp) { }
+        public bool Route(AgentSession from, BridgingFrame frame) => false;
+        public void DropSession(AgentSession session) { }
+        public void Dispose() { }
+    }
+
     private static (IntentCatalog Catalog, CapabilityRegistry Registry, LaunchDirectory Launch, FakeDispatcher Dispatcher) Build(
-        FakeDispatcher? dispatcher = null)
+        FakeDispatcher? dispatcher = null,
+        IResultChannelRegistry? resultChannels = null)
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launch = new LaunchDirectory();
         var options = new BridgeOptions();
         var resolver = new ProviderResolver(registry, launch, options);
         var disp = dispatcher ?? new FakeDispatcher();
-        var catalog = new IntentCatalog(resolver, disp, Contexts.Standard, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance);
+        var catalog = new IntentCatalog(resolver, disp, Contexts.Standard, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance, resultChannels);
         return (catalog, registry, launch, disp);
     }
 
@@ -175,18 +207,45 @@ public sealed class IntentCatalogTests
     }
 
     [Fact]
-    public void A_channel_result_type_query_matches_nothing_because_no_binding_can_declare_one()
+    public void A_channel_request_widens_onto_typed_channel_declarations()
     {
-        // FDC3 spells a channel result "channel" or "channel<contextType>" (…/api/spec.md). The
-        // Channel arm of IntentResult is unimplemented here and CapabilityRegistry refuses such a
-        // declaration outright, so these queries have nothing to match — which is the correct
-        // answer, not a gap: an app that cannot hand back a channel must not be offered to a
-        // caller who asked for one.
+        // The spec's one non-exact filter rule: "If intent resolution to an app returning a channel
+        // is requested without a specified context type, the desktop agent MUST include both apps
+        // that are registered as returning a channel and those registered as returning a channel
+        // with a specific type in the response" (api/ref/DesktopAgent.md).
+        //
+        // The conformance suite pins it against two apps sharing one intent
+        // (api/conformance/Intents-Tests.md): E is registered `=> channel`, F is registered
+        // `=> channel<testContextZ>`. `2.0-FindIntentAppDByResultChannel1` — findIntent(…,
+        // "channel") — returns E AND F.
         var (catalog, registry, _, _) = Build();
-        registry.Register(Registration("fx-trader", "inst-1", ResultType), "sess-1");
+        registry.Register(ChannelRegistration("app-e", "inst-e", "channel"), "sess-1");
+        registry.Register(ChannelRegistration("app-f", "inst-f", "channel<testContextZ>"), "sess-2");
+        registry.Register(Registration("app-g", "inst-g", resultType: null), "sess-3");
+        registry.Register(Registration("app-h", "inst-h", ResultType), "sess-4");
 
-        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "channel"));
-        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: $"channel<{ResultType}>"));
+        var widened = catalog.FindIntent(Intent, Context(), resultType: "channel")!;
+
+        Assert.Equal(["app-e", "app-f"], widened.Apps.Select(a => a.AppId).Order());
+    }
+
+    [Fact]
+    public void A_typed_channel_request_stays_exact_and_does_not_narrow_onto_a_bare_declaration()
+    {
+        // `2.0-FindIntentAppDByResultChannel2` — findIntent(…, "channel<testContextZ>") — returns F
+        // ALONE. The widening is one-way for a reason worth stating: an app that promised only "a
+        // channel" has not promised one carrying testContextZ, so matching it here would hand a
+        // caller a stream of the wrong type, which is the failure the MUST exists to prevent.
+        var (catalog, registry, _, _) = Build();
+        registry.Register(ChannelRegistration("app-e", "inst-e", "channel"), "sess-1");
+        registry.Register(ChannelRegistration("app-f", "inst-f", "channel<testContextZ>"), "sess-2");
+
+        var exact = catalog.FindIntent(Intent, Context(), resultType: "channel<testContextZ>")!;
+
+        Assert.Equal("app-f", Assert.Single(exact.Apps).AppId);
+        // …and a channel declaration is not a value declaration: nothing crosses the line either way.
+        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "testContextZ"));
+        Assert.Null(catalog.FindIntent(Intent, Context(), resultType: "channel<somethingElse>"));
     }
 
     [Fact]
@@ -400,5 +459,80 @@ public sealed class IntentCatalogTests
             await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None));
         var result = await accepted.Result;
         Assert.Null(result.Result.Context); // the void arm
+        Assert.Null(result.Result.Channel);
+    }
+
+    [Fact]
+    public async Task RaiseAsync_answers_a_channel_binding_with_the_Channel_arm_whatever_the_handler_returned()
+    {
+        // The verifiability claim, as a test. The handler here returns a perfectly good context —
+        // the same one every other test uses — and the FDC3 answer is still the Channel arm,
+        // because the arm is decided by the BINDING. That is what a registered `channel<X>` buys:
+        // the platform returns the channel, so the declaration cannot be dishonoured by handler
+        // code. The arms are exclusive by schema, so `context` must be absent.
+        var channels = new FakeResultChannels();
+        var (catalog, registry, _, _) = Build(resultChannels: channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None));
+        var result = await accepted.Result;
+
+        Assert.Equal("pc-test", result.Result.Channel!.Id);
+        Assert.Equal("private", result.Result.Channel.Type);
+        Assert.Null(result.Result.Context);
+        // Minted over the app's OWN channel, carrying the context type read out of `channel<X>` —
+        // which is what the bridge stamps on a datum the app published without one.
+        Assert.Equal(("fx-trader", "inst-1", "fx-trader.stream", "demo.fx.quote"), Assert.Single(channels.Minted));
+    }
+
+    [Fact]
+    public async Task A_bare_channel_declaration_mints_with_no_context_type_to_stamp()
+    {
+        var channels = new FakeResultChannels();
+        var (catalog, registry, _, _) = Build(resultChannels: channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel"), "sess-1");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None));
+        await accepted.Result;
+
+        Assert.Null(Assert.Single(channels.Minted).ContextType);
+    }
+
+    [Fact]
+    public async Task A_channel_binding_with_no_channel_plane_composed_in_fails_the_result_phase()
+    {
+        // A host that cannot serve the arm must say so rather than quietly answering with the
+        // handler's value: a caller that asked for a stream and got an object has been misled, and
+        // ResultError.NoResultReturned is the member for a raise that produced no usable result.
+        var (catalog, registry, _, _) = Build(resultChannels: null);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None));
+
+        var ex = await Assert.ThrowsAsync<Fdc3IntentException>(async () => await accepted.Result);
+        Assert.Equal(ResultError.NoResultReturned, ex.Fdc3Error);
+    }
+
+    [Fact]
+    public async Task One_desk_streaming_does_not_make_another_provider_of_the_same_tool_stream()
+    {
+        // A capability group merges same-named tools from several apps, so the result-channel spec
+        // is read from the TARGETED provider's binding — the same per-app rule AppMetadata.resultType
+        // follows. Reading the group's primary would let one desk's contract answer for another's.
+        var channels = new FakeResultChannels();
+        var (catalog, registry, _, _) = Build(resultChannels: channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+        registry.Register(Registration("fx-sales", "inst-2", ResultType), "sess-2");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-sales" }, CancellationToken.None));
+        var result = await accepted.Result;
+
+        Assert.Null(result.Result.Channel);
+        Assert.NotNull(result.Result.Context);
+        Assert.Empty(channels.Minted);
     }
 }

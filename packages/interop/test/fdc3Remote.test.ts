@@ -94,6 +94,17 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     expect(response.error).toBeUndefined();
   });
 
+  it('parses a raise response relaying the Channel arm', () => {
+    // Same fixture as RemoteIntentWireGoldenTests.RaiseIntent_response_relays_the_Channel_arm_to_the_container.
+    const response = RemoteRaiseIntentResponseSchema.parse({
+      resolution: { intent: 'QuoteStream', source: { appId: 'blotter', instanceId: 'i-1', desktopAgent: 'zenith' } },
+      result: { channel: { id: 'pc-remote-1', type: 'private' } },
+      source: { desktopAgent: 'zenith' },
+    });
+    expect(response.result?.channel).toEqual({ id: 'pc-remote-1', type: 'private' });
+    expect(response.result?.context).toBeUndefined();
+  });
+
   it('parses a failed raise, keeping the FDC3 error literal and its phase', () => {
     const response = RemoteRaiseIntentResponseSchema.parse({
       error: 'IntentHandlerRejected',

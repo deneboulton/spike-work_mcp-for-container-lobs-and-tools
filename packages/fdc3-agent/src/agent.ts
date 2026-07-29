@@ -10,6 +10,9 @@ import {
   FindIntentsByContextSuccessResponsePayloadSchema,
   HelloMessageSchema,
   IntentMessageTypes,
+  PrivateChannelBroadcastPayloadSchema,
+  PrivateChannelDisconnectPayloadSchema,
+  PrivateChannelMessageTypes,
   RaiseIntentRequestPayloadSchema,
   ResolveError,
   ResultError,
@@ -19,6 +22,7 @@ import {
   RaiseIntentResultSuccessResponsePayloadSchema,
   type AppIdentifier,
   type AppIntent,
+  type Channel,
   type Context,
   type IntentResolution,
   type IntentResult,
@@ -167,6 +171,13 @@ export class Fdc3Agent {
         if (type && this.isResponse(type)) {
           // A reply to something WE asked the bridge.
           this.dispatchResponse(frame);
+        } else if (type && PrivateChannelMessageTypes.broadcast === type) {
+          // Data on a result channel we hold. Handled BEFORE the `provides` branch and outside it:
+          // holding a channel is a consumer role, and an agent that provides nothing at all can
+          // still have raised an intent and been handed a stream.
+          this.deliverChannelBroadcast(frame);
+        } else if (type === PrivateChannelMessageTypes.onDisconnect) {
+          this.endChannel(frame);
         } else if (type && this.opts.provides) {
           // A request the BRIDGE forwarded to us (another agent, or the container, asking).
           void this.serveRequest(type, frame);
@@ -243,11 +254,81 @@ export class Fdc3Agent {
     });
   }
 
+  /**
+   * Consume a **result channel** — the `channel` arm of an `IntentResult`. This is the whole
+   * consumer half of `PrivateChannel` as bridging defines it, and it is deliberately the only half
+   * this agent implements: an FDC3 client that raised an intent and was handed a stream needs to
+   * listen to it, and nothing else.
+   *
+   * Three messages, all "Request only" (agent-bridging/spec.md), all addressed by the bridge to
+   * the Desktop Agent that CREATED the channel:
+   *
+   * - `PrivateChannel.onAddContextListener` when this call is made. It is the demand signal, which
+   *   is why nothing streams until you subscribe: a channel handed over and never listened on
+   *   starts no producer.
+   * - `PrivateChannel.onUnsubscribe` from the returned `unsubscribe()` — stop the data, keep the
+   *   channel (you may listen again).
+   * - `PrivateChannel.onDisconnect` from `disconnect()` — done with the channel entirely. The
+   *   spec's retention rule ends here: the bridge "MUST" track the holder "until the receiving
+   *   application sends a `disconnect` message, after which it can be discarded."
+   *
+   * `contextType` narrows delivery the way `Channel.addContextListener` does; pass `null` for an
+   * untyped listener (which the wire spells as an explicit null, not an omitted member).
+   */
+  subscribeResultChannel(
+    channel: Channel,
+    contextType: string | null,
+    handler: (context: Context) => void,
+  ): { unsubscribe: () => void; disconnect: () => void } {
+    const holders = this.channelListeners.get(channel.id) ?? new Set();
+    holders.add(handler);
+    this.channelListeners.set(channel.id, holders);
+    this.sendChannelEvent(PrivateChannelMessageTypes.onAddContextListener, { channelId: channel.id, contextType });
+
+    let live = true;
+    const unsubscribe = (): void => {
+      if (!live) return;
+      live = false;
+      holders.delete(handler);
+      this.sendChannelEvent(PrivateChannelMessageTypes.onUnsubscribe, { channelId: channel.id, contextType });
+    };
+    return {
+      unsubscribe,
+      disconnect: () => {
+        unsubscribe();
+        this.channelListeners.delete(channel.id);
+        this.sendChannelEvent(PrivateChannelMessageTypes.onDisconnect, { channelId: channel.id });
+      },
+    };
+  }
+
   close(): void {
     this.socket?.close();
   }
 
   // --- internals -------------------------------------------------------------
+
+  /** Handlers listening on each result channel this agent holds, keyed by channel id. */
+  private readonly channelListeners = new Map<string, Set<(context: Context) => void>>();
+
+  private sendChannelEvent(type: string, payload: Record<string, unknown>): void {
+    // A fresh requestUuid per event and no pending entry: these exchanges have no response, so
+    // registering a waiter would leak one per subscribe.
+    this.send(type, payload, crypto.randomUUID());
+  }
+
+  private deliverChannelBroadcast(frame: unknown): void {
+    const parsed = PrivateChannelBroadcastPayloadSchema.safeParse((frame as { payload?: unknown }).payload);
+    if (!parsed.success) return;
+    for (const handler of this.channelListeners.get(parsed.data.channelId) ?? []) handler(parsed.data.context);
+  }
+
+  private endChannel(frame: unknown): void {
+    // The creator (or the bridge, on its behalf) ended the channel. Forget the listeners rather
+    // than leaving them attached to an id that can never produce again.
+    const parsed = PrivateChannelDisconnectPayloadSchema.safeParse((frame as { payload?: unknown }).payload);
+    if (parsed.success) this.channelListeners.delete(parsed.data.channelId);
+  }
 
   private request(type: string, payload: Record<string, unknown>): Promise<unknown> {
     const requestUuid = crypto.randomUUID();

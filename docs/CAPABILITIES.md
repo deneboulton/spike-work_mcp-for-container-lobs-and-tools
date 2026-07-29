@@ -114,7 +114,8 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 
 - Tool name not matching `^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`, blank description, non-object `inputSchema`, `inputSchema` whose `type` is not `"object"` → per-item `RegistrationItemResult { Accepted = false, Error }` in the ack; the item is stripped from the stored registration and a warning logged
 - Intent binding without `intent` or without `contextType`; request binding without `topic`; any other binding type → `"unknown binding type '<x>'"` in the same per-item ack
-- Intent binding whose optional `resultType` is blank or names a CHANNEL (`"channel"`, `"channel<type>"`) → `"intent binding resultType must be a context type name; channel result types are not supported"` in the same per-item ack. The `Channel` arm of FDC3's `IntentResult` is unimplemented, so the declaration is refused at registration rather than accepted and left permanently unmatchable
+- Intent binding whose optional `resultType` is blank → `"intent binding resultType must not be blank (omit it instead)"` in the same per-item ack. Empty is not absent: absence means "we do not know what this returns" and is honoured by excluding the app from result-typed discovery, so reading a blank as absence would hide the mistake
+- Intent binding declaring a CHANNEL result type (`"channel"`, `"channel<type>"`) without `resultChannelId`, **or** `resultChannelId` without a channel result type → `"intent binding: a channel resultType requires resultChannelId, and resultChannelId requires a channel resultType"`. The pairing is what makes the declaration checkable: the bridge mints the PrivateChannel over the named channel, so a registered `channel<X>` cannot be dishonoured by a handler that returned something else. Either half alone is a registration that could not be honoured — a channel result with nowhere to stream from, or a stream nothing will ever be handed out for
 - Resource without a valid absolute URI, without a name, or with a binding type other than `"channel"`/no `channelId` → per-item ack error
 - Resource template without a `{variable}`, without a name, or without a `readTopic` → **stripped and logged only**; `RegistrationAck` has no per-template item list, so the client learns only that `Accepted` went false
 - Registration whose identity ≠ envelope source (app-direct) → `PlatformBusException(VALIDATION_FAILED, "registration identity (…) must match envelope source (…)")` back as an `error` envelope
@@ -335,6 +336,9 @@ nothing outside may depend on a bridging message shape.
 - `RaiseLoopGuard` (`IRaiseLoopGuard`) — the in-process re-entrancy guard keyed on the **(agent, app) pair**, counted so concurrent raises of the same pair do not clear each other
 - `RemoteIntentGateway` (`IRemoteIntentGateway`) + `RemoteIntentCoordinator` (`IRemoteIntentCoordinator`) — the container-origin direction over `platform/fdc3/remote`; `CollectingRelay` accumulating both phases into one bus response
 - `Fdc3RemoteTopics.Remote`, `RemoteIntentMessageTypes` (`fdc3.remote.findIntent` / `…findIntentsByContext` / `…raiseIntent`), `RemoteRaisePhase` (`resolution`/`result`), and the request/response records including `route`, `source`, `errorDetail` and `errorPhase`
+- `ResultChannelRegistry` (`IResultChannelRegistry`) — the **`Channel` arm of `IntentResult`** and the state the spec requires for it (*"the `AppIdentifier` with `desktopAgent` field MUST be tracked against the private channel's id"*), which must be bridge-side because `Channel` is `{ id, type }` and `additionalProperties: false`. `MintForContainerApp` (one `pc-<guid>` per raise, so two consumers of one stream are private to each other), `RecordAgentCreated`, `BindHolder`, `Route`, `DropSession`. For a **container** creator it translates the PrivateChannel lifecycle into `channel.listeners` demand on the app's bus channel and repeats each `channel.data` out as one `PrivateChannel.broadcast` per listening holder, stamping the `X` of `channel<X>` on a datum that carries no `type`; for an **agent** creator it relays the frames, with `meta.source` stamped by the bridge. Disposable: it holds one bus subscription per app channel and a named `ICapabilityRegistry.Changed` handler
+- `PrivateChannelMessageTypes` + `PrivateChannelBroadcastPayload` / `PrivateChannelListenerPayload` (whose `contextType` is required-and-nullable, hence `JsonIgnoreCondition.Never`) / `PrivateChannelDisconnectPayload`; `Fdc3Channel` (`private`/`app`/`user`) and `DisplayMetadata`
+- `ResultTypes.IsChannel` / `.ContextTypeOf` live in `Platform.Core` beside the registration wire that carries the string; what the string MEANS to a query — the widening rule — is `IntentCatalog.MatchesResultType`, here
 - `Fdc3Diagnostics` — `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections`, `.requests.active`, `.requests.rejected`, `.raise.duration`, `.fanout.duration`, `.peer.answer.duration`, `.peer.failures`, `.outbound.drops`; spans `mcpbridge.fdc3.raise`, `.fanout`, `.raise.forward`; and the vocabularies `IntentDirections`, `IntentOperations`, `ConnectionRejectReasons`, `RequestRejectReasons`, `PeerFailureReasons`
 
 **Refuses, and how it says so**
@@ -349,7 +353,9 @@ nothing outside may depend on a bridging message shape.
 - Socket closed (`!ChannelOpen`) → removed immediately, short-circuiting the grace entirely
 - Silence past `AgentTtlMs` → `Degraded` (not closed); `Degraded` past `DegradedGraceMs` → closed, `Unresponsive`. **The sweep's grace is the single closer** — nothing tears an agent down out of band on a second refused enqueue
 - A refused enqueue (queue at `OutboundQueueDepth`, or a `Closed`/`Rejected` session) → `TrySend` returns false, increments `mcpbridge.fdc3.outbound.drops`, and demotes an `Active` session to `Degraded`. The frame is **dropped**, never queued or retried
-- A well-formed frame of a type this bridge does not implement (channels, broadcast) → **silently dropped** after `MarkSeen`, logged at Debug. An agent that broadcasts reaches nothing and is told nothing
+- A well-formed frame of a type this bridge does not implement (user/app channels, `broadcast`, `open`, `findInstances`, `getAppMetadata`) → **silently dropped** after `MarkSeen`, logged at Debug. An agent that broadcasts reaches nothing and is told nothing. `PrivateChannel.*` frames are the exception: they go to `ResultChannelRegistry`, **bypassing the per-agent quotas** — those exist to be answered with a retryable refusal, and a "Request only" exchange has no response frame to refuse on, so shedding would be silent data loss rather than back-pressure. The outbound queue depth bounds them instead
+- A `PrivateChannel.*` frame naming an unknown channel id, or one the sending agent does not hold → dropped, with a Debug (unknown) or WARNING (not-a-holder) log. Knowing a per-raise channel id is not being given it — refusing here is the privacy property the per-raise id exists for
+- A `PrivateChannel.broadcast` **into** a container-created result channel → dropped with a WARNING: result channels are one-way (creator → holder), and republishing it as `channel.data` would announce a consumer's message as producer output to everything else reading that channel
 - A response frame with no `meta.requestUuid` → dropped with a warning; a response with no waiter (late, or duplicate) → dropped at Debug
 - A peer's `meta.errorDetails[0]` that is not a JSON string → ignored rather than read (a `GetString()` on another kind would have escaped the receive loop)
 - Quota exceeded → `bridgeErrorResponse` on the matching response type quoting the `requestUuid`, carrying `ResolveError.ResolverUnavailable`; the agent stays connected. **With no `requestUuid` there is nowhere to answer, so the request is silently dropped** (still counted)
@@ -365,7 +371,7 @@ nothing outside may depend on a bridging message shape.
 - A target that dies mid-raise → `FailAllPending` fails every waiter immediately with `BridgingError.AgentDisconnected`, ahead of any timer
 - An internal exception in a background handler → `ResolveError.ResolverUnavailable`, `"internal error"` — **the same literal a quota refusal uses**, so an agent cannot tell them apart
 - A result-typed `findIntent`/`findIntentsByContext` → every app whose intent binding did not declare that **exact** result type is dropped (`MatchesResultType`), including every app that declared none and every launchable latent (which has no binding to declare one). An intent left with no candidates is omitted entirely rather than answered with an empty app list, so the by-context form agrees with `findIntent`'s `NoAppsFound`
-- A `channel` / `channel<type>` result-type query → matches nothing, because `CapabilityRegistry` refuses such a declaration outright; the spec's widening rule (a `"channel"` request must also match `channel<type>` apps) is not coded, having nothing to widen onto
+- …with **one** non-exact rule, the spec's own: a bare `"channel"` request also matches `channel<X>` declarations (`api/ref/DesktopAgent.md`), pinned to conformance cases `2.0-FindIntentAppDByResultChannel1`/`2`. It widens one way only — `"channel<X>"` never matches a bare `"channel"` declaration, because "some channel" is not a promise of one carrying `X`
 
 **Does not own**
 
@@ -373,7 +379,7 @@ nothing outside may depend on a bridging message shape.
 - Which container app answers, argument validation, deadlines → `Platform.Core.ProviderResolver` / `IInvocationDispatcher`; the catalog owns no routing rules of its own
 - WebSockets, close codes, and the `/fdc3` route → `Fdc3.Server`
 - The kernel-side half of the container-origin path (the interop broker's `handleInfoForIntent`, `handleFiredIntent`, the proxy result listener) → the TypeScript kernel package
-- Channel *messaging* — `broadcast`, `PrivateChannel.*` — despite owning the connect-time channel-state merge
+- Channel *messaging* beyond a result channel — `broadcast`, user and app channels — despite owning the connect-time channel-state merge. `PrivateChannel.*` for a channel handed back as an intent result is owned by `ResultChannelRegistry` (below)
 - `open`, `findInstances`, `getAppMetadata` — out of scope
 - The agent role (joining someone else's bridge) — this process only hosts
 
@@ -386,14 +392,14 @@ nothing outside may depend on a bridging message shape.
 - Recovery from `Degraded` on an inbound frame proves the peer is *talking*, not *listening*. A peer whose bytes the OS accepts but whose process never reads them flaps between `Degraded` and `Active` until sustained load pins the queue full. No signal at this layer closes it
 - `route`-based loop protection cannot cross a socket (bridging frames are spec-fixed), so a cycle through two cooperating peer agents is bounded only by the per-agent quotas, not detected
 - Result-typed discovery sees only what is **running**: a launchable latent is a directory entry with no binding, so it can declare no result type and is excluded. A cold app that would have answered is therefore invisible to a caller who filters by result type
-- The spec's `channel` widening rule is unimplemented (see the refusals above); it becomes required with the `Channel` result arm
+- A remote agent's result **channel** is relayed to a container app (the arm rides `platform/fdc3/remote`) but is not consumable there: settling a desk's `getResult()` with a usable `PrivateChannel` needs the kernel broker to front it with a proxy PC, which is OpenFin-only and unverifiable headlessly. See docs/FDC3-COVERAGE.md, "a remote agent's result channel is relayed, not yet consumable"
 - Standard-context validation is a **floor, not a ceiling**, and deliberately so: it enforces required members and declared types, and by the standard's own `"additionalProperties": true` it can never reject an unrecognised field. A context that is well-formed but semantically wrong for the receiving app is the app's problem, not the bridge's
 - Context validation covers **raises only**. `findIntent`/`findIntentsByContext` read a context's `type` for filtering and do not validate it — the spec's filter is by type name — and intent *results* are not validated against the standard schemas either
 - `AgentNames.QualifyRemoteAppId` / `IsRemote` exist and are tested but are **not called from production code** — remote apps never enter the registry, so the namespacing is a latent guard rather than an active one
 - Unknown fields on an inbound frame are tolerated but never round-tripped: the bridge re-emits only what it models
 - `Fdc3Diagnostics` tags most instruments with the agent name, whose value set is unbounded; `requests.rejected` deliberately omits it for that reason
 
-**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `ContextSchemaCatalogTests` (evaluated against the real vendored files, including a `$ref`-crossing type), `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
+**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `ContextSchemaCatalogTests` (evaluated against the real vendored files, including a `$ref`-crossing type), `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `ResultChannelTests` (the Channel arm's demand, fan-out and every teardown path), `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
 
 ### Fdc3.Server
 
@@ -542,7 +548,7 @@ references the OpenTelemetry SDK.
 - `IconSchema.sizes` is a **single string** (`'48x48'`); MCP 2025-11-25 `Icon.sizes` is an *array* of strings. `dotnet/src/Mcp.Server/McpSurfaceExtensions.cs` wraps it (`Sizes = [i.Sizes]`) at the MCP boundary — so the registration wire is narrower than the spec by design, not by accident.
 - `IconSchema` omits MCP's `theme` field entirely; a registering app cannot express a light/dark icon variant.
 - Sampling is **text-only**: `SamplingMessageSchema` is `{ role, text }`. SEP-1577 tools-in-sampling has no wire here.
-- `Fdc3IntentResultSchema` models the `context` and void arms only — the FDC3 `channel` arm is absent rather than accepted (TASKS Stage 5 item 5).
+- `Fdc3IntentResultSchema` models all three arms including `channel`, but the container end of a REMOTE agent's result channel is unimplemented — the id arrives and cannot be subscribed to (see the Fdc3.Core gaps).
 - `protocol/fdc3Remote.ts` duplicates FDC3 api types that also exist in `packages/fdc3-agent/src/wire.ts`. The duplication is deliberate (agent independence) and unguarded by a cross-package test — only the shared `errorLiteralParity` suites pin both to the vendored schema.
 
 **Proven by** — `packages/interop/test/protocol.test.ts`, `bus.test.ts`, `router.test.ts`, `retry.test.ts`, `progress.test.ts`, `attestation.test.ts`, `nativeFdc3.test.ts`, `fdc3Remote.test.ts`, `errorLiteralParity.test.ts` (re-derives the FDC3 union from the vendored `api.schema.json` at run time). All unit; no live tests in this package.
@@ -1031,6 +1037,7 @@ references the OpenTelemetry SDK.
 
 - `connectPlatform(options)` → `PlatformClient`.
 - `registerIntentTool(spec)` — with an optional `handler`, in which case the intent listener is wired here off `spec.intent` (the intent name is declared **once**) behind input validation, and unwired by `unregisterTool`. `spec.resultType` (optional) becomes the binding's declared FDC3 result type; it is **never derived from `spec.output`**, because a zod schema is a shape and a result type is a vocabulary name.
+- `registerIntentTool({ resultType: 'channel<X>', resultChannel: { channelId, start } })` — the **intent whose answer is a stream**. `start`/stop is the same demand-driven producer contract `registerResource` uses (it is `hostResource` underneath, keyed by tool name rather than URI, with a null snapshot because a result channel has no `resources/read`), and the bridge mints one PrivateChannel per raise over that channel. The `handler` still runs and its value is what the **MCP** projection of the same tool returns — one registration, a stream for a Desktop Agent and a value for an agent. Disposed by `unregisterTool` and by `close()`, including for a handler-less spec.
 - `registerRequestTool(spec)` — served on `toolRequestTopic(appId, name)` = `platform/tools/<appId>/<name>`.
 - `registerResource(spec)` → `ResourceHostHandle<T>`.
 - `registerResourceTemplate(spec)` — reads on `templateReadTopic(appId, templateName)` = `platform/templates/<appId>/<name>/read`, completions on `templateCompletionTopic(...)` = `.../complete/<variable>`. `ExtractPathVars<T>` types `read`'s variables and `complete`'s keys from the `{var}` names at **compile** time.
@@ -1161,7 +1168,7 @@ references the OpenTelemetry SDK.
 **Gaps and deviations**
 
 - No reconnect: `close()` or a dropped socket is terminal for the instance.
-- No `IntentResult` **channel** arm.
+- The `IntentResult` **channel** arm is supported as a CONSUMER only: `subscribeResultChannel(channel, contextType, handler)` sends `PrivateChannel.onAddContextListener` / `…onUnsubscribe` / `…onDisconnect` and delivers repeated broadcasts. Provider mode cannot CREATE a channel to return — `onRaise` answers with a context or nothing.
 - Provider mode's instance ids are synthesised (`app.instanceId ?? '<appId>-1'`) — good enough for a reference agent, not a real instance registry.
 - `metadataOf` self-stamps `desktopAgent` with its own assigned name; this once masked a real bridge defect (the bridge was not stamping `desktopAgent` on collated peers' `AppMetadata`, which `agent-bridging/ref/findIntent.md` assigns to the bridge). Fixture coverage now exists for the unstamped-peer case.
 
@@ -1204,6 +1211,7 @@ references the OpenTelemetry SDK.
 
 - `create-fx-order` — intent tool on `CreateFxOrder` / context `demo.fx.order` / result type `demo.fx.orderAck`, input `CreateFxOrderInput`, output `CreateFxOrderResult`, `timeoutMs` 10 000, annotations `{ readOnlyHint: false, destructiveHint: false, idempotentHint: false }`, blue "7" data-URI SVG icon. Returns `deferredResult(orderId, PENDING_APPROVAL, { resourceLinks: [fx://blotter] })`.
 - `get-fx-quote` — request tool, annotations `{ readOnlyHint: true, idempotentHint: true }`, served headlessly by the pricer.
+- `stream-fx-quotes` — intent tool on `StreamFxQuotes` / context `demo.fx.streamRequest`, result type **`channel<demo.fx.quote>`** over the app-hosted channel `fx.quotes`: the desk's answer to an FDC3 caller is a live PrivateChannel, not a value. The producer ticks at 1 s while a holder is listening and stops at →0; the handler still runs (it sets `watchPair`) and its acknowledgement is what an **MCP** `tools/call` of the same tool receives.
 - `fx://orders/{orderId}` — resource template; `read` answers from the live blotter (plus the pending ticket), `complete.orderId` autocompletes from the same source so every id offered is readable.
 - `fx://blotter` — channel resource on `fx.blotter`; `start` publishes on real blotter changes **and** runs a 6.5 s simulated flow, both torn down on →0.
 - Broadcast listener on `demo.fx.instrument`.
@@ -1228,6 +1236,7 @@ references the OpenTelemetry SDK.
 
 - `nativeBroker: { uuid: 'platform-kernel' }` is passed only under `isOpenFin()`, so the native plane is container-only.
 - The simulated flow runs only while someone is subscribed, so a read of `fx://blotter` on a cold desk returns whatever the human put there.
+- `stream-fx-quotes` streams **one** pair — the desk's `watchPair` — however many holders are listening and whatever each asked for. It is one desk channel; per-subscriber filtering is a product feature, not a protocol one, and the demo is about the channel lifecycle.
 
 **Proven by** — no app-level test suite. Its capabilities are exercised by `packages/fdc3-agent/test/e2e.live.test.ts` **(live**, against a stand-in desk with the same shapes) and by the orchestrator's live OpenFin runs.
 

@@ -71,24 +71,81 @@ public sealed record IntentResolution
 }
 
 /// <summary>
-/// <c>api.schema.json#/definitions/IntentResult</c> — <c>anyOf</c> { <c>context</c> } |
-/// { <c>channel</c> } | {} (void). The second phase of the raise: the actual answer, delivered
-/// on <c>raiseIntentResultResponse</c> quoting the original requestUuid.
+/// <c>api.schema.json#/definitions/DisplayMetadata</c> — "gives us some hints to render them in
+/// a standard way". Every member optional; a result channel carries none (the schema notes "For
+/// App channels, displayMetadata would typically not be present", and a PrivateChannel is not
+/// user-selectable at all), so this exists to model the shape rather than to be populated.
+/// </summary>
+public sealed record DisplayMetadata
+{
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("color")] public string? Color { get; init; }
+    [JsonPropertyName("glyph")] public string? Glyph { get; init; }
+}
+
+/// <summary>
+/// <c>api.schema.json#/definitions/Channel</c> — "Represents a context channel that applications
+/// can use to send and receive context data". Required: <c>["id", "type"]</c>, with <c>type</c> an
+/// enum of <c>["app", "private", "user"]</c>, and — the detail that decides the design of the
+/// remote leg — <c>"additionalProperties": false</c>.
 ///
-/// We model the two arms we support and OMIT <c>channel</c> deliberately: channels are out of
-/// scope for this plan (docs/FDC3-COVERAGE.md), so a handler that returned a Channel result is
-/// answered as unsupported rather than silently dropped. An all-null instance is the void arm —
-/// a valid FDC3 result meaning "handled, nothing to return" — so both members are optional and
-/// the serializer omits whichever is absent.
+/// <para>That closed shape means a channel crosses a bridging socket as an ID AND NOTHING ELSE.
+/// There is nowhere to hang a route, a topic, an owning agent or a correlation token, so the
+/// bridge must hold the mapping from this id to whoever created the channel itself — which is
+/// exactly what the spec asks for in prose: *"For applications receiving a private channel as an
+/// `IntentResult`, the `AppIdentifier` with `desktopAgent` field MUST be tracked against the
+/// private channel's id"* (<c>agent-bridging/spec.md</c>). See
+/// <c>Fdc3.Core.Intents.ResultChannelRegistry</c>.</para>
+///
+/// <para>Only <c>private</c> is ever minted here: a result channel is created for one raise and
+/// handed to one holder, which is what <c>PrivateChannel</c> means ("intended to provide a private
+/// communication channel for applications"). User and app channels are a different feature and are
+/// out of scope for this surface (docs/FDC3-COVERAGE.md).</para>
+/// </summary>
+public sealed record Fdc3Channel
+{
+    /// <summary>The <c>type</c> values the schema's enum allows.</summary>
+    public const string Private = "private";
+    public const string App = "app";
+    public const string User = "user";
+
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("type")] public required string Type { get; init; }
+    [JsonPropertyName("displayMetadata")] public DisplayMetadata? DisplayMetadata { get; init; }
+
+    public static Fdc3Channel PrivateChannel(string id) => new() { Id = id, Type = Private };
+}
+
+/// <summary>
+/// <c>api.schema.json#/definitions/IntentResult</c> — <c>anyOf</c> { <c>context</c> } |
+/// { <c>channel</c> } | {} (void), each arm <c>additionalProperties: false</c>. The second phase of
+/// the raise: the actual answer, delivered on <c>raiseIntentResultResponse</c> quoting the original
+/// requestUuid.
+///
+/// All three arms are supported. Because the arms are exclusive by schema, at most ONE member is
+/// ever non-null: a JSON-object handler result is the Context arm, an intent binding that declares
+/// a channel result type is the Channel arm (see <c>ResultChannelRegistry</c>), and an all-null
+/// instance is the void arm — a valid FDC3 result meaning "handled, nothing to return". Both
+/// members are optional so the serializer omits whichever is absent and the emitted object matches
+/// exactly one arm.
 /// </summary>
 public sealed record IntentResult
 {
     [JsonPropertyName("context")] public JsonElement? Context { get; init; }
 
+    /// <summary>
+    /// The Channel arm. Carries an id and nothing else (see <see cref="Fdc3Channel"/>); everything
+    /// needed to use it — who created it, what it streams, who is listening — is bridge-side state
+    /// keyed on that id.
+    /// </summary>
+    [JsonPropertyName("channel")] public Fdc3Channel? Channel { get; init; }
+
     /// <summary>The void arm: handled, no data returned (an empty object on the wire).</summary>
     public static IntentResult Void => new();
 
     public static IntentResult FromContext(JsonElement context) => new() { Context = context };
+
+    public static IntentResult FromChannel(Fdc3Channel channel) => new() { Channel = channel };
 }
 
 /// <summary>

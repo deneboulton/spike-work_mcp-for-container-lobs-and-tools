@@ -65,6 +65,27 @@ internal sealed class FakeAgentChannel : IAgentChannel
     }
 
     /// <summary>
+    /// Await the socket actually being closed, and return the reason.
+    ///
+    /// The counterpart to the warning on <see cref="WaitForSendsAsync"/>, for the other half of a
+    /// refusal. A refusal is two facts on two paths — the frame explaining it, then the close —
+    /// and the frame lands first. So a test that waits for sends and then asserts on
+    /// <see cref="ClosedWith"/> is reading a fact it never waited for: it passes whenever the
+    /// close happens to win, which is almost always, and fails on a cold run. Assert on what this
+    /// returns rather than on the property.
+    /// </summary>
+    public async Task<AgentCloseReason?> WaitForCloseAsync()
+    {
+        for (var i = 0; i < 250; i++)
+        {
+            if (ClosedWith is { } reason) return reason;
+            await Task.Delay(20);
+        }
+        Assert.Fail("the socket was never closed");
+        return null;
+    }
+
+    /// <summary>
     /// Await a frame of <paramref name="type"/> that satisfies <paramref name="where"/>, and return
     /// it. Deterministic regardless of how many frames preceded it — which is what makes it the
     /// right tool for "the departure was announced" style assertions, where counting sends is
@@ -111,8 +132,13 @@ internal sealed class FakeAgentChannel : IAgentChannel
 
 internal static class Frames
 {
-    public static AgentSessionRegistry Registry(Fdc3BridgeOptions options, TimeProvider time, IAgentAuthenticator? auth = null) =>
-        new(options, auth ?? new DevOpenAgentAuthenticator(options), time, NullLogger<AgentSessionRegistry>.Instance);
+    public static AgentSessionRegistry Registry(
+        Fdc3BridgeOptions options,
+        TimeProvider time,
+        IAgentAuthenticator? auth = null,
+        Fdc3.Core.Intents.IResultChannelRegistry? resultChannels = null) =>
+        new(options, auth ?? new DevOpenAgentAuthenticator(options), time, NullLogger<AgentSessionRegistry>.Instance,
+            resultChannels: resultChannels);
 
     /// <summary>A schema-valid handshake, built the way an agent would send it.</summary>
     public static ReadOnlyMemory<byte> Handshake(

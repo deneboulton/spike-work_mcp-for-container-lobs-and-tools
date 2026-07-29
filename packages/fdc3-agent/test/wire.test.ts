@@ -3,9 +3,14 @@ import {
   AppIntentSchema,
   BridgeErrorResponseMessageSchema,
   BridgeResponseMessageSchema,
+  ChannelSchema,
   FindIntentSuccessResponsePayloadSchema,
   IntentResolutionSchema,
   IntentResultSchema,
+  PrivateChannelBroadcastPayloadSchema,
+  PrivateChannelDisconnectPayloadSchema,
+  PrivateChannelListenerPayloadSchema,
+  PrivateChannelMessageTypes,
   RaiseIntentRequestPayloadSchema,
   RaiseIntentResultSuccessResponsePayloadSchema,
   RaiseIntentSuccessResponsePayloadSchema,
@@ -121,5 +126,64 @@ describe('intent wire — golden parity with the C# records', () => {
   it('requires a string `type` on a context, and a source on a resolution', () => {
     expect(() => AppIntentSchema.parse({ intent: { name: 'X' }, apps: [{}] })).toThrow(); // app needs appId
     expect(() => IntentResolutionSchema.parse({ intent: 'X' })).toThrow(); // source required
+  });
+
+  // --- the Channel arm and the traffic it carries ----------------------------
+  // Same fixtures as the C# IntentWireGoldenTests methods of the matching names.
+
+  it('parses the Channel arm of an intent result', () => {
+    const result = {
+      type: 'raiseIntentResultResponse',
+      payload: { intentResult: { channel: { id: 'pc-9f2c', type: 'private' } } },
+      meta: { requestUuid: 'req-3', responseUuid: 'res-3', timestamp: '2026-07-29T10:00:05.000Z', sources: [{ desktopAgent: 'openfin-container' }] },
+    };
+
+    const out = RaiseIntentResultSuccessResponsePayloadSchema.parse(BridgeResponseMessageSchema.parse(result).payload);
+
+    expect(out.intentResult.channel).toEqual({ id: 'pc-9f2c', type: 'private' });
+    expect(out.intentResult.context).toBeUndefined(); // the arms are exclusive by schema
+  });
+
+  it('closes the Channel shape against extra members, as the schema does', () => {
+    // api.schema.json#/definitions/Channel is `additionalProperties: false`, which is why a
+    // channel crosses a bridge as an id and nothing else — no route, no owning agent, no topic.
+    expect(() => ChannelSchema.parse({ id: 'pc-1', type: 'private', ownerAgent: 'acme' })).toThrow();
+    expect(() => ChannelSchema.parse({ id: 'pc-1', type: 'ephemeral' })).toThrow();
+    expect(() => ChannelSchema.parse({ type: 'private' })).toThrow();
+  });
+
+  it.each([
+    ['fdc3.instrument', PrivateChannelMessageTypes.onAddContextListener],
+    [null, PrivateChannelMessageTypes.onUnsubscribe],
+  ])('parses a listener event with contextType %s (required, nullable)', (contextType, type) => {
+    const parsed = PrivateChannelListenerPayloadSchema.parse({ channelId: 'pc-9f2c', contextType });
+    expect(parsed.contextType).toBe(contextType);
+    expect(type.startsWith('PrivateChannel.')).toBe(true);
+    // Omitting it is malformed: "Should be null for an untyped listener" is an instruction to send
+    // null, not to leave the member out.
+    expect(() => PrivateChannelListenerPayloadSchema.parse({ channelId: 'pc-9f2c' })).toThrow();
+  });
+
+  it('parses a repeated PrivateChannel broadcast with its destination', () => {
+    const frame = {
+      type: 'PrivateChannel.broadcast',
+      payload: { channelId: 'pc-9f2c', context: { type: 'demo.fx.quote', pair: 'EURUSD', mid: 1.0842 } },
+      meta: {
+        requestUuid: 'req-5',
+        timestamp: '2026-07-29T10:00:07.000Z',
+        source: { appId: 'fx-trader', instanceId: 'inst-1', desktopAgent: 'openfin-container' },
+        destination: { appId: 'acme-chart', instanceId: 'chart-1', desktopAgent: 'acme' },
+      },
+    };
+
+    const payload = PrivateChannelBroadcastPayloadSchema.parse(frame.payload);
+
+    expect(payload.channelId).toBe('pc-9f2c');
+    expect(payload.context.type).toBe('demo.fx.quote');
+  });
+
+  it('parses onDisconnect, whose payload is the channel id alone', () => {
+    expect(PrivateChannelDisconnectPayloadSchema.parse({ channelId: 'pc-9f2c' }).channelId).toBe('pc-9f2c');
+    expect(() => PrivateChannelDisconnectPayloadSchema.parse({})).toThrow();
   });
 });

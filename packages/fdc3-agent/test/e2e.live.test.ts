@@ -67,6 +67,26 @@ suite('outside → in: an external FDC3 agent raises into a container desk', () 
       }),
     });
 
+    // …and the streaming one, whose FDC3 answer is a PrivateChannel rather than a value. The
+    // producer below runs only while a holder is listening, which is what the assertions check.
+    desk.registerIntentTool({
+      name: 'stream-fx-quotes',
+      title: 'Stream FX quotes',
+      description: 'Stream live quotes on the intent result channel.',
+      input: z.object({ pair: z.string() }),
+      intent: 'StreamFxQuotes',
+      contextType: 'demo.fx.streamRequest',
+      resultType: 'channel<demo.fx.quote>',
+      resultChannel: {
+        channelId: 'fx.quotes.e2e',
+        start: (publish) => {
+          const timer = setInterval(() => publish({ pair: 'EURUSD', mid: 1.0842 }), 150);
+          return () => clearInterval(timer);
+        },
+      },
+      handler: ({ pair }) => ({ pair, streaming: true }),
+    });
+
     // Wait for the registration to reach the bridge (readyz lists it).
     for (let i = 0; i < 50; i++) {
       const ready = await fetch(`${BRIDGE_HTTP}/readyz`).then((r) => r.json()).catch(() => ({}));
@@ -122,4 +142,50 @@ suite('outside → in: an external FDC3 agent raises into a container desk', () 
       agent.raiseIntent('NoSuchIntent', { type: 'fdc3.fx.order' }, { appId: 'fx-trader', desktopAgent: CONTAINER }),
     ).rejects.toMatchObject({ fdc3Error: 'NoAppsFound' });
   });
+
+  // --- the Channel arm, end to end ------------------------------------------
+
+  it('discovers the streaming desk by a widened "channel" result type', async () => {
+    // The spec's non-exact rule, exercised against a real registry: the desk declared
+    // `channel<demo.fx.quote>` and a caller asking for a bare "channel" must still find it.
+    const widened = await agent.findIntent('StreamFxQuotes', { type: 'demo.fx.streamRequest' }, 'channel');
+    expect(widened.apps.map((a) => a.appId)).toContain('fx-trader');
+    expect(widened.apps.find((a) => a.appId === 'fx-trader')!.resultType).toBe('channel<demo.fx.quote>');
+
+    // …and the reverse does not hold: a value result type never matches a channel declaration.
+    await expect(
+      agent.findIntent('StreamFxQuotes', { type: 'demo.fx.streamRequest' }, 'demo.fx.quote'),
+    ).rejects.toMatchObject({ fdc3Error: 'NoAppsFound' });
+  });
+
+  it('raises the streaming intent, receives a PrivateChannel, and reads quotes off it', async () => {
+    const { result } = await agent.raiseIntent(
+      'StreamFxQuotes',
+      { type: 'demo.fx.streamRequest', pair: 'EURUSD' },
+      { appId: 'fx-trader', desktopAgent: CONTAINER },
+    );
+
+    // The Channel arm — and ONLY the Channel arm, because the schema's arms are exclusive.
+    expect(result.channel?.type).toBe('private');
+    expect(result.channel?.id).toBeTruthy();
+    expect(result.context).toBeUndefined();
+
+    // Nothing has streamed yet: demand starts at the context listener, not at the handover.
+    const received: Array<Record<string, unknown>> = [];
+    const sub = agent.subscribeResultChannel(result.channel!, 'demo.fx.quote', (ctx) => received.push(ctx));
+    try {
+      for (let i = 0; i < 100 && received.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(received.length).toBeGreaterThanOrEqual(2);
+      // The declared `channel<X>` type is stamped on, which is why the typed listener matched.
+      expect(received[0]!['type']).toBe('demo.fx.quote');
+      expect(received[0]!['pair']).toBe('EURUSD');
+    } finally {
+      sub.disconnect();
+    }
+
+    // Disconnecting discards the bridge's tracking of this holder, so nothing more arrives.
+    const settled = received.length;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(received.length).toBe(settled);
+  }, 30000);
 });

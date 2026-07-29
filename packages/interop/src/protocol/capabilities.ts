@@ -49,20 +49,30 @@ export const ToolAnnotationsSchema = z.object({
 export type ToolAnnotations = z.infer<typeof ToolAnnotationsSchema>;
 
 /**
- * Whether a declared result type names a CHANNEL result — FDC3 spells those `"channel"`
- * or `"channel<contextType>"`: *"A channel may be requested by passing the string
- * `"channel"` or a channel that returns a specific type via the syntax
- * `"channel<contextType>"`, e.g. `"channel<fdc3.instrument>"`"*
- * (`spec/fdc3/v2.2.3/website/docs/api/spec.md`).
+ * Whether a result type names a CHANNEL result — FDC3 spells those `"channel"` or
+ * `"channel<contextType>"`: *"A channel may be requested by passing the string `"channel"`
+ * or a channel that returns a specific type via the syntax `"channel<contextType>"`, e.g.
+ * `"channel<fdc3.instrument>"`"* (`spec/fdc3/v2.2.3/website/docs/api/spec.md`).
  *
- * This platform answers the `Channel` arm of `IntentResult` as unsupported, so a binding
- * may not declare one: a handler here returns a context or nothing, never a channel. The
- * check exists so that an app team is refused at registration — the alternative, accepting
- * the declaration and then never matching it, would leave a desk believing it is
- * discoverable when it is not.
+ * The syntax is load-bearing in two places: {@link resultTypeMatches} widens a bare
+ * `"channel"` request onto typed declarations, and the platform reads the inner type out
+ * (see {@link channelResultContextType}) to stamp it on every context a result channel
+ * broadcasts, so a subscriber's typed `addContextListener` matches.
  */
 export const isChannelResultType = (resultType: string): boolean =>
-  resultType === 'channel' || resultType.startsWith('channel<');
+  resultType === 'channel' || (resultType.startsWith('channel<') && resultType.endsWith('>'));
+
+/**
+ * The `X` inside a `channel<X>` result type, or `undefined` for a bare `"channel"` (or any
+ * non-channel type). A typed result channel is a promise about the contexts it carries, so
+ * this is what the app-side host stamps on a published datum that has no `type` of its own —
+ * the same "the binding owns the context type" rule the inbound dispatcher applies, applied
+ * to the outbound stream.
+ */
+export const channelResultContextType = (resultType: string | undefined): string | undefined =>
+  resultType !== undefined && isChannelResultType(resultType) && resultType !== 'channel'
+    ? resultType.slice('channel<'.length, -1) || undefined
+    : undefined;
 
 /**
  * Does an app whose intent binding declares `declared` satisfy a `findIntent` asking for
@@ -80,14 +90,23 @@ export const isChannelResultType = (resultType: string): boolean =>
  * the honest one here too: silence is "we do not know what this returns", and a caller who
  * asked for a chart back should not be handed an app that may never produce one.
  *
- * The one non-exact rule the spec defines is for channels — a request for `"channel"` MUST
- * also match apps registered as returning `channel<someType>`. It is deliberately absent
- * here because {@link isChannelResultType} makes a channel declaration unregisterable, so
- * the widening would have no declaration to widen onto. It becomes reachable, and required,
- * the day the `Channel` result arm ships.
+ * **Channels are the one non-exact rule, and it is one-way.** *"If intent resolution to an
+ * app returning a channel is requested without a specified context type, the desktop agent
+ * MUST include both apps that are registered as returning a channel and those registered as
+ * returning a channel with a specific type in the response"* (`api/ref/DesktopAgent.md`). So
+ * a bare `"channel"` request widens onto `channel<anything>`; a `"channel<X>"` request does
+ * NOT narrow back onto a bare `"channel"` declaration, because an app that only promised
+ * "some channel" has not promised one carrying `X`. The conformance suite pins both halves:
+ * `findIntent("sharedTestingIntent2", testContextY, "channel")` returns apps **E**
+ * (`=> channel`) and **F** (`=> channel<testContextZ>`), while
+ * `findIntent("sharedTestingIntent2", testContextY, "channel<testContextZ>")` returns **F**
+ * alone (`api/conformance/Intents-Tests.md`).
  */
-export const resultTypeMatches = (declared: string | undefined, requested: string | undefined): boolean =>
-  requested === undefined || requested === '' ? true : declared === requested;
+export const resultTypeMatches = (declared: string | undefined, requested: string | undefined): boolean => {
+  if (requested === undefined || requested === '') return true;
+  if (declared === requested) return true;
+  return requested === 'channel' && declared !== undefined && isChannelResultType(declared);
+};
 
 export const ToolBindingSchema = z.discriminatedUnion('type', [
   z.object({
@@ -105,16 +124,32 @@ export const ToolBindingSchema = z.discriminatedUnion('type', [
      *
      * Optional, and its absence is meaningful: an app that does not declare one is excluded
      * from result-typed discovery rather than assumed to match (see
-     * {@link resultTypeMatches}). Channel result types are refused — see
-     * {@link isChannelResultType}.
+     * {@link resultTypeMatches}).
+     *
+     * A CHANNEL result type (`channel`, `channel<fdc3.instrument>` — see
+     * {@link isChannelResultType}) declares that a raise answers with a live stream rather
+     * than a value, and is only honoured when the binding also carries
+     * {@link ToolBindingSchema} `resultChannelId`: that field is the app's own bus channel,
+     * so the declaration is checked against a channel the app demonstrably hosts instead of
+     * being taken on trust.
      */
-    resultType: z
-      .string()
-      .min(1)
-      .refine((t) => !isChannelResultType(t), {
-        message: 'channel result types are not supported (the Channel arm of IntentResult is unimplemented)',
-      })
-      .optional(),
+    resultType: z.string().min(1).optional(),
+    /**
+     * The app-hosted channel a `channel`/`channel<X>` result is served from — the same bus
+     * channel id a channel-backed resource uses, and the same demand-driven producer
+     * contract (0→1 starts, →0 stops). Present exactly when `resultType` names a channel:
+     * the registry refuses a channel result type without it, and this field without one.
+     *
+     * It is what makes `channel<X>` VERIFIABLE at registration rather than a claim: the
+     * bridge answers the `Channel` arm of `IntentResult` by minting a per-raise
+     * PrivateChannel id over this channel, so a binding that names one is a binding whose
+     * handler cannot fail to return a channel — the platform returns it, not the handler.
+     */
+    resultChannelId: z.string().min(1).optional(),
+  }).refine((b) => isChannelResultType(b.resultType ?? '') === (b.resultChannelId !== undefined), {
+    message:
+      'a channel result type requires resultChannelId (the app-hosted channel it streams over), and resultChannelId requires a channel result type',
+    path: ['resultChannelId'],
   }),
   z.object({
     type: z.literal('request'),

@@ -3,6 +3,45 @@ using System.Text.Json;
 namespace Platform.Core.Protocol;
 
 /// <summary>
+/// Result-type spelling rules, shared by the registry (which validates a declaration) and the
+/// FDC3 projection (which filters on it).
+///
+/// The <c>channel</c> / <c>channel&lt;X&gt;</c> syntax is FDC3's, and it sits in this
+/// protocol-neutral assembly for the same reason <see cref="ToolBinding.ResultType"/> does: the
+/// REGISTRATION wire is neutral and carries the string, so the assembly that owns the wire owns
+/// what a valid value looks like. What stays above, in <c>Fdc3.Core</c>, is what the string MEANS
+/// to a query — the widening rule and the filter. Mirrors <c>isChannelResultType</c> /
+/// <c>channelResultContextType</c> in packages/interop/src/protocol/capabilities.ts.
+/// </summary>
+public static class ResultTypes
+{
+    private const string ChannelPrefix = "channel<";
+
+    /// <summary>
+    /// Does <paramref name="resultType"/> name a CHANNEL result? *"A channel may be requested by
+    /// passing the string `"channel"` or a channel that returns a specific type via the syntax
+    /// `"channel&lt;contextType&gt;"`, e.g. `"channel&lt;fdc3.instrument&gt;"`"*
+    /// (<c>spec/fdc3/v2.2.3/website/docs/api/spec.md</c>).
+    /// </summary>
+    public static bool IsChannel(string? resultType) =>
+        resultType == "channel"
+        || (resultType is not null
+            && resultType.StartsWith(ChannelPrefix, StringComparison.Ordinal)
+            && resultType.EndsWith('>'));
+
+    /// <summary>
+    /// The <c>X</c> inside <c>channel&lt;X&gt;</c>, or null for a bare <c>channel</c> (or a
+    /// non-channel type). A typed result channel is a promise about the contexts it carries, so
+    /// this is the type stamped on a broadcast datum that has none of its own — the outbound
+    /// counterpart of the dispatcher stamping the input <c>contextType</c> on the way in.
+    /// </summary>
+    public static string? ContextTypeOf(string? resultType) =>
+        IsChannel(resultType) && resultType != "channel"
+            ? resultType![ChannelPrefix.Length..^1] is { Length: > 0 } inner ? inner : null
+            : null;
+}
+
+/// <summary>
 /// Wire contracts for capability registration.
 /// Keep in sync with packages/interop/src/protocol/capabilities.ts.
 /// </summary>
@@ -27,6 +66,23 @@ public sealed record ToolBinding
     /// filter and the spec quotes behind it.</para>
     /// </summary>
     public string? ResultType { get; init; }
+
+    /// <summary>
+    /// The app-hosted channel a CHANNEL result type (<c>channel</c> / <c>channel&lt;X&gt;</c>) is
+    /// served from — the same channel id a channel-backed resource binds to, with the same
+    /// demand-driven producer contract. Present exactly when <see cref="ResultType"/> names a
+    /// channel; the registry refuses either without the other.
+    ///
+    /// <para>This field is what makes <c>channel&lt;X&gt;</c> a checkable declaration rather than
+    /// a promise about handler behaviour. The platform, not the handler, produces the channel: a
+    /// raise of this intent is answered with a per-raise PrivateChannel id minted over this
+    /// channel, so a registered channel result type cannot be dishonoured by a handler that
+    /// forgot to return one. What it does NOT prove is that the app is actually producing on the
+    /// channel — a hand-rolled registration naming a channel it never hosts yields a live,
+    /// silent stream. The platform API wires the host for you, which is why declaring it there is
+    /// the supported path.</para>
+    /// </summary>
+    public string? ResultChannelId { get; init; }
 
     // request binding
     public string? Topic { get; init; }

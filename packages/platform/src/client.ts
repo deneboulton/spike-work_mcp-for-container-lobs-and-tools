@@ -110,10 +110,41 @@ export interface IntentToolSpec<In extends z.ZodType = EmptyInput> extends ToolS
    * a cost that is meant to be felt: an app that declares no result type is excluded from every
    * result-typed search, because "unknown" cannot be read as "matches".
    *
-   * Channel result types (`channel`, `channel<fdc3.instrument>`) are refused by the bridge —
-   * the `Channel` arm of FDC3's `IntentResult` is not implemented here.
+   * A CHANNEL result type (`channel`, `channel<demo.fx.quote>`) says the raise answers with a
+   * live stream instead of a value, and must come with {@link resultChannel}. See it for what
+   * the platform then guarantees.
    */
   resultType?: string;
+  /**
+   * Serve this intent's result as a **PrivateChannel** — a stream the caller subscribes to,
+   * rather than a value it receives once. Present exactly when `resultType` names a channel.
+   *
+   * What you write is a producer, in the same shape a channel-backed resource uses: `start` is
+   * called on the 0→1 subscriber edge with a `publish` function and returns a stop function
+   * called at →0. What the platform does with it is mint one PrivateChannel per raise over this
+   * channel and hand THAT back as the FDC3 `IntentResult` — so nothing your `handler` returns can
+   * make the channel arm wrong, which is what makes declaring `channel<X>` an honest claim rather
+   * than a promise about handler behaviour.
+   *
+   * The `handler` is still yours and still runs (start the instrument, log the request, update
+   * the UI), and its return value is what the MCP `tools/call` projection of the same tool
+   * answers with. One tool, two truthful answers: a value for an agent, a stream for a Desktop
+   * Agent.
+   *
+   * Each published datum is delivered as an FDC3 context. Give it a `type` of its own or let the
+   * bridge stamp the `X` from `channel<X>`, which is what makes a subscriber's typed
+   * `addContextListener(X, …)` match.
+   */
+  resultChannel?: {
+    /** Bus channel id this stream lives on. Must not collide with a registered resource's channel. */
+    channelId: string;
+    /**
+     * The producer. Called on the first subscriber, its returned function on the last leaving —
+     * so nothing runs while nobody is listening, and a second subscriber does not start a second
+     * producer.
+     */
+    start: (publish: (data: unknown) => void) => () => void;
+  };
   /**
    * The intent's app-side logic. When present, the listener is wired here behind input
    * validation (identical to a request tool's handler) using `spec.intent` as the single
@@ -392,6 +423,13 @@ class PlatformClientImpl implements PlatformClient {
   /** Keyed so ad-hoc deregistration can unwind exactly one capability's wiring. */
   private readonly toolDisposers = new Map<string, Unsubscribe>();
   private readonly resourceHandles = new Map<string, ResourceHostHandle<never>>();
+  /**
+   * Result-channel producers, keyed by TOOL name rather than by channel id: the tool is what gets
+   * unregistered, and the stream's life is the tool's. Kept apart from `resourceHandles` because a
+   * result channel has no URI and never appears on `resources/list` — same primitive, different
+   * protocol surface.
+   */
+  private readonly resultChannelHosts = new Map<string, ResourceHostHandle<unknown>>();
   private readonly disposers: Unsubscribe[] = [];
   /**
    * Native wiring, kept as RECIPES rather than as results, because the container's broker can
@@ -581,8 +619,36 @@ class PlatformClientImpl implements PlatformClient {
         intent: spec.intent,
         contextType: spec.contextType,
         ...(spec.resultType !== undefined ? { resultType: spec.resultType } : {}),
+        ...(spec.resultChannel !== undefined ? { resultChannelId: spec.resultChannel.channelId } : {}),
       },
     });
+
+    // Host the result channel BEFORE the registration can be acknowledged, so the producer exists
+    // by the time the bridge can hand anyone a PrivateChannel over it. `hostResource` is reused
+    // verbatim rather than reimplemented: a result channel and a channel-backed resource are the
+    // same primitive seen from two protocols, and the demand contract they need is identical
+    // (start on 0→1, stop at →0, one producer however many subscribers). The demand source is the
+    // bus `channel.listeners` count, which for a result channel the BRIDGE authors from the count
+    // of holders that have added a context listener — so an FDC3 subscriber and an MCP subscriber
+    // move the same needle.
+    if (spec.resultChannel !== undefined) {
+      const { channelId, start } = spec.resultChannel;
+      if (this.resultChannelHosts.has(spec.name)) {
+        throw new PlatformError(ErrorCodes.ValidationFailed, `result channel already hosted for tool: ${spec.name}`);
+      }
+      this.resultChannelHosts.set(
+        spec.name,
+        hostResource<unknown>(this.interop.channels, {
+          channelId,
+          // A result channel is a stream, not a readable resource — there is no `resources/read`
+          // that could reach it — but the host serves snapshots unconditionally, so answer null
+          // rather than leave a request topic unhandled and time out anything that finds it.
+          snapshot: () => null,
+          start,
+          logger: this.log,
+        }),
+      );
+    }
     // Canonical form: the spec owns the intent listener too, so `spec.intent` is the ONE
     // place the intent name appears — no `addIntentListener('X', …)` to keep in sync. The
     // listener is wired exactly like a request-tool handler (validate → PlatformError on a
@@ -632,8 +698,21 @@ class PlatformClientImpl implements PlatformClient {
         disposeBus();
         this.nativeIntentWirings.delete(spec.name);
         this.unwireNativeIntent(spec.name);
+        this.disposeResultChannel(spec.name);
       });
     }
+    // A handler-less spec (the app wires its own listener) still owns its result channel, so the
+    // disposer must exist either way — otherwise unregistering that tool would leave a producer
+    // running for a stream the bridge will never hand out again.
+    if (spec.resultChannel !== undefined && !this.toolDisposers.has(spec.name)) {
+      this.toolDisposers.set(spec.name, () => this.disposeResultChannel(spec.name));
+    }
+  }
+
+  /** Stop and forget a tool's result-channel producer (unregister, re-register, or close). */
+  private disposeResultChannel(toolName: string): void {
+    this.resultChannelHosts.get(toolName)?.dispose();
+    this.resultChannelHosts.delete(toolName);
   }
 
   registerRequestTool<In extends z.ZodType = EmptyInput>(spec: RequestToolSpec<In>): void {

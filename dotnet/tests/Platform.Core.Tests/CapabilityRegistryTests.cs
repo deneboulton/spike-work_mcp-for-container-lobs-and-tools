@@ -123,15 +123,66 @@ public class CapabilityRegistryTests
     [Theory]
     [InlineData("channel")]
     [InlineData("channel<fdc3.instrument>")]
-    public void An_intent_binding_declaring_a_channel_result_type_is_refused(string resultType)
+    public void An_intent_binding_may_declare_a_channel_result_type_when_it_names_the_channel(string resultType)
     {
         // FDC3 spells a channel result "channel" or "channel<contextType>"
-        // (spec/fdc3/v2.2.3/website/docs/api/spec.md). The Channel arm of IntentResult is
-        // unimplemented here — a handler returns a context or nothing — so the declaration is
-        // refused at registration rather than accepted and silently unmatchable, which would
-        // leave a desk believing it is discoverable when nothing can ever match it.
+        // (spec/fdc3/v2.2.3/website/docs/api/spec.md). Both are accepted WITH the app-hosted
+        // channel they stream over, because that pairing is what makes the declaration checkable:
+        // the bridge mints the PrivateChannel over that channel, so the handler cannot fail to
+        // return one.
         var registry = NewRegistry();
-        var registration = FxTraderRegistration() with
+
+        var ack = registry.Register(WithStreamTool(resultType, resultChannelId: "fx.quotes"), "session-1");
+
+        Assert.True(ack.Accepted);
+        Assert.True(Assert.Single(ack.Tools).Accepted);
+        Assert.Equal("fx.quotes", Assert.Single(Assert.Single(registry.LiveByApp()).Tools).Binding.ResultChannelId);
+    }
+
+    [Fact]
+    public void A_channel_result_type_without_a_channel_to_stream_over_is_refused()
+    {
+        // The half that would be a claim rather than a capability: a desk advertising
+        // `channel<X>` with nowhere for the stream to come from would be discoverable by a
+        // result-typed findIntent and then answer with a channel nothing ever publishes on.
+        var registry = NewRegistry();
+
+        var ack = registry.Register(WithStreamTool("channel<demo.fx.quote>", resultChannelId: null), "session-1");
+
+        Assert.False(ack.Accepted);
+        Assert.Contains("requires resultChannelId", Assert.Single(ack.Tools).Error);
+        Assert.Empty(Assert.Single(registry.LiveByApp()).Tools);
+    }
+
+    [Fact]
+    public void A_result_channel_without_a_channel_result_type_is_refused()
+    {
+        // And the mirror: a stream nobody will ever be handed. Refusing both directions keeps
+        // "declares a channel result" and "has a channel to serve it from" the same fact.
+        var registry = NewRegistry();
+
+        var ack = registry.Register(WithStreamTool("demo.fx.quote", resultChannelId: "fx.quotes"), "session-1");
+
+        Assert.False(ack.Accepted);
+        Assert.Contains("requires a channel resultType", Assert.Single(ack.Tools).Error);
+    }
+
+    [Fact]
+    public void A_blank_result_type_is_refused_rather_than_read_as_undeclared()
+    {
+        // Empty is not the same as absent: absence means "we do not know what this returns" and is
+        // honoured by excluding the app from result-typed discovery. A blank string is a filled-in
+        // field that says nothing, and reading it as absence would hide the app team's mistake.
+        var registry = NewRegistry();
+
+        var ack = registry.Register(WithStreamTool("   ", resultChannelId: null), "session-1");
+
+        Assert.False(ack.Accepted);
+        Assert.Contains("must not be blank", Assert.Single(ack.Tools).Error);
+    }
+
+    private static CapabilityRegistration WithStreamTool(string? resultType, string? resultChannelId) =>
+        FxTraderRegistration() with
         {
             Tools =
             [
@@ -140,18 +191,17 @@ public class CapabilityRegistryTests
                     Name = "stream-quotes",
                     Description = "x",
                     InputSchema = JsonOf("""{ "type": "object" }"""),
-                    Binding = new ToolBinding { Type = "intent", Intent = "QuoteStream", ContextType = "demo.x", ResultType = resultType },
+                    Binding = new ToolBinding
+                    {
+                        Type = "intent",
+                        Intent = "QuoteStream",
+                        ContextType = "demo.x",
+                        ResultType = resultType,
+                        ResultChannelId = resultChannelId,
+                    },
                 },
             ],
         };
-
-        var ack = registry.Register(registration, "session-1");
-
-        Assert.False(ack.Accepted);
-        Assert.False(Assert.Single(ack.Tools).Accepted);
-        Assert.Contains("channel result types are not supported", Assert.Single(ack.Tools).Error);
-        Assert.Empty(Assert.Single(registry.LiveByApp()).Tools);
-    }
 
     [Fact]
     public void An_intent_binding_may_declare_a_context_type_name_as_its_result_type()

@@ -677,17 +677,53 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
     *"is anyone home"* is `apps`/`launchable`. Docs: PRODUCTION-READINESS (quota section rewritten
     to the end state, verdict table, the two states that stay `ready`), ARCHITECTURE, FDC3-COVERAGE,
     README worked example, FLOWS, SPEC-COVERAGE, APP-TEAMS, PRESENTER.
-- [ ] **5 — Channel intent results (`IntentResult` = Channel)** (Dene, 2026-07-27). Batches 2–3
-  support the `Context` and `void` arms of `IntentResult` and answer a `Channel` result as
-  unsupported. Add the third arm: a handler that returns a **PrivateChannel** as its intent
-  result, delivered over the bridge and demoed both directions. Sits naturally on Stage 4B's
-  PrivateChannel resource lifecycle (`NativeResourceBridge`, demand-driven `start`/stop) — the
-  channel handed back as an `IntentResult` is the same primitive the resource plane already
-  streams over, so this is wiring an existing capability into the intent-result path rather
-  than a new transport. Needs: the `IntentResult` Channel arm on the wire (TS+C#), a bridge↔
-  socket channel bridge for the remote direction, a demo intent that streams via its result
-  channel, and the FDC3-COVERAGE entry flipping Channel results from ❌ to ✅. Update
-  docs/FDC3-COVERAGE.md and the ARCHITECTURE note when it lands.
+- [x] **5 — Channel intent results (`IntentResult` = Channel)** (done 2026-07-30, live-verified —
+  **three of four directions**; the fourth is the open item below). The third arm of
+  `IntentResult`: a handler returns a **PrivateChannel** and a remote agent subscribes and reads a
+  stream, over the same demand-driven primitive the resource plane already uses.
+  The schema drove the design rather than intuition. `IntentResult` is an `anyOf` of three arms,
+  each `additionalProperties: false`, so the arms are **exclusive** — a channel result carries no
+  context. `Channel` is `{id, type}` and nothing else, so a channel crosses a bridge as an id with
+  no route and no owner, which forces the mapping to be bridge-side state — exactly what bridging
+  demands: *"the `AppIdentifier` with `desktopAgent` field MUST be tracked against the private
+  channel's id … retained until the receiving application sends a `disconnect` message"*.
+  `ResultChannelRegistry` is that sentence.
+  Channel messaging rides the **spec's** shapes, not ours. Our own shape exists on
+  `platform/fdc3/remote` because bridging defines no `addIntentListener` and there was nothing to
+  conform to; channel messaging is fully specified, so a private dialect would make every
+  conforming agent unable to speak it. The rule settled: our shape where the spec is silent, the
+  spec's where it is not.
+  **It also settles the debt the `resultType` work left.** That batch refused channel result types
+  at registration as unverifiable claims. The refusal is lifted — but by making the feared thing
+  impossible rather than by trusting apps: a channel result type is registrable only *together
+  with* the app-hosted channel it streams over, and the catalog answers such a raise with a minted
+  PrivateChannel read off the **binding**, so handler code is not on that path and a registered
+  `channel<X>` cannot be dishonoured by it. What is still not guaranteed (that anything is
+  published; that contexts really are `X`) is written down in FDC3-COVERAGE rather than implied.
+  The widening rule that batch deliberately left as dead code is now live and pinned to the spec's
+  conformance table — a `channel` query returns both plain and typed registrations, `channel<X>`
+  returns only the typed one, and widening is one-way.
+  Every ending is an **event, never a timeout**: holder disconnect, holder unsubscribe, either
+  socket closing, and creating-app eviction driven off registry **level** rather than the advisory
+  lifecycle event, so a missed notification cannot strand a channel on a dead instance. Result
+  channels are one-way, and PrivateChannel frames bypass the per-agent quotas on purpose — a
+  "Request only" exchange has no response frame to refuse on, so shedding would be silent data
+  loss; the outbound queue bounds them instead.
+  388 xunit + 1 skipped / 235 vitest + 17 skipped, 0 warnings, typecheck clean. **Live:** an
+  external agent discovers the streaming desk by a widened `channel` query, raises, receives a
+  PrivateChannel and reads quotes off it — with the desk logging *first subscriber; starting
+  producer* and *last subscriber left; stopping producer* around it, which is the demand-driven
+  lifecycle working rather than a stream that merely carried data.
+  *(Deliberately not modelled: `eventListenerAdded`/`Removed`, which only let a DA suppress events
+  nobody listens for — this bridge always forwards. Reversible without a wire change.)*
+- [ ] **A remote agent's result channel is not consumable by a container app.** The last of the
+  four directions. The `channel` arm crosses `platform/fdc3/remote` with golden parity and the
+  bridge records the creating agent, but settling a desk's `getResult()` with a real
+  `PrivateChannel` needs the kernel's interop broker to **front it with a proxy channel** — the
+  same shape of work its proxy *intent listener* already does for the Context arm (Stage 5 batch
+  3d). Left undone rather than half-done because it is OpenFin-only and unprovable headlessly, so
+  it needs a live container run to mean anything. The other three directions (container→remote,
+  remote→remote, container→container) work.
 
 ### Conformance defects found by batch 4b (both fixed)
 

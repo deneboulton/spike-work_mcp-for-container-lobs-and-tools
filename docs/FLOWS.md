@@ -767,6 +767,67 @@ gate 2 the app). Gate 1 also runs on the two paths this diagram does not show �
 to a peer agent, and a container-origin raise leaving for one — where a target's `inputSchema` does
 not exist to consult.
 
+## An intent result that IS a channel (Stage 5 batch 5 — the Channel arm)
+
+What to notice: the raise answers with **`{ channel: { id, type: "private" } }` and nothing else** —
+the schema's arms are exclusive — and that id is the entire handle, because `Channel` is
+`additionalProperties: false`. Everything else lives in the bridge's `ResultChannelRegistry`, which
+is not a convenience but the spec's requirement (*"the `AppIdentifier` with `desktopAgent` field
+MUST be tracked against the private channel's id"*).
+
+Then watch where the two vocabularies meet. Northbound of the bridge it is the spec's own
+`PrivateChannel.*` frames; southbound it is the platform bus's ordinary `channel.listeners` /
+`channel.data` — **the app never learns FDC3 exists**, it just hosts a demand-driven producer, the
+same one a channel-backed resource hosts. The producer starts on the context LISTENER, not on the
+handover: an agent that takes the channel and never subscribes costs the desk nothing.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as External FDC3 agent
+    participant W as /fdc3 (IntentRequestRouter)
+    participant R as ResultChannelRegistry
+    participant C as IntentCatalog
+    participant App as fx-trader (hostResource)
+
+    E->>W: raiseIntentRequest {intent: StreamFxQuotes, context, app}
+    W->>C: RaiseAsync(…)
+    C->>App: intent.raise  (the handler still runs: sets watchPair, returns an ack)
+    App-->>C: {pair, streaming: true}   ← what an MCP tools/call would get
+    Note over C: the ARM comes from the BINDING, not the handler:<br/>resultChannelId is set, so mint instead of wrapping the ack
+    C->>R: MintForContainerApp(app, instance, "fx.quotes", "demo.fx.quote")
+    R-->>C: Channel {id: pc-…, type: private}
+    W->>R: BindHolder(pc-…, session, holder AppIdentifier)
+    W-->>E: raiseIntentResultResponse {intentResult: {channel}}
+    Note over E,App: nothing streams yet — no listener, no demand
+
+    E->>W: PrivateChannel.onAddContextListener {channelId, contextType}
+    W->>R: Route(…)
+    R->>App: channel.listeners {count: 1}
+    Note over App: 0→1 — producer starts
+    loop while listening
+        App->>R: channel.data {pair, bid, ask, mid}
+        Note over R: stamp the `X` of channel<X> when the datum has no `type`
+        R-->>E: PrivateChannel.broadcast {channelId, context{type: demo.fx.quote, …}}
+    end
+
+    E->>W: PrivateChannel.onDisconnect {channelId}
+    W->>R: Route(…)
+    R->>App: channel.listeners {count: 0}
+    Note over App: →0 — producer stops
+    Note over R: holder discarded (the spec's retention rule ends here);<br/>last holder out ⇒ the channel is discarded too
+```
+
+Every ending is an **event**, not a timeout — and the two that are not shown are the ones that
+matter for leaks: the holder's socket closing (`AgentSessionRegistry.RemoveAsync` →
+`DropSession`, in the same teardown that fails its pending requests) and the providing app being
+evicted (reconciled off `ICapabilityRegistry.Changed`, which sends every holder a
+`PrivateChannel.onDisconnect`). Full table: docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
+
+When the CREATOR is another agent rather than a container app, the same registry relays the frames
+to that agent's socket instead of translating them, stamping `meta.source` itself — an agent cannot
+forge another's identity on channel traffic any more than on a request.
+
 ## FDC3 discovery fan-out + forwarded raise (Stage 5 batch 3 — the multi-agent hub)
 
 What to notice: **FDC3 bridging has no `addIntentListener` message** — an agent never declares its

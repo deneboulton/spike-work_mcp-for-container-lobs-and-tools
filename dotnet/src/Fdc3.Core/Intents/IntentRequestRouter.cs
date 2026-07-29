@@ -61,8 +61,16 @@ public sealed class IntentRequestRouter(
     Fdc3BridgeOptions options,
     TimeProvider time,
     ILogger<IntentRequestRouter> log,
-    Fdc3Diagnostics? diagnostics = null) : IIntentRequestRouter
+    Fdc3Diagnostics? diagnostics = null,
+    IResultChannelRegistry? resultChannels = null) : IIntentRequestRouter
 {
+    /// <summary>
+    /// Captured from the primary constructor so the nested <see cref="SocketRelay"/> can reach it: a
+    /// primary-constructor parameter is in scope for instance members but not through a
+    /// <c>router.</c> qualifier from a nested type.
+    /// </summary>
+    private readonly IResultChannelRegistry? _resultChannels = resultChannels;
+
     public bool Handles(string type) => IntentMessageTypes.IsRequest(type);
 
     public ValueTask HandleAsync(AgentSession session, BridgingFrame frame, IAgentPeers peers, CancellationToken ct)
@@ -338,6 +346,11 @@ public sealed class IntentRequestRouter(
         var context = payload.Context.Clone();
         var app = payload.App;
         var targetAgent = app.DesktopAgent;
+        // Who ASKED, as the origin agent disclosed it. `meta.source` is optional on an agentRequest
+        // and only the bridge's stamp of the agent name is trusted, so this is used for one thing:
+        // a result channel's holder identity, which the spec wants as a full AppIdentifier on every
+        // message repeated to it. Absent, the holder is addressed by agent alone.
+        var originApp = AppSourceOf(frame);
 
         // Remote target: a raise pre-targeted at another connected agent is forwarded to it.
         if (targetAgent is not null && !string.Equals(targetAgent, options.ContainerAgentName, StringComparison.Ordinal))
@@ -371,7 +384,7 @@ public sealed class IntentRequestRouter(
                 SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.TargetAppUnavailable, requestUuid, "an agent cannot raise at itself through the bridge");
                 return;
             }
-            var relay = new SocketRelay(this, session, requestUuid);
+            var relay = new SocketRelay(this, session, requestUuid, originApp);
             var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app };
             _ = Task.Run(() => MeasureRaiseAsync(targetAgent, relay, lease,
                 () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct)), CancellationToken.None);
@@ -379,9 +392,9 @@ public sealed class IntentRequestRouter(
         }
 
         // Local (container) target: the batch-2 path, unchanged.
-        var localRelay = new SocketRelay(this, session, requestUuid);
+        var localRelay = new SocketRelay(this, session, requestUuid, originApp);
         _ = Task.Run(() => MeasureRaiseAsync(options.ContainerAgentName, localRelay, lease,
-            () => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, localRelay, ct)), CancellationToken.None);
+            () => RunLocalRaiseAsync(session, requestUuid, payload.Intent, context, app, originApp, localRelay, ct)), CancellationToken.None);
     }
 
     /// <summary>
@@ -420,7 +433,7 @@ public sealed class IntentRequestRouter(
     /// arrive. The agent-origin direction never collapses the two phases: the socket carries both
     /// messages the spec defines, and the origin agent's client is waiting for exactly that.
     /// </summary>
-    private sealed class SocketRelay(IntentRequestRouter router, AgentSession origin, string originUuid) : IRaiseRelay
+    private sealed class SocketRelay(IntentRequestRouter router, AgentSession origin, string originUuid, AppIdentifier? originApp) : IRaiseRelay
     {
         private int _failed;
 
@@ -437,8 +450,38 @@ public sealed class IntentRequestRouter(
         public void Resolution(JsonElement payload, DesktopAgentIdentifier source) =>
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, payload, originUuid, source);
 
-        public void Result(JsonElement payload, DesktopAgentIdentifier source) =>
+        public void Result(JsonElement payload, DesktopAgentIdentifier source)
+        {
+            // A forwarded result may carry the Channel arm, and this is the only moment the bridge
+            // sees both ends of that handover: the peer that created the channel and the agent about
+            // to receive it. Recording it BEFORE the frame goes out is what makes the holder's very
+            // first PrivateChannel frame routable — a channel it learns of and immediately listens on
+            // would otherwise race the bookkeeping.
+            if (router._resultChannels is { } channels && ChannelIdOf(payload) is { } channelId)
+            {
+                channels.RecordAgentCreated(channelId, source.DesktopAgent);
+                channels.BindHolder(channelId, origin, originApp);
+            }
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
+        }
+
+        /// <summary>
+        /// The channel id inside a relayed <c>raiseIntentResultResponse</c> payload
+        /// (<c>{ intentResult: { channel: { id, type } } }</c>), or null for the Context/void arms.
+        /// Read out of the peer's own JSON rather than a bound record: the relay forwards the peer's
+        /// bytes verbatim, and inspecting them must not become a filter that could drop a member we
+        /// do not model.
+        /// </summary>
+        private static string? ChannelIdOf(JsonElement payload) =>
+            payload.ValueKind == JsonValueKind.Object
+            && payload.TryGetProperty("intentResult", out var result)
+            && result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("channel", out var channel)
+            && channel.ValueKind == JsonValueKind.Object
+            && channel.TryGetProperty("id", out var id)
+            && id.ValueKind == JsonValueKind.String
+                ? id.GetString()
+                : null;
 
         public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
         {
@@ -450,7 +493,7 @@ public sealed class IntentRequestRouter(
         }
     }
 
-    private async Task RunLocalRaiseAsync(AgentSession session, string requestUuid, string intent, JsonElement context, AppIdentifier app, SocketRelay relay, CancellationToken ct)
+    private async Task RunLocalRaiseAsync(AgentSession session, string requestUuid, string intent, JsonElement context, AppIdentifier app, AppIdentifier? originApp, SocketRelay relay, CancellationToken ct)
     {
         // Register the inbound leg for as long as the container is handling it: while this raise
         // is in flight, the app answering it may not raise back at the agent that sent it. This is
@@ -471,6 +514,13 @@ public sealed class IntentRequestRouter(
                     {
                         var result = await accepted.Result.ConfigureAwait(false);
                         if (accepted.EarlyResolution is null) SendResolution(session, requestUuid, result.Resolution);
+                        // Bind the holder before the frame leaves, for the same reason the forwarded
+                        // relay does: the channel id is only useful to this agent once the bridge can
+                        // resolve it back to the container app that created it.
+                        if (result.Result.Channel is { } minted)
+                        {
+                            _resultChannels?.BindHolder(minted.Id, session, originApp);
+                        }
                         SendResult(session, requestUuid, result.Result);
                     }
                     catch (Fdc3IntentException ex)
@@ -572,6 +622,27 @@ public sealed class IntentRequestRouter(
     // --- helpers -------------------------------------------------------------
 
     private static DesktopAgentIdentifier Agent(string name) => new() { DesktopAgent = name };
+
+    /// <summary>
+    /// <c>meta.source</c> read as an APP identifier, or null when the agent sent none or sent the
+    /// agent-only form. <c>RequestSource</c> is a <c>oneOf [AppIdentifier, DesktopAgentIdentifier]</c>
+    /// (<c>bridging/common.schema.json</c>), so "no appId" is a legitimate value and not a
+    /// malformation — a Desktop Agent may ask on its own behalf.
+    /// </summary>
+    private static AppIdentifier? AppSourceOf(BridgingFrame frame) =>
+        frame.Meta.TryGetProperty("source", out var source)
+        && source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty("appId", out var appId)
+        && appId.ValueKind == JsonValueKind.String
+        && appId.GetString() is { Length: > 0 } id
+            ? new AppIdentifier
+            {
+                AppId = id,
+                InstanceId = source.TryGetProperty("instanceId", out var inst) && inst.ValueKind == JsonValueKind.String
+                    ? inst.GetString()
+                    : null,
+            }
+            : null;
 
     private static string? RequestUuidOf(BridgingFrame frame) =>
         frame.Meta.TryGetProperty("requestUuid", out var u) && u.ValueKind == JsonValueKind.String && u.GetString() is { Length: > 0 } uuid
