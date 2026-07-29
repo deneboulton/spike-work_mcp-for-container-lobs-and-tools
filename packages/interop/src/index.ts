@@ -1,5 +1,5 @@
 // Core surface
-export { connectInterop, DEFAULT_BUS_URL, type Interop, type InteropOptions } from './interop.js';
+export { connectInterop, DEFAULT_BUS_URL, type Interop, type InteropOptions, type NativeEvents } from './interop.js';
 export { PlatformBus, IGNORE_REQUEST, type BusState, type PlatformBusOptions, type RequestOptions } from './bus/bus.js';
 export { IntentRouter, type IntentHandler, type RaiseIntentOptions } from './router/intents.js';
 export { ChannelClient, type ChannelDataListener, type ListenerCountListener, type SnapshotProvider } from './router/channels.js';
@@ -26,6 +26,12 @@ export {
   type Fdc3IntentMetadata,
   type Fdc3IntentResolution,
 } from './transport/nativeFdc3.js';
+export {
+  interopBrokerChannelName,
+  probeInteropBroker,
+  watchInteropBroker,
+  type BrokerLifecycleHandlers,
+} from './transport/brokerLifecycle.js';
 export { MemoryHub, MemoryTransport } from './transport/memory.js';
 
 // Protocol

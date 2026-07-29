@@ -1727,6 +1727,40 @@ surfaced them live in git history):
   transport can set one from what the runtime told it; every transport strips it again on
   `send`. A validated field would be a claim; an unvalidatable one is a fact.
 
+## The broker is an instance, not an address
+
+`fin.Platform.init` does not install "a broker" in the abstract. It delegates to
+`fin.Interop.init`, whose first act is `Channel.create('interop-broker-' + uuid)`
+(`openfin-adapter/src/api/interop/Factory.js`) — so the container's interop broker **is** an
+IAB channel provider, and every `fin.Interop.connectSync(uuid)` an app makes is a channel
+client of that one provider.
+
+The consequence is the whole design here: an app's handle is bound to the provider
+**instance**, not to the uuid it was addressed by. When the kernel's provider window reloads,
+the old provider dies and a new one takes the same name — and every existing client keeps
+accepting calls while delivering nothing. No handler runs, nothing throws, nothing logs, and a
+`getResult()` simply never settles. It is the least diagnosable failure in the system, and it
+has already been mistaken for a product bug once.
+
+Naming the channel is what makes it tractable, because it turns both halves into facts the
+runtime already publishes rather than inferences:
+
+- **Presence** answers *is a broker already installed?* The kernel probes it before calling
+  `init` and refuses loudly — log, activity feed and an unmissable banner — rather than
+  appearing to succeed. The probe is deliberately **tri-state**: "I could not look" is not
+  "nothing is there", because turning an unreadable runtime into `absent` would reintroduce the
+  silent failure at the exact spot meant to end it.
+- **Creation** is the runtime announcing that every client bound to the previous provider is
+  now bound to a corpse. Apps watch for it and re-attach: new handle, intent listeners and
+  resource planes rewired, the emitter's `rebound` event carrying the replacement.
+
+Two properties of the repair are worth stating because they bound what it promises. It is
+**edge-triggered**, so the rebind ladder is bounded rather than infinite — a provider that
+returns later announces itself again and restarts it. And it is **not instantaneous**: a raise
+issued inside the reconnection window still fails, and fails the old silent way. Measured under
+a real container, delivery resumes about four seconds after the reload. That window is why
+CLAUDE.md still says to prefer a freshly launched container for anything you intend to report.
+
 ## Dev & demo flow
 
 1. `dotnet run --project dotnet/src/McpBridge.Server` — MCP endpoint on

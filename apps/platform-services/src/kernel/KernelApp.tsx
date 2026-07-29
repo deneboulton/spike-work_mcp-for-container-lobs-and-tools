@@ -29,6 +29,10 @@ export function KernelApp(): React.JSX.Element {
   useEffect(() => {
     if (!boot) return;
     const offActivity = boot.kernel.events.on('activity', (a) => pushFeed(a));
+    // The feed is where a human watching the demo looks first, so the broker conflict is stated
+    // there as well as on the banner and in the log — one message, three surfaces, because the
+    // failure it describes is otherwise entirely silent.
+    if (boot.brokerConflict) pushFeed({ at: Date.now(), kind: 'warn', text: boot.brokerConflict });
     const refresh = (): void => setStatus({
       busState: boot.interop.bus.currentState,
       transport: boot.interop.transportName,
@@ -61,6 +65,12 @@ export function KernelApp(): React.JSX.Element {
         <span className="spacer" />
         <span className="note">hidden window in production — visible for the demo</span>
       </header>
+      {boot?.brokerConflict && (
+        <div className="banner bad" role="alert">
+          <strong>Interop broker conflict</strong>
+          <span>{boot.brokerConflict}</span>
+        </div>
+      )}
       <div className="columns">
         <section className="column">
           <div className="panel-head"><h2>Identity</h2></div>

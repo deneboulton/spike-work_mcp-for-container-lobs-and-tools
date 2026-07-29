@@ -6,7 +6,9 @@ import {
   connectInterop,
   createLogger,
   getOpenFin,
+  interopBrokerChannelName,
   isOpenFin,
+  probeInteropBroker,
   resourceStreamChannelId,
   type Fdc3AppIntent,
   type Fdc3AppMetadata,
@@ -37,7 +39,23 @@ export interface KernelBoot {
   interop: Interop;
   kernel: KernelControlPlane;
   directory: AppDirectory | undefined;
+  /**
+   * Set when this window found a broker already installed and refused to install a second one.
+   * The kernel's bus duties are running, but native intent delivery in this container belongs
+   * to a provider that no longer exists, so the message names the only fix: relaunch.
+   */
+  brokerConflict: string | undefined;
 }
+
+/**
+ * What the kernel window says — everywhere it can say it — when it finds the container's interop
+ * broker already installed. One string, so the log line, the activity feed and the banner cannot
+ * drift into three different accounts of the same event.
+ */
+const BROKER_CONFLICT_MESSAGE =
+  'This kernel window was reloaded: the container already has an interop broker installed by the ' +
+  'previous document, and a second one cannot replace it. Native intent delivery is therefore ' +
+  'owned by a provider that no longer exists — RELAUNCH THE CONTAINER; reloading again will not fix it.';
 
 let bootPromise: Promise<KernelBoot> | undefined;
 
@@ -66,14 +84,36 @@ interface FinPlatform {
  * two levels: only under OpenFin at all, and `fin.Platform.init` THROWS when the window is not
  * a platform provider (dev browser, a classic-app manifest), which we catch and log — the
  * kernel's bus-plane duties are unaffected, and apps simply stay on the bus delivery path.
+ *
+ * The refusal below is the interesting one. `fin.Platform.init` delegates to `fin.Interop.init`,
+ * which creates the IAB channel provider `interop-broker-<uuid>` that IS the broker; apps bind
+ * their interop clients to that provider instance. A second document in this window (a reload,
+ * or a runtime-restarted provider) therefore inherits a container whose apps are all bound to a
+ * provider it no longer owns — and every symptom of that is an absence: no handler runs, nothing
+ * is logged, `getResult()` hangs. So the presence of the channel is checked BEFORE init and the
+ * conflict is stated loudly in three places, because the whole defect being fixed is that the
+ * failure said nothing at all.
+ *
+ * Returns the conflict message, or `undefined` when the broker was installed (or when there was
+ * legitimately nothing to install).
  */
-async function installInteropBroker(logger: Logger, hooks: BrokerWiring): Promise<void> {
-  if (!isOpenFin()) return;
+async function installInteropBroker(logger: Logger, hooks: BrokerWiring): Promise<string | undefined> {
+  if (!isOpenFin()) return undefined;
   const fin = getOpenFin() as unknown as Partial<FinPlatform>;
   if (!fin.Platform || typeof fin.Platform.init !== 'function') {
     logger.warn('fin.Platform.init unavailable — native intent brokering disabled');
-    return;
+    return undefined;
   }
+
+  const brokerUuid = selfUuid();
+  // `unknown` (a runtime whose channel list we cannot read) deliberately proceeds: refusing on
+  // "I could not look" would take a working container down, and the init below still fails
+  // audibly if a provider is in fact there.
+  if (brokerUuid && (await probeInteropBroker(brokerUuid, logger)) === 'installed') {
+    logger.error(BROKER_CONFLICT_MESSAGE, { brokerUuid, channel: interopBrokerChannelName(brokerUuid) });
+    return BROKER_CONFLICT_MESSAGE;
+  }
+
   try {
     await fin.Platform.init({
       interopOverride: createKernelInteropOverride({
@@ -82,11 +122,19 @@ async function installInteropBroker(logger: Logger, hooks: BrokerWiring): Promis
       }),
     });
     logger.info('kernel interop broker installed — native intent ingress active');
+    return undefined;
   } catch (err) {
     logger.warn('fin.Platform.init failed (window is not a platform provider) — native intent brokering disabled', {
       err: String(err),
     });
+    return undefined;
   }
+}
+
+/** This window's own uuid — the name the container's interop broker is installed under. */
+function selfUuid(): string | undefined {
+  const me = (getOpenFin() as unknown as { me?: { uuid?: unknown } } | undefined)?.me;
+  return typeof me?.uuid === 'string' && me.uuid.length > 0 ? me.uuid : undefined;
 }
 
 /** The broker hooks this composition root supplies (everything but `onActivity`). */
@@ -177,7 +225,7 @@ async function boot(): Promise<KernelBoot> {
   // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
   // a bare platform's handleFiredIntent is unimplemented, so this is the prerequisite for the
   // native path, but its absence just leaves the bus plane in charge.
-  await installInteropBroker(log, brokerWiring);
+  const brokerConflict = await installInteropBroker(log, brokerWiring);
 
   const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
   bus = interop.bus;
@@ -204,5 +252,5 @@ async function boot(): Promise<KernelBoot> {
   });
   kernel.start();
 
-  return { interop, kernel, directory };
+  return { interop, kernel, directory, brokerConflict };
 }

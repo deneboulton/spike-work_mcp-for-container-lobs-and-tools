@@ -91,7 +91,13 @@ export class InteropRouterCore {
   private readonly launchPollIntervalMs: number;
   private readonly progressThrottleMs: number;
   private readonly progressMaxUpdates: number;
-  private readonly native: NativeFdc3 | undefined;
+  /**
+   * Not readonly: a native handle is bound to one broker installation, so a provider restart
+   * replaces it (see `Interop.native`). The router window's composition root drives that through
+   * {@link rebindNative}; a router still holding the old handle would raise into a channel
+   * nobody serves and every invocation would time out with nothing to read anywhere.
+   */
+  private native: NativeFdc3 | undefined;
   private subscription: Unsubscribe | undefined;
 
   constructor(
@@ -122,6 +128,16 @@ export class InteropRouterCore {
   stop(): void {
     this.subscription?.();
     this.subscription = undefined;
+  }
+
+  /**
+   * Adopt a replacement native fabric after the container's interop broker was reinstalled.
+   * In-flight raises on the old handle are left to their deadlines rather than cancelled: they
+   * are already lost, and a TIMEOUT naming the intent is a better answer than a synthetic one.
+   */
+  rebindNative(native: NativeFdc3): void {
+    this.native = native;
+    this.activity('route', 'native fabric rebound — subsequent raises use the new interop broker');
   }
 
   private async handleRoute(payload: unknown, env: Envelope): Promise<unknown> {

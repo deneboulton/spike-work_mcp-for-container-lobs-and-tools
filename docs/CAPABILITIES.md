@@ -629,6 +629,34 @@ references the OpenTelemetry SDK.
 
 **Proven by** — `packages/interop/test/attestation.test.ts`, `bus.test.ts` (via `MemoryTransport`) — unit.
 
+### Broker lifecycle (`brokerLifecycle`)
+
+`packages/interop/src/transport/brokerLifecycle.ts` — the container's interop broker observed as what it actually is: the IAB channel provider `interop-broker-<uuid>` created by `fin.Interop.init`. It lives beside the transports because it is a fact about the fabric, not about any one consumer, and both the kernel (refusing a second install) and every app (re-attaching) read it.
+
+**Owns**
+
+- `interopBrokerChannelName(brokerUuid)` — the adapter's own name for the broker provider; the single fact everything else here rests on.
+- `probeInteropBroker(brokerUuid)` → `'installed' | 'absent' | 'unknown'` — is a broker already installed.
+- `watchInteropBroker(brokerUuid, { onInstalled, onLost })` → `Unsubscribe` — provider (re)creation and loss, as events.
+
+**Refuses, and how it says so**
+
+- No container, no Channel API, or an enumeration that throws → `'unknown'`, **never** `'absent'`. The tri-state is the guarantee: the one caller is the kernel deciding whether to refuse its own install, and "I could not look" collapsing into "nothing is there" would reintroduce the silent failure this module exists to end.
+- A runtime with no Channel event surface → the watch is **inert**, reported once at info, and the unsubscribe is safe to call. A bus-plane-only app is a normal mode, not an error.
+- A lifecycle event for another channel → ignored silently (matched on `channelName`).
+
+**Does not own**
+
+- Obtaining a handle, or anything FDC3-shaped → `attachNativeFdc3` below.
+- Deciding what to do about a restart → `connectInterop` (re-attach) and the kernel boot (refuse).
+
+**Gaps and deviations**
+
+- Creation is **edge-triggered**: an app that starts while the broker is absent gets no retroactive event, and waits for the next install.
+- The watch cannot distinguish "reloaded" from "restarted by the runtime" — both are one new provider, which is all the repair needs.
+
+**Proven by** — `packages/interop/test/brokerLifecycle.test.ts` (unit; the channel name, the tri-state, name-matched dispatch, inert fallback). The integration itself is only provable in a container — see ARCHITECTURE, "The broker is an instance, not an address".
+
 ### Native FDC3 attach (`attachNativeFdc3`)
 
 `packages/interop/src/transport/nativeFdc3.ts` — the opportunistic handle onto the container's own FDC3 fabric, plus the reserved shapes the native planes ride. It lives in `interop` rather than in `platform` or `kernel` because three consumers need it: the app client (dual-wiring intent listeners), the router (native delivery), and the kernel broker (its own proxy listener).
