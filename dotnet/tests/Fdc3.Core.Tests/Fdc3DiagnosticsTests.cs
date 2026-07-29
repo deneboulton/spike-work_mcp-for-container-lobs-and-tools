@@ -93,13 +93,22 @@ public sealed class Fdc3DiagnosticsTests
         var promptUuid = forwarded.GetProperty("meta").GetProperty("requestUuid").GetString()!;
         await registry.DeliverAsync(prompt, FindIntentResp(promptUuid, "chart-app", "ViewChart"), CancellationToken.None);
 
-        // Wait for the facts this test is about to ASSERT on, not merely for the collated response.
-        // The response reaching the asker and the per-peer measurements being recorded are
-        // different code paths, and the deadline releases them in no guaranteed order — so waiting
-        // only on the response leaves a window where the silent peer's latency has not landed yet,
-        // and the assertions below read a one-entry dictionary. That window is small enough to be
-        // invisible on a warm run and to open on a cold one, which is the worst kind of flake:
-        // it fails once, passes on rerun, and looks like an infrastructure hiccup.
+        // The prompt peer's latency must be RECORDED before the clock moves, and that ordering is
+        // the whole test rather than a detail of it. DeliverAsync returns once the frame is
+        // accepted; the handling that observes the histogram runs on a background task. Advance
+        // first and the fast peer's measurement is taken against a clock that has already jumped
+        // the full budget — it records 1600ms, the assertion below reads "the fast peer was slow",
+        // and the failure describes the opposite of what happened.
+        //
+        // So: wait WITHOUT advancing until the prompt peer has been measured, and only then blow
+        // the deadline for the silent one. Waiting inside the advance loop is not equivalent — its
+        // first iteration moves the clock before testing anything.
+        for (var i = 0; i < 250 && peerLatency.GetMeasurementSnapshot().Count == 0; i++)
+        {
+            await Task.Delay(20);
+        }
+        Assert.Single(peerLatency.GetMeasurementSnapshot());
+
         await AdvanceUntilAsync(time, TimeSpan.FromMilliseconds(1_600),
             () => askerChannel.SentOfType(IntentMessageTypes.FindIntentResponse).Count > 0
                 && peerLatency.GetMeasurementSnapshot().Count >= 2

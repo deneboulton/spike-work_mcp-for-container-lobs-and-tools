@@ -85,7 +85,7 @@ public class AgentSessionRegistryTests
 
         Assert.Equal(AgentConnectionState.Rejected, second.State);
         Assert.Single(channel.SentOfType(ConnectionStepTypes.AuthenticationFailed));
-        Assert.Equal(AgentCloseReason.Unauthorized, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.Unauthorized, await channel.WaitForCloseAsync());
         Assert.Single(registry.Connected);
     }
 
@@ -255,7 +255,7 @@ public class AgentSessionRegistryTests
         var failed = Assert.Single(channel.SentOfType(ConnectionStepTypes.AuthenticationFailed));
         Assert.Equal("req-1", failed.GetProperty("meta").GetProperty("requestUuid").GetString());
         Assert.Equal(AgentConnectionState.Rejected, session.State);
-        Assert.Equal(AgentCloseReason.Unauthorized, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.Unauthorized, await channel.WaitForCloseAsync());
         Assert.Empty(registry.Connected);
     }
 
@@ -289,7 +289,7 @@ public class AgentSessionRegistryTests
         var outcome = await registry.DeliverAsync(session, Frames.Utf8("{ this is not json"), CancellationToken.None);
 
         Assert.Equal(AgentFrameOutcome.Closed, outcome);
-        Assert.Equal(AgentCloseReason.ProtocolError, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.ProtocolError, await channel.WaitForCloseAsync());
         Assert.Empty(registry.Connected);
     }
 
@@ -304,7 +304,7 @@ public class AgentSessionRegistryTests
         var outcome = await registry.DeliverAsync(session, Frames.Handshake(new string('a', 400)), CancellationToken.None);
 
         Assert.Equal(AgentFrameOutcome.Closed, outcome);
-        Assert.Equal(AgentCloseReason.FrameTooLarge, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.FrameTooLarge, await channel.WaitForCloseAsync());
     }
 
     [Fact]
@@ -320,7 +320,7 @@ public class AgentSessionRegistryTests
             CancellationToken.None);
 
         Assert.Equal(AgentFrameOutcome.Closed, outcome);
-        Assert.Equal(AgentCloseReason.ProtocolError, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.ProtocolError, await channel.WaitForCloseAsync());
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public class AgentSessionRegistryTests
         // An accepted socket that never handshakes is a free slot held by anyone who can open
         // a TCP connection. The spec bounds neither step, so we do.
         Assert.Equal(AgentConnectionState.Rejected, session.State);
-        Assert.Equal(AgentCloseReason.ProtocolError, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.ProtocolError, await channel.WaitForCloseAsync());
     }
 
     [Fact]
@@ -406,7 +406,7 @@ public class AgentSessionRegistryTests
         await registry.SweepAsync(CancellationToken.None);
 
         Assert.Equal(AgentConnectionState.Closed, session.State);
-        Assert.Equal(AgentCloseReason.Unresponsive, channel.ClosedWith);
+        Assert.Equal(AgentCloseReason.Unresponsive, await channel.WaitForCloseAsync());
         var eviction = await witness.WaitForAgentUpdateAsync("removeAgent", "acme");
         Assert.Equal("acme", eviction.GetProperty("payload").GetProperty("removeAgent").GetString());
     }
@@ -478,8 +478,8 @@ public class AgentSessionRegistryTests
         Assert.Empty(registry.Connected);
         Assert.Equal(AgentConnectionState.Closed, alpha.State);
         Assert.Equal(AgentConnectionState.Closed, beta.State);
-        Assert.Equal(AgentCloseReason.Normal, alphaChannel.ClosedWith);
-        Assert.Equal(AgentCloseReason.Normal, betaChannel.ClosedWith);
+        Assert.Equal(AgentCloseReason.Normal, await alphaChannel.WaitForCloseAsync());
+        Assert.Equal(AgentCloseReason.Normal, await betaChannel.WaitForCloseAsync());
     }
 
     [Fact]
