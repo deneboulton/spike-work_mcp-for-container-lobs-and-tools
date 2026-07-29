@@ -151,7 +151,7 @@ describe('kernel broker: raising at another Desktop Agent', () => {
     const result: any = await broker.handleFiredIntent(
       {
         name: 'ViewChart',
-        context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
         metadata: { target: { appId: 'blotter', desktopAgent: 'zenith' } },
       },
       { uuid: 'interop-router', name: 'fx-trader' },
@@ -305,7 +305,7 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     const container = installFakeContainer();
     const broker = await remoteBroker([chartResult('shown')]);
 
-    const context = { type: 'fdc3.instrument', ticker: 'AAPL' };
+    const context = { type: 'fdc3.instrument', id: { ticker: 'AAPL' } };
     const resolution = await raise(broker, context);
 
     // The raise IS targeted now — at the kernel window, whose listener stands in for the remote app.
@@ -314,7 +314,7 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     // The desk's own context reaches the listener intact; the token rides a COPY, so the object
     // the desk still holds never grows a field it did not write.
     expect(stampedContext(broker)).toMatchObject(context);
-    expect(Object.keys(context)).toEqual(['type', 'ticker']);
+    expect(Object.keys(context)).toEqual(['type', 'id']);
     expect(resolution.source).toEqual(remoteApp('blotter', 'zenith'));
 
     // What the runtime does next: deliver to the local listener and settle getResult() from what
@@ -326,8 +326,8 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     const container = installFakeContainer();
     const broker = await remoteBroker([chartResult('first'), chartResult('second')]);
 
-    await raise(broker, { type: 'fdc3.instrument', ticker: 'AAPL' });
-    await raise(broker, { type: 'fdc3.instrument', ticker: 'MSFT' });
+    await raise(broker, { type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
+    await raise(broker, { type: 'fdc3.instrument', id: { ticker: 'MSFT' } });
 
     // Two raises, ONE listener: the listener is a resource keyed on the intent name, and the two
     // deliveries are told apart by the token stamped on each context — never by the intent name,
@@ -371,11 +371,11 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     const container = installFakeContainer({ handleReadyAfter: 1 });
     const broker = await remoteBroker([chartResult('shown')]);
 
-    await raise(broker, { type: 'fdc3.instrument', ticker: 'AAPL' });
+    await raise(broker, { type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
     expect(broker.targets).toHaveLength(0); // degraded: the raise still resolved, getResult() cannot
     expect(container.connects).toBe(1);
 
-    await raise(broker, { type: 'fdc3.instrument', ticker: 'MSFT' });
+    await raise(broker, { type: 'fdc3.instrument', id: { ticker: 'MSFT' } });
 
     // The retry happened — a memoised failure would have left this at one connect and no target.
     expect(container.connects).toBe(2);

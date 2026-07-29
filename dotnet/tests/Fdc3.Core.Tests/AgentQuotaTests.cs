@@ -141,7 +141,7 @@ public sealed class AgentQuotaTests
     private static AgentSessionRegistry Build(Fdc3BridgeOptions options, IIntentCatalog catalog)
     {
         var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
-        var router = new IntentRequestRouter(catalog, broker, new RaiseLoopGuard(), options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        var router = new IntentRequestRouter(catalog, broker, new RaiseLoopGuard(), Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
     }
 

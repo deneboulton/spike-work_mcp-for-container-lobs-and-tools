@@ -33,14 +33,20 @@ public sealed class RemoteIntentTests
         var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs, MaxRemoteHops = maxHops };
         var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
         var guard = new RaiseLoopGuard();
-        var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
-        var gateway = new RemoteIntentGateway(broker, registry, guard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance);
+        var gateway = new RemoteIntentGateway(broker, registry, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance);
         return new Harness(registry, gateway, guard);
     }
 
+    /// <summary>
+    /// A spec-valid <c>fdc3.instrument</c>: identifiers live under <c>id</c>, which
+    /// instrument.schema.json makes REQUIRED. A bare <c>ticker</c> at the top level is the
+    /// mistake the standard-context gate exists to catch, so a fixture written that way would
+    /// now be refused before it reached any of the routing rules under test here.
+    /// </summary>
     private static JsonElement Context(string type) =>
-        JsonDocument.Parse($$"""{ "type": "{{type}}", "ticker": "AAPL" }""").RootElement.Clone();
+        JsonDocument.Parse($$"""{ "type": "{{type}}", "id": { "ticker": "AAPL" } }""").RootElement.Clone();
 
     private static ReadOnlyMemory<byte> FindIntentResp(string uuid, string appId, string agent, string intent) => Frames.Utf8($$"""
         { "type": "findIntentResponse",
@@ -227,6 +233,54 @@ public sealed class RemoteIntentTests
         Assert.Equal("fdc3.chart", response.Result!.Context!.Value.GetProperty("type").GetString());
         Assert.Null(response.Error);
         Assert.Equal("zenith", response.Source!.DesktopAgent);
+    }
+
+    /// <summary>
+    /// The container is not a privileged origin: a desk's raise meets the same standard-context
+    /// gate an external agent's does, and it meets it before any peer is contacted — the desk
+    /// that built the context is a better place to learn it is malformed than two hops away.
+    /// </summary>
+    [Fact]
+    public async Task A_container_origin_raise_is_held_to_the_standard_context_schema_too()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            // instrument.schema.json requires `id`; a bare top-level ticker is not one.
+            Context = JsonDocument.Parse("""{ "type": "fdc3.instrument", "ticker": "AAPL" }""").RootElement.Clone(),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+        }, CancellationToken.None);
+
+        Assert.Equal(ResolveError.MalformedContext, response.Error);
+        Assert.Equal(RemoteRaisePhase.Resolution, response.ErrorPhase);
+        Assert.Empty(targetCh.SentOfType(IntentMessageTypes.RaiseIntentRequest));
+    }
+
+    /// <summary>
+    /// The other half of the same rule, and the one that would break real desks if it went the
+    /// other way: the container's own `demo.*` vocabulary has no standard schema, degrades to the
+    /// base context schema, and passes through untouched.
+    /// </summary>
+    [Fact]
+    public async Task A_container_origin_raise_carrying_a_non_standard_type_is_forwarded()
+    {
+        var h = Build();
+        await using var registry = h.Registry;
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        _ = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "CreateFxOrder",
+            Context = JsonDocument.Parse("""{ "type": "demo.fx.order", "pair": "EURUSD", "side": "BUY" }""").RootElement.Clone(),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+        }, CancellationToken.None);
+
+        var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        Assert.Equal("demo.fx.order", forwarded.GetProperty("payload").GetProperty("context").GetProperty("type").GetString());
     }
 
     [Fact]

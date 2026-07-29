@@ -196,7 +196,13 @@ client.registerIntentTool({
 ```
 
 - **`intent` + `contextType`**: the bridge raises `intent`, stamping the arguments with
-  `contextType` as the FDC3 `type` discriminator.
+  `contextType` as the FDC3 `type` discriminator. If you name a **standard** FDC3 type
+  (`fdc3.instrument`, `fdc3.contact`, …), an inbound FDC3 raise's context is checked against that
+  type's schema before it reaches you, so your `input` schema must accommodate the standard shape —
+  an `fdc3.instrument` carries its identifiers under `id`, not at the top level. Your own namespaced
+  types (`demo.fx.order`, `gallery.banner`) have no standard schema and are checked only for being
+  an object with a non-empty `type`; either way extra fields are always allowed, because FDC3's base
+  context is `"additionalProperties": true`.
 - **`resultType`** (optional): the FDC3 type your handler answers WITH — *"The type of output
   returned for any intent specified during resolution"* (FDC3 `api.schema.json`). It is what
   the platform puts on your app's `AppMetadata` and what a caller's

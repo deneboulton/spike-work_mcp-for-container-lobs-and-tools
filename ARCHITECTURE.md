@@ -681,6 +681,65 @@ app's `findIntent`. A container app and an external agent asking the same questi
 desks must get the same answer, or "you cannot tell which plane you are on" stops being true for
 discovery.
 
+### A context is judged by the standard's own schemas, and leniently
+
+A raise carries a context, and until now the only real gate on it was the *target's* registered
+`inputSchema`. That is sound for a container app and vacuous for the two cases that matter most: a
+raise forwarded to a peer agent, and one the container sends outward. Bridging has **no
+`addIntentListener`** — an agent never declares its apps to a bridge — so a remote app's schema is
+not something we could consult even in principle. What is left is the vocabulary both sides already
+share, and the spec asks for exactly that: *"Where this contract is enforceable by schema (for
+example, return object types), the FDC3 API implementation SHOULD enforce compliance and return an
+error if the interface is not met"* (`api/spec.md`).
+
+**The check is the vendored files, not a transcription of them.** `ContextSchemaCatalog` loads the
+standard context schemas out of `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` and
+evaluates against them through `SchemaCheck` — the same evaluator and the same five-violation
+failure vocabulary the MCP surface uses for tool arguments, so a rejection reads the same whichever
+contract broke. They are **embedded resources**, taken straight from the spec tree by the csproj
+rather than copied into the project: the vendored tree stays the single source, and "deployed
+without its schemas" stops being representable — the resources are inside `Fdc3.Core.dll` or the
+build never saw them, with no working directory or publish profile in between. A build glob that
+matched nothing would still yield a valid assembly, so the catalog refuses to construct without
+them and `AddFdc3Surface` builds one eagerly at registration. **Silently validating nothing is the
+one outcome worse than refusing to start**, because every raise would then be waved through by a
+bridge whose docs still claim the check. `api.schema.json` is embedded alongside for a mechanical
+reason: `action.schema.json` references `../api/api.schema.json#/definitions/AppIdentifier`, and
+JsonSchema.Net resolves references while *building* a schema, so its absence is not a narrower
+check but a catalog that will not construct. That eager resolution also dictates the loading shape —
+documents are built on demand through the registry's `Fetch` hook, which resolves out of the
+embedded set and **refuses to fetch anything else**. Every `$id` in the set is a live URL on
+fdc3.finos.org, and the failure being designed away is a missing document quietly becoming a network
+call that validates a raise against whatever the website serves today.
+
+**Leniency is the load-bearing half, and it is the spec's, not a concession.** The base context is
+`"additionalProperties": true`, and the standard is explicit that derived types "define the minimum
+set of fields a context data object of a particular type can be expected to have, but this can
+always be extended with custom fields as appropriate" (`context/spec.md`). So the gate is a floor:
+an `fdc3.instrument` carrying a desk's own annotations passes, and a validator that rejected it
+would break traffic the standard blesses. In the same spirit an **unknown `type` is not an error** —
+the vocabulary is open by design ("For non-standard types… the convention is to prefix them with an
+organization-specific namespace, e.g. `blackrock.fund`") and this container's own desks trade in
+`demo.fx.order` and `gallery.banner`. An unrecognised type degrades to the base schema, which is
+why turning this on was a no-op for every desk in the repo.
+
+**Both origins are gated, and so both gates need to be distinguishable.** A container app's raise
+meets the same rule an external agent's does — consistency is the argument, and the outbound
+direction sharpens it: catching a malformed `fdc3.instrument` at the desk that built it beats a
+peer's refusal relayed back two hops later. Where a container app *is* the target, the two gates
+now stack, and their order is deliberate: the standard-context check is a fact about the **context**
+(is this a well-formed `fdc3.instrument`?), needs no target, and gives the same verdict for every
+candidate, so it runs first; the registered `inputSchema` is a fact about the **app** (does this desk
+accept it?). FDC3 gives both the same error literal — `ResolveError.MalformedContext` is its only
+member for an unusable context — so the distinction lives where it can: gate 1's detail names the
+standard schema, gate 2's names the app, and the log carries both.
+
+One boundary is deliberate. **Results are not gated.** An intent result is the app's own structured
+domain output, delivered as `IntentResult.context` as-is precisely so no desk has to reshape its
+output into a formally-typed FDC3 context; validating results against the standard schemas would
+revoke that, and the contract that *does* govern a result — the registered `outputSchema` — is
+already enforced on the MCP leg.
+
 ### The container as an asker, and the seam that made it possible (Stage 5 batch 3c)
 
 Batch 3 made the bridge a hub that can *initiate* requests to agents; 3c makes the **container**

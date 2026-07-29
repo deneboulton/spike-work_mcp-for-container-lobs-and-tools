@@ -75,8 +75,11 @@ suite('the container asks the bridge about apps it cannot see', () => {
           },
         ],
         onRaise: ({ context }) => {
-          if (context.ticker === 'BOOM') throw new Error('chart engine exploded');
-          return { type: 'fdc3.chart', status: 'shown', ticker: context.ticker };
+          // Identifiers live under the required `id` map of an `fdc3.instrument`
+          // (instrument.schema.json) — the shape the bridge's standard-context gate enforces.
+          const ticker = String((context.id as Record<string, unknown> | undefined)?.ticker);
+          if (ticker === 'BOOM') throw new Error('chart engine exploded');
+          return { type: 'fdc3.chart', status: 'shown', ticker };
         },
       },
     });
@@ -94,7 +97,7 @@ suite('the container asks the bridge about apps it cannot see', () => {
       await ask({
         type: 'fdc3.remote.findIntent',
         intent: 'ViewChart',
-        context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       }),
     );
     const app = response.appIntent.apps.find((a) => a.appId === 'zenith-charts');
@@ -108,7 +111,7 @@ suite('the container asks the bridge about apps it cannot see', () => {
     const response = RemoteFindIntentsByContextResponseSchema.parse(
       await ask({
         type: 'fdc3.remote.findIntentsByContext',
-        context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       }),
     );
     expect(response.appIntents.some((ai) => ai.intent.name === 'ViewChart')).toBe(true);
@@ -119,7 +122,7 @@ suite('the container asks the bridge about apps it cannot see', () => {
       await ask({
         type: 'fdc3.remote.raiseIntent',
         intent: 'ViewChart',
-        context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
         app: { appId: 'zenith-charts', instanceId: 'chart-1', desktopAgent: provider.assignedName },
         source: { appId: 'fx-trader', instanceId: 'inst-1' },
       }),
@@ -136,7 +139,7 @@ suite('the container asks the bridge about apps it cannot see', () => {
       await ask({
         type: 'fdc3.remote.raiseIntent',
         intent: 'ViewChart',
-        context: { type: 'fdc3.instrument', ticker: 'BOOM' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'BOOM' } },
         app: { appId: 'zenith-charts', instanceId: 'chart-1', desktopAgent: provider.assignedName },
       }),
     );
@@ -151,7 +154,7 @@ suite('the container asks the bridge about apps it cannot see', () => {
       await ask({
         type: 'fdc3.remote.raiseIntent',
         intent: 'ViewChart',
-        context: { type: 'fdc3.instrument', ticker: 'AAPL' },
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
         app: { appId: 'ghost', desktopAgent: 'nobody-here' },
       }),
     );

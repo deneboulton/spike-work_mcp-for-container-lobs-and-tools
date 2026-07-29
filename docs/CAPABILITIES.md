@@ -48,6 +48,7 @@ the same rule the audience docs already follow.
 | Provider resolution verdicts (ambiguous, target not found) | `Platform.Core` (`ProviderResolver`) |
 | Ambiguity *policy* and the `targetAppId` convention | `Mcp.Core` (`ToolCatalog`) |
 | JSON Schema validation of arguments and results | `Platform.Core` (`SchemaCheck`) |
+| The FDC3 standard context schemas, and validating a context against them | `Fdc3.Core` (`ContextSchemaCatalog`) |
 | Invocation delivery, and the only thing topology changes | `Platform.Core` (`IInvocationDispatcher`) |
 | MCP tasks, retention, deferred results | `Mcp.Core` (`TaskStore`) |
 | Resource templates and the spec-fixed 100-value completion cap | `Mcp.Core` (`ResourceTemplateCatalog`) |
@@ -97,7 +98,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - `CapabilityRegistry` (`ICapabilityRegistry`) — live registrations keyed by `instanceId`; per-item validation, idempotent upsert, `Changed`/`Lifecycle` events, TTL `Sweep`, `LiveByApp()` (newest instance per appId wins)
 - `LaunchDirectory` (`ILaunchDirectory`) — launchable *hints* (`LaunchableApp`: appId, title, intents, icons) pushed by `kernel.registry`. Deliberately a separate store from the registry: hints, never contracts
 - `ProviderResolver` (`IProviderResolver`) — the routing rules: `Groups()` (capability name → live providers ordered by appId + latents), and `Resolve(name, arguments, targetAppId)` returning the closed `ProviderResolution` hierarchy (`Resolved`, `Ambiguous`, `NotFound`, `TargetNotFound`, `ValidationFailed`)
-- `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations
+- `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations. Two overloads: a `JsonElement` schema (parsed per call, for a schema an app registered) and an already-built `JsonSchema` with optional `EvaluationOptions`, for a fixed schema set whose documents `$ref` each other — that second form is how a front end validates against a *standard* vocabulary without a second evaluator or a second style of violation message. It names no protocol either way
 - `IInvocationDispatcher` + `ResolvedInvocation` — the delivery seam; `DirectInvocationDispatcher` (app-direct) and `KernelIngressDispatcher` (kernel, deadline + 500ms `OuterGrace`)
 - `ControlPlane` (`IControlPlane`) — registration/heartbeat/unregister/`task.complete`/`kernel.registry` handling, `bridge.hello` announcement, `bridge.resync` for unknown heartbeats, and the app-direct↔kernel trust rule
 - `ResourceCoordinator` (`IResourceCoordinator`) — MCP resource semantics over channels: subscriber sets per channel, `channel.listeners` publishing, `channel.data` caching, `channel.snapshot` reads with cache fallback, provider-loss reconciliation, `DropSession`
@@ -124,7 +125,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - Malformed `capabilities.register` payload → `PlatformBusException(PROTOCOL_ERROR, "malformed capabilities.register payload")`
 - Malformed `sampling.createMessage` / empty messages → `PlatformBusException(PROTOCOL_ERROR, "malformed sampling.createMessage payload")`
 - Sampling with no capable client → `PlatformBusException(NO_HANDLER, "no connected agent client supports sampling — …")`; sampling past `SamplingTimeoutMs` → `TIMEOUT`
-- Arguments failing the provider's registered `inputSchema` → `ProviderResolution.ValidationFailed(detail)`, detail capped at five violations (or the literal `"does not match the registered schema"` when the evaluator produced no per-node errors); an unusable registered schema → `"registered schema is unusable: …"`
+- Arguments failing the provider's registered `inputSchema` → `ProviderResolution.ValidationFailed(detail)`, detail capped at five violations (or the literal `"does not match the schema"` when the evaluator produced no per-node errors); an unusable registered schema → `"registered schema is unusable: …"`
 - Several candidates and no `targetAppId` → `ProviderResolution.Ambiguous`; a named target that is neither live nor launchable → `TargetNotFound` **with** the candidate list
 - Intent dispatch to a launch target under app-direct → `PlatformBusException(NO_HANDLER, "'<app>' is not running, and launching apps requires the kernel topology")`
 - Any binding type other than `intent`/`request` at dispatch → `PlatformBusException(INTERNAL, "unsupported binding '<x>'")`
@@ -307,8 +308,8 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 
 `dotnet/src/Fdc3.Core` — the FDC3 Desktop Agent Bridging projection: the connection state machine,
 agent naming, per-agent quotas, the spec-shaped records, the frame codec, the error vocabulary, the
-intent catalog and router, the peer broker, the loop guard, and the container-origin remote-intent
-path. It references `Platform.Core` and **only** `Platform.Core` — the sibling of `Mcp.Core`, never a
+standard context schemas, the intent catalog and router, the peer broker, the loop guard, and the
+container-origin remote-intent path. It references `Platform.Core` and **only** `Platform.Core` — the sibling of `Mcp.Core`, never a
 consumer of it. Bridging is `@experimental`, so every spec-shaped type lives inside this assembly and
 nothing outside may depend on a bridging message shape.
 
@@ -327,7 +328,8 @@ nothing outside may depend on a bridging message shape.
 - `ResolveError` / `ResultError` / `BridgingError` — the literal constants; `Fdc3ErrorMap` — the **phase-split** mapping from a `ProviderResolution` or a `PlatformBusException` to a literal
 - Spec-shaped records: `ConnectionStepTypes` + `HelloMessage`/`HandshakeMessage`/`AuthenticationFailedMessage`/`ConnectedAgentsUpdateMessage`; `AgentRequestMessage`/`BridgeRequestMessage`/`AgentResponseMessage`/`BridgeResponseMessage`/`AgentErrorResponseMessage`/`BridgeErrorResponseMessage` and their metas; `AppIdentifier`, `DesktopAgentIdentifier`, `BridgeParticipantIdentifier`, `DesktopAgentImplementationMetadata`; `IntentMessageTypes`, `AppIntent`, `AppMetadata`, `IntentMetadata`, `IntentResolution`, `IntentResult`
 - `ChannelsState.Snapshot` — step 5's merge ("existing state takes precedence"; unknown context types appended, never reordered) and step 7's discard when the last agent leaves
-- `IntentCatalog` (`IIntentCatalog`) — the FDC3 projection over the same `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses: `FindIntent`, `FindIntentsByContext`, `RaiseAsync` returning `RaiseOutcome.Accepted`/`Failed`. The `type`-strip-then-restamp symmetry that makes an FDC3 raise byte-identical to an MCP `tools/call`
+- `ContextSchemaCatalog` — the FDC3 **standard context schemas**, embedded from `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` (plus `api/api.schema.json`, which `action.schema.json` references) and evaluated through `Platform.Core`'s `SchemaCheck`. `Validate(context)` → null or a detail; `IsStandardType`; `StandardTypes`. Cross-file `$ref`s resolve out of a **private** registry whose `Fetch` refuses the network, and the constructor **throws** if the resources are absent, so `AddFdc3Surface`'s eager construction makes a schema-less deployment a startup failure rather than a silent no-op
+- `IntentCatalog` (`IIntentCatalog`) — the FDC3 projection over the same `IProviderResolver` + `IInvocationDispatcher` the MCP surface uses: `FindIntent`, `FindIntentsByContext`, `RaiseAsync` returning `RaiseOutcome.Accepted`/`Failed`. The `type`-strip-then-restamp symmetry that makes an FDC3 raise byte-identical to an MCP `tools/call`, and the two ordered context gates (standard schema, then the target's `inputSchema`)
 - `IntentRequestRouter` (`IIntentRequestRouter`) — the socket-origin wire face: quota admission, clone-then-background, local raise vs. forward, `SocketRelay` writing both spec phases back down the origin socket, `SendCollated`/`SendRaw`/`SendError`
 - `PeerIntentBroker` (`IPeerIntentBroker`) + `PeerAsk` + `IRaiseRelay` + `IntentCollation` — one fan-out and one forwarded-raise implementation shared by both origins; `Stamp` (the bridge, not the peer, adds `desktopAgent`)
 - `RaiseLoopGuard` (`IRaiseLoopGuard`) — the in-process re-entrancy guard keyed on the **(agent, app) pair**, counted so concurrent raises of the same pair do not clear each other
@@ -353,7 +355,8 @@ nothing outside may depend on a bridging message shape.
 - Quota exceeded → `bridgeErrorResponse` on the matching response type quoting the `requestUuid`, carrying `ResolveError.ResolverUnavailable`; the agent stays connected. **With no `requestUuid` there is nowhere to answer, so the request is silently dropped** (still counted)
 - Malformed `findIntentRequest` / `findIntentsByContextRequest` / `raiseIntentRequest` (including a missing `app.appId`) → `BridgingError.MalformedMessage` on the matching response type
 - Context that is not an object with a non-empty string `type` → `ResolveError.MalformedContext`
-- No app registers the intent → `ResolveError.NoAppsFound`; the intent exists but not at the named app → `ResolveError.TargetAppUnavailable`; arguments failing the target's `inputSchema` → `ResolveError.MalformedContext`
+- A context whose `type` names a **standard** FDC3 type and does not satisfy that type's schema (e.g. an `fdc3.instrument` with no `id`) → `ResolveError.MalformedContext`, detail `"not a valid \`fdc3.instrument\`: …"`. Applied on **every** raise origin — container-targeted, forwarded to a peer, and container-origin outbound. An **unknown** type is not an error: it degrades to the base `context.schema.json`, and **extra fields are always accepted** (the base context is `"additionalProperties": true`). Results are not validated against these schemas at all
+- No app registers the intent → `ResolveError.NoAppsFound`; the intent exists but not at the named app → `ResolveError.TargetAppUnavailable`; arguments failing the target's `inputSchema` → `ResolveError.MalformedContext`, detail `"'<appId>' does not accept this context: …"` — the same literal as the standard-context refusal above, told apart by that detail
 - Dispatch failures, phase-split: `HANDLER_ERROR` → `ResultError.IntentHandlerRejected`; `TIMEOUT` → `ResolveError.IntentDeliveryFailed` before resolution, `ResultError.NoResultReturned` after; `NO_HANDLER` → `IntentDeliveryFailed`; `DISCONNECTED` → `TargetInstanceUnavailable` / `NoResultReturned`; `UNAUTHORIZED` → `IntentDeliveryFailed` (the open case)
 - A raise naming an unknown `desktopAgent` → `ResolveError.DesktopAgentNotFound`; an agent raising at itself through the bridge → `ResolveError.TargetAppUnavailable`, `"an agent cannot raise at itself through the bridge"`
 - Container-origin raise naming no agent or the container's own → `ResolveError.TargetAppUnavailable`; route at `MaxRemoteHops` or a target already on the route → `ResolveError.IntentDeliveryFailed`; a raise that would re-enter an in-flight inbound raise → `IntentDeliveryFailed`, `"… refusing to close the loop"`
@@ -384,12 +387,13 @@ nothing outside may depend on a bridging message shape.
 - `route`-based loop protection cannot cross a socket (bridging frames are spec-fixed), so a cycle through two cooperating peer agents is bounded only by the per-agent quotas, not detected
 - Result-typed discovery sees only what is **running**: a launchable latent is a directory entry with no binding, so it can declare no result type and is excluded. A cold app that would have answered is therefore invisible to a caller who filters by result type
 - The spec's `channel` widening rule is unimplemented (see the refusals above); it becomes required with the `Channel` result arm
-- Standard-context per-type validation is not implemented — only the base `context.schema.json` rule plus the target's own `inputSchema`, which does nothing for a raise aimed at a remote app
+- Standard-context validation is a **floor, not a ceiling**, and deliberately so: it enforces required members and declared types, and by the standard's own `"additionalProperties": true` it can never reject an unrecognised field. A context that is well-formed but semantically wrong for the receiving app is the app's problem, not the bridge's
+- Context validation covers **raises only**. `findIntent`/`findIntentsByContext` read a context's `type` for filtering and do not validate it — the spec's filter is by type name — and intent *results* are not validated against the standard schemas either
 - `AgentNames.QualifyRemoteAppId` / `IsRemote` exist and are tested but are **not called from production code** — remote apps never enter the registry, so the namespacing is a latent guard rather than an active one
 - Unknown fields on an inbound frame are tolerated but never round-tripped: the bridge re-emits only what it models
 - `Fdc3Diagnostics` tags most instruments with the agent name, whose value set is unbounded; `requests.rejected` deliberately omits it for that reason
 
-**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
+**Proven by** — `dotnet/tests/Fdc3.Core.Tests` (`AgentSessionRegistryTests`, `AgentNamesTests`, `AgentQuotaTests`, `BridgingFrameCodecTests`, `ChannelsStateTests`, `ContextSchemaCatalogTests` (evaluated against the real vendored files, including a `$ref`-crossing type), `IntentCatalogTests`, `IntentFanoutTests`, `RemoteIntentTests`, `IntentWireGoldenTests` and `RemoteIntentWireGoldenTests` — golden JSON shared with the TypeScript reference agent — `Fdc3ErrorLiteralParityTests`, which re-derives the 24-member union from the vendored `api.schema.json` at run time, and `Fdc3DiagnosticsTests`), a project with a single project reference for the same reason `Platform.Core.Tests` has one.
 
 ### Fdc3.Server
 
@@ -401,7 +405,7 @@ transport-shaped is pushed up here.
 
 **Owns**
 
-- `AddFdc3Surface()` — binds `Fdc3BridgeOptions` with `ValidateDataAnnotations().ValidateOnStart()`, registers `Fdc3Diagnostics`, `IAgentAuthenticator`, `IIntentCatalog`, `IPeerIntentBroker`, `IRaiseLoopGuard`, `IIntentRequestRouter`, `AgentSessionRegistry` behind both `IAgentSessionRegistry` and `IAgentPeers`, `IRemoteIntentGateway`, `IRemoteIntentCoordinator`, `Fdc3SocketHandler`, and the two hosted services
+- `AddFdc3Surface()` — binds `Fdc3BridgeOptions` with `ValidateDataAnnotations().ValidateOnStart()`, registers `Fdc3Diagnostics`, `IAgentAuthenticator`, an **eagerly-constructed** `ContextSchemaCatalog` (so absent standard-context schemas fail the host at startup rather than per raise), `IIntentCatalog`, `IPeerIntentBroker`, `IRaiseLoopGuard`, `IIntentRequestRouter`, `AgentSessionRegistry` behind both `IAgentSessionRegistry` and `IAgentPeers`, `IRemoteIntentGateway`, `IRemoteIntentCoordinator`, `Fdc3SocketHandler`, and the two hosted services
 - `Fdc3ProtocolSurface` — maps `/fdc3` **only when `Fdc3:Enabled`**; contributes `fdc3Agents` (name, state, lastSeen per agent) and `fdc3Limits` (every effective bound and timeout, `authRequired` as a posture)
 - `Fdc3SocketHandler` — accept → `hello` → receive loop → guaranteed teardown in a `finally`; the transport accumulation ceiling `MaxFrameBytes + 1`, checked **mid-message** so a never-terminated message cannot grow unbounded
 - `WebSocketAgentChannel` — the only place in the FDC3 stack that knows what a WebSocket is; `AgentCloseReason` → RFC 6455 close status (`MessageTooBig`, `ProtocolError`, `PolicyViolation`, `EndpointUnavailable`, `NormalClosure`), and close-reason truncation to 120 UTF-8 **bytes** without splitting a surrogate pair

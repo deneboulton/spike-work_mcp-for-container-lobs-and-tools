@@ -90,6 +90,7 @@ public interface IIntentCatalog
 public sealed class IntentCatalog(
     IProviderResolver resolver,
     IInvocationDispatcher dispatcher,
+    ContextSchemaCatalog contexts,
     Fdc3BridgeOptions options,
     ILogger<IntentCatalog> log) : IIntentCatalog
 {
@@ -125,18 +126,24 @@ public sealed class IntentCatalog(
 
     public Task<RaiseOutcome> RaiseAsync(string intent, JsonElement context, AppIdentifier app, CancellationToken ct)
     {
-        // Minimal FDC3 context conformance: base context.schema.json requires a non-empty
-        // string `type`. Full per-type validation against the vendored standard context schemas
-        // is still deferred — it matters most for a raise at a REMOTE app, whose schema we never
-        // see, so the target's own inputSchema cannot stand in (TASKS.md "Open, still");
-        // here the target's registered inputSchema is the real gate, enforced by the resolver.
-        if (context.ValueKind != JsonValueKind.Object
-            || !context.TryGetProperty("type", out var t)
-            || t.ValueKind != JsonValueKind.String
-            || string.IsNullOrEmpty(t.GetString()))
+        // GATE 1 — is this a well-formed context AT ALL? Validated against the vendored FDC3
+        // standard context schemas, with an unknown type degrading to the base one (see
+        // ContextSchemaCatalog). This is a fact about the CONTEXT, independent of who is being
+        // raised at: a payload calling itself `fdc3.instrument` with no `id` is malformed
+        // wherever it is going, and this is the only gate a raise forwarded to a remote agent
+        // ever gets, because that agent's inputSchema is not ours to see.
+        //
+        // GATE 2, below, is the target's own registered `inputSchema`, applied by the resolver:
+        // a fact about the APP — does this desk accept this context? The order is deliberate.
+        // Gate 1 is cheaper, needs no target, and its verdict is the same for every candidate,
+        // so failing it first means an agent gets told its context is wrong rather than that
+        // some app it never named would not take it. Both refusals wear ResolveError
+        // .MalformedContext — the spec's only member for an unusable context — so the two are
+        // told apart by their DETAIL, which the log carries: gate 1 names the standard schema
+        // ("not a valid `fdc3.instrument`: …"), gate 2 names the app.
+        if (contexts.Validate(context) is { } malformed)
         {
-            return Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(
-                ResolveError.MalformedContext, "context must be an object with a non-empty string `type`"));
+            return Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.MalformedContext, malformed));
         }
 
         // Map the FDC3 intent to the capability group whose binding declares it, then to the one
@@ -170,7 +177,10 @@ public sealed class IntentCatalog(
             case ProviderResolution.Resolved resolved:
                 return Task.FromResult<RaiseOutcome>(Accept(intent, app.AppId, group.Name, resolved.Invocation, ct));
             case ProviderResolution.ValidationFailed v:
-                return Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.MalformedContext, v.Detail));
+                // Gate 2's refusal, phrased so a log line cannot be mistaken for gate 1's: the
+                // context is a legitimate one of its type and THIS app still will not take it.
+                return Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(
+                    ResolveError.MalformedContext, $"'{app.AppId}' does not accept this context: {v.Detail}"));
             default:
                 return Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(
                     Fdc3ErrorMap.ForResolution(resolution), $"could not resolve '{intent}' at '{app.AppId}'"));

@@ -34,7 +34,7 @@ public sealed class Fdc3DiagnosticsTests
     private static AgentSessionRegistry Build(Fdc3BridgeOptions options, TimeProvider time, Fdc3Diagnostics diagnostics)
     {
         var broker = new PeerIntentBroker(options, time, NullLogger<PeerIntentBroker>.Instance, diagnostics);
-        var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), options, time, NullLogger<IntentRequestRouter>.Instance, diagnostics);
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), Contexts.Standard, options, time, NullLogger<IntentRequestRouter>.Instance, diagnostics);
         return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), time, NullLogger<AgentSessionRegistry>.Instance, router, diagnostics);
     }
 

@@ -52,9 +52,13 @@ suite('two agents: one raises at an app the other fronts', () => {
           },
         ],
         onRaise: ({ intent, context }) => {
-          raises.push(`${intent}:${String(context.ticker)}`);
-          if (context.ticker === 'BOOM') throw new Error('chart engine exploded');
-          return { type: 'fdc3.chart', status: 'shown', ticker: context.ticker };
+          // A spec-valid `fdc3.instrument` carries its identifiers under the REQUIRED `id` map
+          // (instrument.schema.json), which is also what the bridge's standard-context gate
+          // enforces on every raise — a bare top-level `ticker` never reaches this handler.
+          const ticker = String((context.id as Record<string, unknown> | undefined)?.ticker);
+          raises.push(`${intent}:${ticker}`);
+          if (ticker === 'BOOM') throw new Error('chart engine exploded');
+          return { type: 'fdc3.chart', status: 'shown', ticker };
         },
       },
     });
@@ -71,7 +75,7 @@ suite('two agents: one raises at an app the other fronts', () => {
   });
 
   it('discovers the peer agent\'s app by fan-out', async () => {
-    const appIntent = await consumer.findIntent('ViewChart', { type: 'fdc3.instrument', ticker: 'AAPL' });
+    const appIntent = await consumer.findIntent('ViewChart', { type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
 
     expect(appIntent.intent.name).toBe('ViewChart');
     const app = appIntent.apps.find((a) => a.appId === 'zenith-charts');
@@ -85,7 +89,7 @@ suite('two agents: one raises at an app the other fronts', () => {
     const resolutions: string[] = [];
     const { resolution, result } = await consumer.raiseIntent(
       'ViewChart',
-      { type: 'fdc3.instrument', ticker: 'MSFT' },
+      { type: 'fdc3.instrument', id: { ticker: 'MSFT' } },
       { appId: 'zenith-charts', desktopAgent: 'zenith' },
       (r) => resolutions.push(r.source.appId),
     );
@@ -103,7 +107,7 @@ suite('two agents: one raises at an app the other fronts', () => {
 
   it('relays a remote handler rejection as IntentHandlerRejected', async () => {
     await expect(
-      consumer.raiseIntent('ViewChart', { type: 'fdc3.instrument', ticker: 'BOOM' }, { appId: 'zenith-charts', desktopAgent: 'zenith' }),
+      consumer.raiseIntent('ViewChart', { type: 'fdc3.instrument', id: { ticker: 'BOOM' } }, { appId: 'zenith-charts', desktopAgent: 'zenith' }),
     ).rejects.toMatchObject({ fdc3Error: 'IntentHandlerRejected' });
   });
 
@@ -112,7 +116,7 @@ suite('two agents: one raises at an app the other fronts', () => {
     // ResolveError mapping for an unknown target agent, and `toThrow(Fdc3BridgeError)` alone
     // would still pass if the bridge regressed to TargetAppUnavailable or any other member.
     const err = await consumer
-      .raiseIntent('ViewChart', { type: 'fdc3.instrument', ticker: 'AAPL' }, { appId: 'zenith-charts', desktopAgent: 'ghost' })
+      .raiseIntent('ViewChart', { type: 'fdc3.instrument', id: { ticker: 'AAPL' } }, { appId: 'zenith-charts', desktopAgent: 'ghost' })
       .then(() => null, (e: unknown) => e);
 
     expect(err).toBeInstanceOf(Fdc3BridgeError);
@@ -120,7 +124,7 @@ suite('two agents: one raises at an app the other fronts', () => {
   });
 
   it('finds the peer\'s intents by context type', async () => {
-    const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', ticker: 'AAPL' });
+    const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
     const viewChart = appIntents.find((a) => a.intent.name === 'ViewChart');
     expect(viewChart?.apps.some((a) => a.appId === 'zenith-charts')).toBe(true);
   });

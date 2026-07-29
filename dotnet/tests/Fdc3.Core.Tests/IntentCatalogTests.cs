@@ -70,7 +70,7 @@ public sealed class IntentCatalogTests
         var options = new BridgeOptions();
         var resolver = new ProviderResolver(registry, launch, options);
         var disp = dispatcher ?? new FakeDispatcher();
-        var catalog = new IntentCatalog(resolver, disp, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance);
+        var catalog = new IntentCatalog(resolver, disp, Contexts.Standard, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance);
         return (catalog, registry, launch, disp);
     }
 
@@ -270,6 +270,73 @@ public sealed class IntentCatalogTests
 
         var failed = Assert.IsType<RaiseOutcome.Failed>(outcome);
         Assert.Equal(ResolveError.MalformedContext, failed.Fdc3Error);
+    }
+
+    /// <summary>
+    /// GATE 1 — the standard context schemas, applied to a raise at a CONTAINER app as well as to
+    /// one leaving for an agent. Consistency is the argument (a context is malformed or it is not,
+    /// whoever is being raised at), and it costs the container's own desks nothing: they trade in
+    /// `demo.*` and `gallery.*` types, which have no standard schema and degrade to the base one —
+    /// which every test in this class is already sending and passing.
+    /// </summary>
+    [Fact]
+    public async Task RaiseAsync_refuses_a_standard_context_that_breaks_its_own_schema()
+    {
+        var (catalog, registry, _, dispatcher) = Build();
+        registry.Register(Registration("fx-trader", "inst-1"), "sess-1");
+
+        // `fdc3.instrument` is a standard type and instrument.schema.json requires `id`. The
+        // registered inputSchema would have accepted this shape — it only asks for `symbol` —
+        // so nothing but the standard-context gate can refuse it.
+        var notAnInstrument = JsonDocument.Parse("""{"type":"fdc3.instrument","symbol":"EURUSD","ticker":"MSFT"}""").RootElement;
+
+        var outcome = await catalog.RaiseAsync(Intent, notAnInstrument, new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None);
+
+        var failed = Assert.IsType<RaiseOutcome.Failed>(outcome);
+        Assert.Equal(ResolveError.MalformedContext, failed.Fdc3Error);
+        // The detail names the standard schema, not the app — that is what tells gate 1's refusal
+        // apart from gate 2's in a log, since the spec gives both the same error literal.
+        Assert.Contains("fdc3.instrument", failed.Detail);
+        Assert.DoesNotContain("fx-trader", failed.Detail);
+        Assert.Null(dispatcher.LastInvocation);
+    }
+
+    /// <summary>
+    /// GATE 2 — the target's registered <c>inputSchema</c>, and the reason both gates exist. This
+    /// context IS a valid standard context; the desk still will not take it.
+    /// </summary>
+    [Fact]
+    public async Task A_context_the_standard_accepts_can_still_be_refused_by_the_app()
+    {
+        var (catalog, registry, _, _) = Build();
+        registry.Register(Registration("fx-trader", "inst-1"), "sess-1");
+        // Valid `fdc3.instrument` (schema-required `id` present, extra fields allowed) — and no
+        // `symbol`, which this desk's inputSchema requires.
+        var instrument = JsonDocument.Parse("""{"type":"fdc3.instrument","id":{"ticker":"MSFT"}}""").RootElement;
+
+        var outcome = await catalog.RaiseAsync(Intent, instrument, new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None);
+
+        var failed = Assert.IsType<RaiseOutcome.Failed>(outcome);
+        Assert.Equal(ResolveError.MalformedContext, failed.Fdc3Error);
+        Assert.Contains("fx-trader", failed.Detail);
+    }
+
+    /// <summary>
+    /// The acceptance direction, and the one that would break working desks if the gate were too
+    /// strict: FDC3's base context is `"additionalProperties": true`, so a standard context
+    /// carrying fields the standard never named is legitimate traffic and must dispatch.
+    /// </summary>
+    [Fact]
+    public async Task A_standard_context_carrying_extra_fields_is_dispatched()
+    {
+        var (catalog, registry, _, dispatcher) = Build();
+        registry.Register(Registration("fx-trader", "inst-1"), "sess-1");
+        var instrument = JsonDocument.Parse("""{"type":"fdc3.instrument","id":{"ticker":"MSFT"},"symbol":"EURUSD","desk":"DEMO-DESK-7"}""").RootElement;
+
+        var outcome = await catalog.RaiseAsync(Intent, instrument, new AppIdentifier { AppId = "fx-trader" }, CancellationToken.None);
+
+        Assert.IsType<RaiseOutcome.Accepted>(outcome);
+        Assert.Equal("DEMO-DESK-7", dispatcher.LastInvocation!.Arguments.GetProperty("desk").GetString());
     }
 
     [Fact]
