@@ -16,6 +16,7 @@ import {
   SAMPLING_CREATE_MESSAGE_TYPE,
   SamplingCreateMessageSchema,
   SamplingResultSchema,
+  channelResultContextType,
   isChannelResultType,
   resultTypeMatches,
 } from '../src/index.js';
@@ -111,12 +112,29 @@ describe('intent binding resultType', () => {
   });
 
   // FDC3 spells a channel result "channel" or "channel<contextType>"
-  // (spec/fdc3/v2.2.3/website/docs/api/spec.md). The Channel arm of IntentResult is
-  // unimplemented here, so the declaration is refused at the wire rather than accepted and left
-  // permanently unmatchable.
-  it.each(['channel', 'channel<fdc3.instrument>'])('rejects the channel result type %s', (resultType) => {
+  // (spec/fdc3/v2.2.3/website/docs/api/spec.md). Accepted WITH the app-hosted channel it streams
+  // over: that pairing is what makes the declaration checkable rather than a promise about what a
+  // handler will remember to return.
+  it.each(['channel', 'channel<fdc3.instrument>'])('accepts the channel result type %s with its channel', (resultType) => {
+    const parsed = ToolDefinitionSchema.parse({
+      ...intentTool,
+      binding: { ...intentTool.binding, resultType, resultChannelId: 'fx.quotes' },
+    });
+    expect(parsed.binding).toMatchObject({ resultType, resultChannelId: 'fx.quotes' });
+  });
+
+  it.each(['channel', 'channel<fdc3.instrument>'])('rejects the channel result type %s with no channel to stream over', (resultType) => {
     expect(() =>
       ToolDefinitionSchema.parse({ ...intentTool, binding: { ...intentTool.binding, resultType } }),
+    ).toThrow();
+  });
+
+  it('rejects a result channel that no channel result type points at', () => {
+    expect(() =>
+      ToolDefinitionSchema.parse({
+        ...intentTool,
+        binding: { ...intentTool.binding, resultType: 'demo.fx.orderAck', resultChannelId: 'fx.quotes' },
+      }),
     ).toThrow();
   });
 
@@ -151,12 +169,44 @@ describe('resultTypeMatches (the FDC3 filter rule, shared by every TS producer o
     expect(resultTypeMatches(undefined, 'demo.fx.orderAck')).toBe(false);
   });
 
-  it('matches no app for a channel request, since no binding can declare one', () => {
-    expect(resultTypeMatches('demo.fx.orderAck', 'channel')).toBe(false);
-    expect(resultTypeMatches(undefined, 'channel<demo.fx.orderAck>')).toBe(false);
-    expect(isChannelResultType('channel')).toBe(true);
-    expect(isChannelResultType('channel<fdc3.instrument>')).toBe(true);
-    expect(isChannelResultType('fdc3.instrument')).toBe(false);
+  // The spec's one non-exact rule, pinned to the conformance suite's own app set
+  // (api/conformance/Intents-Tests.md): E declares `sharedTestingIntent2(testContextY) => channel`
+  // and F declares `=> channel<testContextZ>`.
+  //
+  //   2.0-FindIntentAppDByResultChannel1: findIntent(…, "channel")               → E and F
+  //   2.0-FindIntentAppDByResultChannel2: findIntent(…, "channel<testContextZ>") → F only
+  describe('the channel widening rule', () => {
+    const E = 'channel';
+    const F = 'channel<testContextZ>';
+
+    it('widens a bare "channel" request onto typed channel declarations (…ByResultChannel1)', () => {
+      expect(resultTypeMatches(E, 'channel')).toBe(true);
+      expect(resultTypeMatches(F, 'channel')).toBe(true);
+    });
+
+    it('does NOT narrow a typed request back onto a bare declaration (…ByResultChannel2)', () => {
+      expect(resultTypeMatches(F, 'channel<testContextZ>')).toBe(true);
+      expect(resultTypeMatches(E, 'channel<testContextZ>')).toBe(false);
+      expect(resultTypeMatches(F, 'channel<testContextY>')).toBe(false);
+    });
+
+    it('never crosses between channel and value result types in either direction', () => {
+      expect(resultTypeMatches('demo.fx.orderAck', 'channel')).toBe(false);
+      expect(resultTypeMatches(undefined, 'channel')).toBe(false);
+      expect(resultTypeMatches(F, 'testContextZ')).toBe(false);
+    });
+
+    it('recognises the syntax, and only the syntax', () => {
+      expect(isChannelResultType('channel')).toBe(true);
+      expect(isChannelResultType('channel<fdc3.instrument>')).toBe(true);
+      expect(isChannelResultType('fdc3.instrument')).toBe(false);
+      // An unterminated `channel<` is not the spec's syntax; treating it as one would let a typo
+      // silently join every widened search.
+      expect(isChannelResultType('channel<fdc3.instrument')).toBe(false);
+      expect(channelResultContextType('channel<fdc3.instrument>')).toBe('fdc3.instrument');
+      expect(channelResultContextType('channel')).toBeUndefined();
+      expect(channelResultContextType('fdc3.instrument')).toBeUndefined();
+    });
   });
 });
 

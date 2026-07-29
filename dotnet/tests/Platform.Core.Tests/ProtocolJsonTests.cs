@@ -172,6 +172,92 @@ public class ProtocolJsonTests
     }
 
     [Fact]
+    public void Parses_a_ts_registration_whose_intent_binding_declares_a_channel_result()
+    {
+        // Shape @platform/platform emits for `registerIntentTool({ resultType: 'channel<X>',
+        // resultChannel: { channelId } })`. The pair travels together because the registry refuses
+        // either half alone — see CapabilityRegistryTests.
+        const string wire = """
+        {
+          "type": "capabilities.register",
+          "registration": {
+            "appId": "fx-trader",
+            "instanceId": "abc-123",
+            "tools": [{
+              "name": "stream-fx-quotes",
+              "description": "Stream live quotes for a pair",
+              "inputSchema": { "type": "object" },
+              "binding": {
+                "type": "intent",
+                "intent": "StreamFxQuotes",
+                "contextType": "demo.fx.streamRequest",
+                "resultType": "channel<demo.fx.quote>",
+                "resultChannelId": "fx.quotes"
+              }
+            }],
+            "resources": []
+          }
+        }
+        """;
+
+        var msg = JsonSerializer.Deserialize<RegisterCapabilitiesMessage>(wire, PlatformJson.Options);
+
+        Assert.NotNull(msg);
+        Assert.Equal("channel<demo.fx.quote>", msg.Registration.Tools[0].Binding.ResultType);
+        Assert.Equal("fx.quotes", msg.Registration.Tools[0].Binding.ResultChannelId);
+    }
+
+    [Fact]
+    public void A_channel_result_binding_serializes_to_the_ts_wire_shape()
+    {
+        var streaming = new ToolBinding
+        {
+            Type = "intent",
+            Intent = "StreamFxQuotes",
+            ContextType = "demo.fx.streamRequest",
+            ResultType = "channel<demo.fx.quote>",
+            ResultChannelId = "fx.quotes",
+        };
+
+        var json = JsonSerializer.SerializeToElement(streaming, PlatformJson.Options);
+
+        Assert.Equal("channel<demo.fx.quote>", json.GetProperty("resultType").GetString());
+        Assert.Equal("fx.quotes", json.GetProperty("resultChannelId").GetString());
+        // …and an ordinary binding must not grow a null member the TS `.optional()` would reject.
+        var ordinary = JsonSerializer.SerializeToElement(
+            new ToolBinding { Type = "intent", Intent = "X", ContextType = "y" }, PlatformJson.Options);
+        Assert.False(ordinary.TryGetProperty("resultChannelId", out _));
+    }
+
+    [Theory]
+    [InlineData("channel", true)]
+    [InlineData("channel<demo.fx.quote>", true)]
+    [InlineData("channel<demo.fx.quote", false)]
+    [InlineData("channels", false)]
+    [InlineData("demo.fx.quote", false)]
+    [InlineData(null, false)]
+    public void The_channel_result_type_syntax_is_recognised_exactly_as_the_spec_spells_it(string? resultType, bool isChannel)
+    {
+        // "A channel may be requested by passing the string `"channel"` or a channel that returns a
+        // specific type via the syntax `"channel<contextType>"`" (api/spec.md). An unterminated
+        // `channel<` is a typo, not the syntax — accepting it would silently enrol the binding in
+        // every widened channel search. Mirrors `isChannelResultType` in
+        // packages/interop/src/protocol/capabilities.ts.
+        Assert.Equal(isChannel, ResultTypes.IsChannel(resultType));
+    }
+
+    [Theory]
+    [InlineData("channel<demo.fx.quote>", "demo.fx.quote")]
+    [InlineData("channel", null)]
+    [InlineData("channel<>", null)]
+    [InlineData("demo.fx.quote", null)]
+    public void The_inner_context_type_of_a_typed_channel_is_read_back_out(string resultType, string? inner)
+    {
+        // This is what the bridge stamps on a broadcast datum that carries no type of its own.
+        Assert.Equal(inner, ResultTypes.ContextTypeOf(resultType));
+    }
+
+    [Fact]
     public void Parses_a_ts_registration_carrying_resource_templates()
     {
         // Shape @platform/platform emits when an app registers a resource template.

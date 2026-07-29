@@ -8,9 +8,15 @@ import {
   CreateFxOrderInput,
   CreateFxOrderResult,
   FX_ORDER_CONTEXT_TYPE,
+  FX_STREAM_REQUEST_CONTEXT_TYPE,
   GetQuoteInput,
   GetQuoteOutput,
   INSTRUMENT_CONTEXT_TYPE,
+  QUOTE_STREAM_CHANNEL,
+  STREAM_FX_QUOTES_INTENT,
+  STREAM_FX_QUOTES_RESULT_TYPE,
+  StreamFxQuotesInput,
+  StreamFxQuotesResult,
   type BlotterRow,
   type OrderDraft,
 } from '../domain/contracts.js';
@@ -22,6 +28,8 @@ const log = createLogger('fx-trader');
 
 const APP_ID = 'fx-trader';
 const SIM_TRADE_INTERVAL_MS = 6_500;
+/** Cadence of the quote stream served as an intent RESULT channel (see registerQuoteStreamTool). */
+const QUOTE_STREAM_INTERVAL_MS = 1_000;
 
 /**
  * Desk branding (SEP-973): an inline data-URI SVG monogram so the demo stays
@@ -166,6 +174,10 @@ function registerCapabilities(client: PlatformClient): void {
   // Tool 2: request-bound. Served headlessly by the app, no UI involvement.
   registerQuoteTool(client);
 
+  // Tool 3: the intent whose ANSWER IS A STREAM. Same registration call as any intent tool,
+  // plus `resultChannel` — and that pair is the whole feature from an app team's side.
+  registerQuoteStreamTool(client);
+
   // Resource template: fx://orders/{orderId}. A parameterised resource whose expansions are
   // read live from THIS desk's blotter, with orderId autocompleted from the current order
   // ids. Reads and completions ride the standard invocation path (they are requests, not
@@ -297,6 +309,71 @@ function completeOrderIds(value: string): string[] {
     if (id.toUpperCase().startsWith(prefix)) matches.push(id);
   }
   return matches;
+}
+
+/**
+ * `StreamFxQuotes` — the desk intent whose FDC3 result is a **PrivateChannel** rather than a
+ * value. An FDC3 caller raises it, receives a channel, subscribes, and quotes arrive until it
+ * disconnects; the producer below runs only while somebody is listening.
+ *
+ * Two things are worth noticing in the code, because they are the design and not the plumbing.
+ *
+ * The BINDING declares the channel (`resultType: 'channel<demo.fx.quote>'` +
+ * `resultChannel.channelId`), so nothing the handler returns can make the channel arm wrong —
+ * the platform mints and hands back the channel. That is what lets an FDC3 caller's
+ * `findIntent(…, 'channel')` trust this desk.
+ *
+ * The `handler` still runs and still answers, and its value is what an **MCP** `tools/call` of
+ * the same tool receives — MCP has no channel primitive, so the agent gets the acknowledgement
+ * and follows the blotter or polls `get-fx-quote`. One registration, two protocols, neither one
+ * pretending to be the other.
+ *
+ * The stream deliberately ignores which pair the caller asked for when a second caller asks for
+ * a different one: this is one desk channel, and the demo is about the channel lifecycle rather
+ * than about per-subscriber filtering. `watchPair` is what the desk is showing.
+ */
+function registerQuoteStreamTool(client: PlatformClient): void {
+  client.registerIntentTool({
+    name: 'stream-fx-quotes',
+    title: 'Stream live FX quotes',
+    description:
+      'Start streaming live indicative quotes for a currency pair. An FDC3 caller receives a ' +
+      'PrivateChannel of demo.fx.quote contexts; an MCP caller receives the acknowledgement.',
+    input: StreamFxQuotesInput,
+    output: StreamFxQuotesResult,
+    // Reading prices changes nothing on the desk, and asking twice yields the same stream.
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    icons: [DESK_ICON],
+    intent: STREAM_FX_QUOTES_INTENT,
+    contextType: FX_STREAM_REQUEST_CONTEXT_TYPE,
+    resultType: STREAM_FX_QUOTES_RESULT_TYPE,
+    resultChannel: {
+      channelId: QUOTE_STREAM_CHANNEL,
+      start: (publish) => {
+        pushActivity('resource', 'first quote-stream subscriber — pricer feed started');
+        const timer = setInterval(() => {
+          const pair = getState().watchPair;
+          const quote = indicativeQuote(pair);
+          // No `type` here on purpose: the bridge stamps the `demo.fx.quote` it read out of the
+          // binding's `channel<…>`, which is what makes a subscriber's typed listener match.
+          publish({ pair, bid: quote.bid, ask: quote.ask, mid: quote.mid, asOf: quote.asOf });
+        }, QUOTE_STREAM_INTERVAL_MS);
+        return () => {
+          pushActivity('resource', 'last quote-stream subscriber left — pricer feed stopped');
+          clearInterval(timer);
+        };
+      },
+    },
+    handler: ({ pair }, meta) => {
+      update({ watchPair: pair });
+      pushActivity('intent', `${meta.intent} from ${meta.raisedBy}: streaming ${pair} on its result channel`);
+      return StreamFxQuotesResult.parse({
+        pair,
+        streaming: true,
+        deskMessage: `Desk 7 is streaming ${pair}; FDC3 callers receive it on the intent's result channel.`,
+      });
+    },
+  });
 }
 
 function registerQuoteTool(client: PlatformClient): void {

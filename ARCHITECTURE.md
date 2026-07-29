@@ -664,14 +664,24 @@ so result-typed discovery sees only what is running, and an app team that skips 
 invisible to callers who use it. That cost is the incentive to declare it, and it is cheaper than
 a lie.
 
-**Channel result types are refused, not accepted-and-ignored.** FDC3 spells them `"channel"` or
-`"channel<contextType>"` (`api/spec.md`), and the `Channel` arm of `IntentResult` is unimplemented
-here — a handler returns a context or nothing. `CapabilityRegistry` therefore rejects such a
-declaration with a per-item registration error, so an app team learns at registration rather than
-discovering later that nothing ever matched it. The spec's one non-exact filter rule — a
-`"channel"` request MUST also match apps returning `channel<someType>` — is consequently *not*
-coded: it would have no declaration to widen onto. It becomes required the day that arm ships,
-which is the one place this decision is pinned to another.
+**Channels are the one exception to exactness, and it widens in one direction.** FDC3 spells a
+channel result `"channel"` or `"channel<contextType>"` (`api/spec.md`), and the spec's only
+non-exact filter rule covers them: *"If intent resolution to an app returning a channel is
+requested without a specified context type, the desktop agent MUST include both apps that are
+registered as returning a channel and those registered as returning a channel with a specific type
+in the response"* (`api/ref/DesktopAgent.md`). So a bare `"channel"` request matches
+`channel<anything>`; a `"channel<X>"` request does not fall back onto a bare `"channel"`
+declaration, because an app that promised only "a channel" has not promised one carrying `X` —
+widening that way would reintroduce exactly the wrong-answer failure the MUST exists to prevent.
+The conformance suite pins both halves against one app set:
+`findIntent("sharedTestingIntent2", testContextY, "channel")` returns **E** (`=> channel`) and
+**F** (`=> channel<testContextZ>`), while the same query with `"channel<testContextZ>"` returns
+**F** alone (`2.0-FindIntentAppDByResultChannel1`/`2`). Nothing crosses between the channel and
+value vocabularies in either direction.
+
+See *"An intent result can be a channel"* below for what makes such a declaration checkable rather
+than a promise: the binding names the app-hosted channel too, and the platform — not the handler —
+returns it.
 
 The same rule runs on both origins. `IntentCatalog` applies it per APP rather than per capability
 group (a group merges same-named tools from several apps, and the field is a per-app claim, so
@@ -818,6 +828,71 @@ worth making. And an attach that yields no handle **must not be remembered** —
 reports a merely-busy runtime as `undefined` rather than as a throw, so memoising it would strand
 every later raise on one unlucky moment during boot; both memos are dropped so the next raise
 retries.
+
+### An intent result can be a channel (Stage 5 batch 5)
+
+FDC3's `IntentResult` has three arms — `{ context }`, `{ channel }`, `{}` — and the third one is
+qualitatively different: the answer to a raise is not a value but a **live stream** the caller
+subscribes to. This is the arm behind `channel<fdc3.Quote>` in the spec's own `QuoteStream` example,
+and it is the arm the repo already had the machinery for, because a channel-backed resource is the
+same primitive seen through MCP instead of FDC3.
+
+**A channel crosses a bridge as an id and nothing else.** `api.schema.json#/definitions/Channel` is
+`{ id, type }` with `additionalProperties: false`. There is nowhere on the frame to carry who owns
+the channel, what topic backs it, or how to reach it, so the bridge must hold that mapping itself —
+which is precisely what the spec requires in prose: *"For applications receiving a private channel
+as an `IntentResult`, the `AppIdentifier` with `desktopAgent` field MUST be tracked against the
+private channel's id. This data MUST be retained until the receiving application sends a
+`disconnect` message"* (`agent-bridging/spec.md`). `ResultChannelRegistry` is that state, and its
+existence is a requirement rather than a convenience.
+
+**The traffic rides the spec's shapes, not ours.** The container link (`platform/fdc3/remote`) uses
+messages we invented, because bridging defines no `addIntentListener` and the container's
+process-local agent has no socket — there was nothing to conform to. Channel messaging is the
+opposite case: `PrivateChannel.broadcast` / `.onAddContextListener` / `.onUnsubscribe` /
+`.onDisconnect` are fully specified, "Request only", with a stated routing rule (*"addressed to the
+Desktop Agent that created the channel… repeated back to the bridge, once for each listener with
+the destination set as a full `AppIdentifier`"*). Inventing a dialect for a socket the standard
+already covers would make every conforming agent unable to speak it. So: **our shape where the spec
+is silent, the spec's shape where it is not.**
+
+**Demand is the resource plane's, unchanged.** Where the creator is a container app, the bridge does
+not relay events to it at all — it translates them. `onAddContextListener` is +1 on the app's bus
+`channel.listeners`, `onUnsubscribe`/`onDisconnect` is −1, and each `channel.data` the app publishes
+is repeated out as one `PrivateChannel.broadcast` per listening holder. The app therefore hosts a
+result channel with `hostResource`, the same 0→1-starts/→0-stops producer contract a resource uses,
+and never learns that FDC3 exists. Counting *listening holders* rather than handovers is the same
+rule the container's own native plane follows, and it is what makes "a consumer that takes the
+channel and never listens" cost nothing.
+
+**The declaration is checkable, which is the whole reason it is registrable.** The old design
+refused `channel<X>` outright on the grounds that accepting it would advertise a desk that could
+never honour it — a correct instinct with the wrong remedy, because the failure it feared is a
+handler that forgets to return a channel, and a handler is not the right place to put a guarantee.
+So the binding carries `resultChannelId` beside the result type, the registry refuses either half
+alone, and `IntentCatalog` reads the arm off the **binding**: the platform mints and returns the
+channel whatever the handler did. A registered `channel<X>` cannot be dishonoured by app code
+because app code is not on that path. What remains uncheckable — that the app actually publishes —
+is named in docs/FDC3-COVERAGE.md rather than papered over.
+
+**One tool, two protocols, neither degraded.** The handler still runs and still answers, and its
+value is what an MCP `tools/call` of the same tool receives, because MCP has no channel primitive
+and pretending otherwise would mean inventing one. The desk's `stream-fx-quotes` gives an agent an
+acknowledgement and a Desktop Agent a stream. That is the projection idea holding at its hardest
+point: not two systems, and not one system with a lowest common denominator.
+
+**Teardown is events, never silence.** A result channel outlives its request, so it is the only
+thing on this surface that can leak. Holder disconnect, holder unsubscribe, the holder's socket
+closing, the creating agent's socket closing, and the creating app being evicted each end it
+deterministically — the last driven off the registry's *level* rather than a lifecycle event, so a
+missed notification cannot strand a channel on a dead instance. The table is in
+docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
+
+The knowing gap: a remote agent's result channel is **relayed** to a container app but not yet
+consumable there, because settling a desk's `getResult()` with a real `PrivateChannel` needs the
+kernel broker to front it with a proxy channel — the same shape of work its proxy intent listener
+already does — and that is OpenFin-only and unprovable headlessly. Left undone rather than left
+unverified.
 
 ### What one agent is guaranteed against another (Stage 5 batch 4b)
 

@@ -62,6 +62,7 @@ registration otherwise) — MCP tool inputs are objects.
 | 3 | `… + output` schema | A **validated** structured result it can trust and reason over | [`rungs/rung3-output-schema.ts`](../apps/gallery/src/rungs/rung3-output-schema.ts) |
 | 4 | `… + annotations` & `icons` | Permission hints (readOnly/idempotent/…) and branding the client can render | [`rungs/rung4-annotations-icons.ts`](../apps/gallery/src/rungs/rung4-annotations-icons.ts) |
 | 5 | `registerResource` | A URI to read once, or **subscribe** to for a demand-driven live stream | [`rungs/rung5-resource.ts`](../apps/gallery/src/rungs/rung5-resource.ts) |
+| 5b | `… + resultChannel` | The same stream as an FDC3 **intent result** (`channel<X>`) — a PrivateChannel, for callers on the FDC3 wire | integrated: `stream-fx-quotes` in `apps/fx-trader` |
 | 6 | `toolResult` + `resource_link` | A result that hands back a URI to read/subscribe next | [`rungs/rung6-resource-link.ts`](../apps/gallery/src/rungs/rung6-resource-link.ts) |
 | 7 | `registerResourceTemplate` | Read **one** item by id (not a whole stream), with id autocompletion | [`rungs/rung7-template-completion.ts`](../apps/gallery/src/rungs/rung7-template-completion.ts) |
 | 8 | `deferredResult` / `resolveDeferred` | A **task-shaped** outcome a human resolves minutes later | [`rungs/rung8-deferred-result.ts`](../apps/gallery/src/rungs/rung8-deferred-result.ts) |
@@ -216,9 +217,9 @@ client.registerIntentTool({
   `z.object({ … })` can be read as that name, and inventing one is exactly what result-typed
   discovery must not do. And if several apps answer the same tool name (as both FX desks do),
   declare the SAME value from one published module — two halves of one tool must not disagree
-  about what it returns. Channel result types (`channel`, `channel<fdc3.instrument>`) are
-  refused at registration: the `Channel` arm of FDC3's `IntentResult` is not implemented here,
-  so the bridge will not let you advertise one.
+  about what it returns. A CHANNEL result type (`channel`, `channel<fdc3.instrument>`) says the
+  answer is a live stream rather than a value, and must be declared together with the channel it
+  streams over — see *Rung 5b* below.
 - **`handler`**: declaring it on the spec wires the intent listener for you, keyed off
   `intent` — the intent name is written once, so a typo can't leave a call unhandled. The
   platform validates the context against `input` (transforms applied) before the handler
@@ -414,6 +415,58 @@ The lifecycle contract:
   `producing` (bool), and `dispose()`.
 
 `registerResource` throws if you register the same `uri` twice.
+
+### Rung 5b · The same stream as an **intent result** (for FDC3 callers)
+
+A channel resource is how an **MCP** client subscribes. FDC3 has its own way to say "the answer to
+this intent is a live stream": the intent returns a **PrivateChannel**, spelled on the binding as
+the result type `channel<contextType>`. You register the producer exactly as above and add one
+field — the two are the same primitive seen through two protocols.
+
+```ts
+client.registerIntentTool({
+  name: 'stream-fx-quotes',
+  description: 'Stream live indicative quotes for a pair.',
+  input: z.object({ pair: z.string() }),
+  intent: 'StreamFxQuotes',
+  contextType: 'demo.fx.streamRequest',
+
+  // FDC3's channel-result syntax: "channel" for an untyped stream, or "channel<X>" to promise
+  // the contexts it carries. This is what a caller's findIntent(…, 'channel') matches.
+  resultType: 'channel<demo.fx.quote>',
+
+  // …and the channel it streams over. `start` runs on the first subscriber, its returned
+  // function on the last leaving — the identical contract registerResource uses.
+  resultChannel: {
+    channelId: 'fx.quotes',
+    start: (publish) => {
+      const timer = setInterval(() => publish({ pair: watchPair, mid: price() }), 1000);
+      return () => clearInterval(timer);
+    },
+  },
+
+  // Still yours, still runs. Its value is what an MCP tools/call of this tool returns.
+  handler: ({ pair }) => { watchPair = pair; return { pair, streaming: true }; },
+});
+```
+
+Four things worth knowing before you use it:
+
+- **The two fields are a pair.** A channel result type without `resultChannel`, or `resultChannel`
+  without a channel result type, is refused at registration with a per-item ack error. That pairing
+  is what makes your declaration checkable: the platform mints and returns the channel, so you
+  cannot accidentally advertise a stream and answer with a value.
+- **Your handler is for MCP, the channel is for FDC3.** MCP has no channel primitive; an agent
+  calling this tool gets your handler's return value. Write it as a useful acknowledgement rather
+  than as a placeholder.
+- **Give each datum a type, or let the platform.** Broadcasts must be FDC3 contexts. If you publish
+  an object with no `type`, the `X` from `channel<X>` is stamped on — which is what makes a
+  subscriber's typed `addContextListener(X, …)` match. Publish a typed context and yours is kept.
+- **Use a channel id nothing else owns.** It must not collide with a `registerResource`
+  `channelId`, or MCP subscribers and FDC3 holders will fight over one producer's demand count.
+
+Nothing streams until a caller actually subscribes: the demand edge is the consumer's context
+listener, not the handover. `unregisterTool(name)` (and `close()`) stops the producer.
 
 ---
 

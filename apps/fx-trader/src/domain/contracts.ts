@@ -15,6 +15,7 @@ export const INSTRUMENT_CONTEXT_TYPE = 'demo.fx.instrument';
 export const BLOTTER_CHANNEL = 'fx.blotter';
 export const BLOTTER_URI = 'fx://blotter';
 
+
 export const CurrencyPair = z
   .string()
   .regex(/^[A-Z]{3}\/?[A-Z]{3}$/, 'currency pair like EURUSD or EUR/USD')
@@ -45,6 +46,32 @@ export const GetQuoteOutput = z.object({
   ask: z.number(),
   mid: z.number(),
   asOf: z.string(),
+});
+
+// --- the streaming intent: an IntentResult that IS a channel ------------------
+// The desk's answer to `StreamFxQuotes` is not a value but a live PrivateChannel of quote
+// contexts. FDC3 spells that result type `channel<contextType>` (api/spec.md), and the platform
+// serves it from the app-hosted channel named beside it — see `registerIntentTool`'s
+// `resultChannel`.
+
+export const STREAM_FX_QUOTES_INTENT = 'StreamFxQuotes';
+/** What a caller SENDS to open the stream. */
+export const FX_STREAM_REQUEST_CONTEXT_TYPE = 'demo.fx.streamRequest';
+/** What each broadcast on the result channel IS. */
+export const FX_QUOTE_CONTEXT_TYPE = 'demo.fx.quote';
+/** …and therefore what the binding declares it returns. */
+export const STREAM_FX_QUOTES_RESULT_TYPE = `channel<${FX_QUOTE_CONTEXT_TYPE}>`;
+/** The app-hosted channel the stream is produced on. Distinct from the blotter's. */
+export const QUOTE_STREAM_CHANNEL = 'fx.quotes';
+
+export const StreamFxQuotesInput = z.object({
+  pair: CurrencyPair.describe('Currency pair to stream, e.g. EURUSD'),
+});
+
+export const StreamFxQuotesResult = z.object({
+  pair: z.string(),
+  streaming: z.literal(true),
+  deskMessage: z.string(),
 });
 
 export interface BlotterRow {

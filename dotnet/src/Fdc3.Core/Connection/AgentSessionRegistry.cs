@@ -97,6 +97,13 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     // present, Active agents' intent-surface frames are delegated to it rather than dropped.
     private readonly IIntentRequestRouter? _intents;
 
+    // PrivateChannel traffic for result channels. Optional for the same reason the router is, and
+    // held HERE rather than behind the router because the connection layer owns the two facts it
+    // needs: which frames arrive on an Active socket, and when that socket goes away. A result
+    // channel whose holder's agent vanishes must be released by the same teardown that releases
+    // everything else the session held — see RemoveAsync.
+    private readonly IResultChannelRegistry? _resultChannels;
+
     // Optional for the same reason the router is: the connection layer must stand up without it,
     // and every test that constructs a registry would otherwise have to supply telemetry it does
     // not assert on.
@@ -113,7 +120,8 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         TimeProvider time,
         ILogger<AgentSessionRegistry> log,
         IIntentRequestRouter? intents = null,
-        Fdc3Diagnostics? diagnostics = null)
+        Fdc3Diagnostics? diagnostics = null,
+        IResultChannelRegistry? resultChannels = null)
     {
         _options = options;
         _auth = auth;
@@ -121,6 +129,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         _log = log;
         _intents = intents;
         _diagnostics = diagnostics;
+        _resultChannels = resultChannels;
     }
 
     public IReadOnlyList<ConnectedAgent> Connected =>
@@ -206,9 +215,22 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                     await _intents.HandleAsync(session, bridging, this, ct).ConfigureAwait(false);
                     return AgentFrameOutcome.Accepted;
                 }
-                // Anything else is well-formed but outside what we implement (channels, broadcast).
-                // Dropping it silently is honest (docs/FDC3-COVERAGE.md advertises no such support)
-                // and is not a reason to kill an otherwise healthy agent.
+                // PrivateChannel traffic for a result channel. It is deliberately NOT subject to the
+                // per-agent quotas the intent surface draws: those exist to be answered with a
+                // refusal an agent can retry, and every PrivateChannel exchange is "Request only"
+                // (agent-bridging/spec.md) — there is no response frame to refuse on, so shedding
+                // would be an invisible data loss instead of back-pressure. What bounds this traffic
+                // instead is the thing it is fanned out to: the outbound queue depth per session,
+                // which already demotes a peer that stops reading.
+                if (_resultChannels is not null && PrivateChannelMessageTypes.Is(bridging.Type))
+                {
+                    return _resultChannels.Route(session, bridging)
+                        ? AgentFrameOutcome.Accepted
+                        : AgentFrameOutcome.Ignored;
+                }
+                // Anything else is well-formed but outside what we implement (broadcast, user and
+                // app channels). Dropping it silently is honest (docs/FDC3-COVERAGE.md advertises no
+                // such support) and is not a reason to kill an otherwise healthy agent.
                 _log.LogDebug("fdc3 session {Session} sent `{Type}`, which this bridge does not handle",
                     session.SessionId, bridging.Type);
                 return AgentFrameOutcome.Ignored;
@@ -365,6 +387,13 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         // Bulk eviction's outward face: any fan-out or forwarded raise still awaiting this agent
         // fails now with AgentDisconnected, rather than stalling out its per-agent deadline.
         session.FailAllPending();
+
+        // …and the same for anything it created or held on the channel plane. A result channel is
+        // the one thing here with a lifetime longer than a request, so this is where it would leak:
+        // a stream whose consumer's socket is gone keeps a container producer running for nobody.
+        // The socket closing is the signal, which makes teardown deterministic rather than a
+        // timeout on silence.
+        _resultChannels?.DropSession(session);
 
         // Flush anything already queued (an authenticationFailed, a farewell) so a graceful
         // peer still receives it.

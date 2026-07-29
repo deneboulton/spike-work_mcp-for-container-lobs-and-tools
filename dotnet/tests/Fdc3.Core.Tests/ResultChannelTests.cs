@@ -1,0 +1,424 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Fdc3.Core.Connection;
+using Fdc3.Core.Intents;
+using Fdc3.Core.Protocol;
+using Microsoft.Extensions.Logging.Abstractions;
+using Platform.Core.Bus;
+using Platform.Core.Protocol;
+using Platform.Core.Registry;
+
+namespace Fdc3.Core.Tests;
+
+/// <summary>
+/// The Channel arm's lifecycle, from the bridge's side: demand translated onto a container app's
+/// bus channel, data repeated out as <c>PrivateChannel.broadcast</c>, and every way a channel can
+/// end. Teardown gets most of the attention here on purpose — a result channel is the only thing
+/// on this surface that outlives the request that created it, so it is the only thing that can
+/// leak, and every one of these paths is an event rather than a timeout.
+/// </summary>
+public sealed class ResultChannelTests
+{
+    private const string BusChannel = "fx.quotes";
+
+    /// <summary>
+    /// An in-process stand-in for the platform bus: enough to see what the bridge published and to
+    /// feed it what an app would publish. Only the members this surface uses are implemented; the
+    /// rest throw rather than returning a plausible lie.
+    /// </summary>
+    private sealed class FakeBus : IBusConnection
+    {
+        private readonly ConcurrentDictionary<string, List<Func<Envelope, ValueTask>>> _subs = new(StringComparer.Ordinal);
+        public readonly List<(string Topic, object? Payload)> Published = [];
+
+        public Participant Identity => new("bridge", "bridge-1");
+        public bool IsConnected => true;
+        public event Action<bool>? Connected { add { } remove { } }
+
+        public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+
+        public IDisposable Subscribe(string topic, Func<Envelope, ValueTask> handler)
+        {
+            var list = _subs.GetOrAdd(topic, _ => []);
+            lock (list) list.Add(handler);
+            return new Unsub(() => { lock (list) list.Remove(handler); });
+        }
+
+        public IDisposable HandleRequests(string topic, Func<Envelope, CancellationToken, ValueTask<object?>> handler) =>
+            throw new NotSupportedException();
+
+        public void Publish(string topic, object? payload)
+        {
+            lock (Published) Published.Add((topic, payload));
+        }
+
+        public Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<JsonElement> RequestAsync(string topic, object? payload, TimeSpan? timeout, Action<JsonElement>? onProgress, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        /// <summary>Deliver what an app publishing on its channel would put on the bus.</summary>
+        public async Task AppPublishesAsync(string channelId, string json)
+        {
+            var envelope = new Envelope
+            {
+                V = 1,
+                Id = Guid.NewGuid().ToString(),
+                Kind = MessageKind.Publish,
+                Topic = Topics.Channel(channelId),
+                Ts = 0,
+                Source = new Participant("fx-trader", "inst-1"),
+                Payload = JsonSerializer.SerializeToElement(new ChannelDataMessage
+                {
+                    ChannelId = channelId,
+                    Data = JsonDocument.Parse(json).RootElement,
+                }, PlatformJson.Options),
+            };
+            if (!_subs.TryGetValue(envelope.Topic, out var handlers)) return;
+            List<Func<Envelope, ValueTask>> snapshot;
+            lock (handlers) snapshot = [.. handlers];
+            foreach (var handler in snapshot) await handler(envelope);
+        }
+
+        /// <summary>The listener counts the bridge published for a channel, in order.</summary>
+        public IReadOnlyList<int> ListenerCounts(string channelId)
+        {
+            lock (Published)
+            {
+                return [.. Published
+                    .Where(p => p.Topic == Topics.Channel(channelId) && p.Payload is ChannelListenersMessage)
+                    .Select(p => ((ChannelListenersMessage)p.Payload!).Count)];
+            }
+        }
+
+        private sealed class Unsub(Action off) : IDisposable
+        {
+            public void Dispose() => off();
+        }
+    }
+
+    private sealed record Harness(
+        ResultChannelRegistry Channels,
+        FakeBus Bus,
+        CapabilityRegistry Registry,
+        AgentSessionRegistry Agents) : IDisposable
+    {
+        public void Dispose() => Channels.Dispose();
+    }
+
+    private static Harness Build()
+    {
+        var bus = new FakeBus();
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var options = TestOptions.Default;
+        var channels = new ResultChannelRegistry(bus, registry, options, TimeProvider.System, NullLogger<ResultChannelRegistry>.Instance);
+        // Same knot the composition root ties, and the same way out: the connection layer takes the
+        // channel registry (so a closing socket releases what it held), and the channel registry
+        // reaches the peer set through a lookup resolved at CALL time.
+        var agents = Frames.Registry(options, TimeProvider.System, resultChannels: channels);
+        channels.PeerLookup = agents.ByAssignedName;
+        return new Harness(channels, bus, registry, agents);
+    }
+
+    /// <summary>Register a live container app that hosts <see cref="BusChannel"/> as a result channel.</summary>
+    private static void RegisterStreamingApp(CapabilityRegistry registry, string instanceId = "inst-1") =>
+        registry.Register(new CapabilityRegistration
+        {
+            AppId = "fx-trader",
+            InstanceId = instanceId,
+            Tools =
+            [
+                new ToolDefinition
+                {
+                    Name = "stream-fx-quotes",
+                    Description = "Streams quotes.",
+                    InputSchema = JsonDocument.Parse("""{"type":"object"}""").RootElement,
+                    Binding = new ToolBinding
+                    {
+                        Type = "intent",
+                        Intent = "QuoteStream",
+                        ContextType = "fdc3.instrument",
+                        ResultType = "channel<demo.fx.quote>",
+                        ResultChannelId = BusChannel,
+                    },
+                },
+            ],
+        }, "sess-1");
+
+    private static ReadOnlyMemory<byte> ListenerFrame(string type, string channelId, string? contextType) =>
+        Frames.Utf8($$"""
+        {
+          "type": "{{type}}",
+          "payload": { "channelId": "{{channelId}}", "contextType": {{(contextType is null ? "null" : $"\"{contextType}\"")}} },
+          "meta": { "requestUuid": "r-1", "timestamp": "2026-07-29T10:00:00.000Z" }
+        }
+        """);
+
+    private static ReadOnlyMemory<byte> DisconnectFrame(string channelId) =>
+        Frames.Utf8($$"""
+        {
+          "type": "PrivateChannel.onDisconnect",
+          "payload": { "channelId": "{{channelId}}" },
+          "meta": { "requestUuid": "r-2", "timestamp": "2026-07-29T10:00:00.000Z" }
+        }
+        """);
+
+    // --- demand --------------------------------------------------------------
+
+    [Fact]
+    public async Task Demand_starts_on_a_context_listener_and_not_on_the_handover()
+    {
+        // The +1 is on onAddContextListener, not on being handed the channel. A consumer that takes
+        // the channel and never listens must not start a producer — the same rule the container's
+        // own native resource plane follows, and the difference between "a stream exists" and
+        // "somebody is reading it".
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
+
+        Assert.Empty(h.Bus.ListenerCounts(BusChannel));
+
+        h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, "demo.fx.quote")));
+
+        Assert.Equal([1], h.Bus.ListenerCounts(BusChannel));
+        _ = channel;
+    }
+
+    [Fact]
+    public async Task Two_holders_of_the_same_stream_are_one_producer_and_the_last_one_out_stops_it()
+    {
+        // Per-raise channel ids over ONE app channel: the count the app sees is the number of
+        // listening holders, so a second consumer does not start a second producer and the first
+        // leaving does not strand the second.
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (a, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-1");
+        var (b, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-2");
+        var first = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        var second = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        Assert.NotEqual(first.Id, second.Id); // private to each other
+        h.Channels.BindHolder(first.Id, a, null);
+        h.Channels.BindHolder(second.Id, b, null);
+
+        h.Channels.Route(a, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, first.Id, null)));
+        h.Channels.Route(b, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, second.Id, null)));
+        h.Channels.Route(a, Decode(ListenerFrame(PrivateChannelMessageTypes.OnUnsubscribe, first.Id, null)));
+
+        Assert.Equal([1, 2, 1], h.Bus.ListenerCounts(BusChannel));
+
+        h.Channels.Route(b, Decode(ListenerFrame(PrivateChannelMessageTypes.OnUnsubscribe, second.Id, null)));
+
+        Assert.Equal(0, h.Bus.ListenerCounts(BusChannel)[^1]);
+    }
+
+    [Fact]
+    public async Task An_agent_that_does_not_hold_a_channel_cannot_move_its_demand()
+    {
+        // Why the id is per-raise and opaque: knowing one is not being given one. An agent that
+        // guessed an id must not be able to start (or stop) somebody else's producer.
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-1");
+        var (stranger, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-2");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, holder, null);
+
+        h.Channels.Route(stranger, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null)));
+
+        Assert.Empty(h.Bus.ListenerCounts(BusChannel));
+    }
+
+    // --- data ----------------------------------------------------------------
+
+    [Fact]
+    public async Task Each_published_datum_is_repeated_once_per_listening_holder_and_carries_the_declared_type()
+    {
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (listening, listeningChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-1");
+        var (silent, silentChannel) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-2");
+        var a = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        var b = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(a.Id, listening, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
+        h.Channels.BindHolder(b.Id, silent, null);
+        h.Channels.Route(listening, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, a.Id, "demo.fx.quote")));
+
+        await h.Bus.AppPublishesAsync(BusChannel, """{"pair":"EURUSD","mid":1.0842}""");
+
+        var frame = await listeningChannel.WaitForFrameAsync(PrivateChannelMessageTypes.Broadcast);
+        var payload = frame.GetProperty("payload");
+        Assert.Equal(a.Id, payload.GetProperty("channelId").GetString());
+        // An app publishes domain data; the `X` of `channel<X>` is stamped on so the frame is a
+        // context and a holder's typed addContextListener matches.
+        Assert.Equal("demo.fx.quote", payload.GetProperty("context").GetProperty("type").GetString());
+        Assert.Equal("EURUSD", payload.GetProperty("context").GetProperty("pair").GetString());
+        // Repeated with a full destination, per ref/PrivateChannel.broadcast.
+        Assert.Equal("chart-1", frame.GetProperty("meta").GetProperty("destination").GetProperty("instanceId").GetString());
+        // …and the holder that never listened gets nothing.
+        Assert.Empty(silentChannel.SentOfType(PrivateChannelMessageTypes.Broadcast));
+    }
+
+    [Fact]
+    public async Task A_datum_that_names_its_own_context_type_keeps_it()
+    {
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, null);
+        h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null)));
+
+        await h.Bus.AppPublishesAsync(BusChannel, """{"type":"fdc3.instrument","id":{"ticker":"AAPL"}}""");
+
+        var frame = await channel.WaitForFrameAsync(PrivateChannelMessageTypes.Broadcast);
+        Assert.Equal("fdc3.instrument", frame.GetProperty("payload").GetProperty("context").GetProperty("type").GetString());
+    }
+
+    // --- teardown ------------------------------------------------------------
+
+    [Fact]
+    public async Task A_holder_disconnect_drops_its_demand_and_forgets_the_channel()
+    {
+        // The spec's retention rule: the tracked holder "MUST be retained until the receiving
+        // application sends a `disconnect` message, after which it can be discarded."
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, null);
+        h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null)));
+
+        h.Channels.Route(session, Decode(DisconnectFrame(minted.Id)));
+
+        Assert.Equal(0, h.Bus.ListenerCounts(BusChannel)[^1]);
+        // Discarded: a frame quoting the id no longer routes at all.
+        Assert.False(h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null))));
+        // …and nothing more is published for it.
+        await h.Bus.AppPublishesAsync(BusChannel, """{"pair":"EURUSD"}""");
+        Assert.Empty(channel.SentOfType(PrivateChannelMessageTypes.Broadcast));
+    }
+
+    [Fact]
+    public async Task A_holders_socket_closing_releases_the_stream_without_waiting_for_a_timeout()
+    {
+        // The failure mode this whole class exists to prevent: a consumer that vanishes without
+        // saying goodbye leaving a container producer running for nobody. The socket closing is the
+        // signal, so the release is deterministic rather than a stream falling quiet for N seconds.
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, _) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, null);
+        h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null)));
+        Assert.Equal(1, h.Bus.ListenerCounts(BusChannel)[^1]);
+
+        await h.Agents.RemoveAsync(session, AgentCloseReason.Unresponsive, "socket closed", CancellationToken.None);
+
+        Assert.Equal(0, h.Bus.ListenerCounts(BusChannel)[^1]);
+    }
+
+    [Fact]
+    public async Task The_providing_app_going_away_disconnects_every_holder()
+    {
+        // The other end of the same problem: a holder waiting on a stream whose producer has been
+        // evicted learns from a message, not from data merely stopping. Driven off the registry's
+        // level, so a missed lifecycle event cannot leave a channel pointing at a dead instance.
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, null);
+        h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Id, null)));
+
+        h.Registry.Unregister("fx-trader", "inst-1");
+
+        var goodbye = await channel.WaitForFrameAsync(PrivateChannelMessageTypes.OnDisconnect);
+        Assert.Equal(minted.Id, goodbye.GetProperty("payload").GetProperty("channelId").GetString());
+        Assert.Equal("openfin-container", goodbye.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+    }
+
+    // --- agent-created channels (the relay direction) ------------------------
+
+    [Fact]
+    public async Task A_holders_listener_event_is_relayed_to_the_creating_agent_with_the_bridges_own_source_stamp()
+    {
+        // Both ends are sockets, so the bridge is a relay: "Broadcasts and event messages should be
+        // addressed to the Desktop Agent that created the channel." The source stamp is the
+        // bridge's, not the sender's claim — the anti-impersonation rule applied to channel traffic.
+        using var h = Build();
+        var (creator, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
+        var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindHolder("pc-remote", holder, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
+
+        h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", "fdc3.instrument")));
+
+        var relayed = await creatorChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnAddContextListener);
+        Assert.Equal("pc-remote", relayed.GetProperty("payload").GetProperty("channelId").GetString());
+        Assert.Equal("acme", relayed.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+        Assert.Equal("chart-1", relayed.GetProperty("meta").GetProperty("source").GetProperty("instanceId").GetString());
+        _ = creator;
+    }
+
+    [Fact]
+    public async Task A_broadcast_on_a_container_created_channel_is_refused_because_result_channels_are_one_way()
+    {
+        // A container result channel streams creator → holder. Publishing a holder's broadcast onto
+        // the app's bus channel would announce it as producer data to everything else reading that
+        // channel, so it is dropped where it can be logged rather than laundered.
+        using var h = Build();
+        RegisterStreamingApp(h.Registry);
+        var (session, _) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Id, session, null);
+
+        var routed = h.Channels.Route(session, Decode(Frames.Utf8($$"""
+        {
+          "type": "PrivateChannel.broadcast",
+          "payload": { "channelId": "{{minted.Id}}", "context": { "type": "demo.fx.quote", "pair": "EURUSD" } },
+          "meta": { "requestUuid": "r-9", "timestamp": "2026-07-29T10:00:00.000Z" }
+        }
+        """)));
+
+        Assert.False(routed);
+        lock (h.Bus.Published) Assert.DoesNotContain(h.Bus.Published, p => p.Payload is ChannelDataMessage);
+    }
+
+    [Fact]
+    public async Task The_creating_agent_disconnecting_tells_every_holder_the_channel_is_over()
+    {
+        using var h = Build();
+        var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
+        var (holder, holderChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindHolder("pc-remote", holder, null);
+
+        await h.Agents.RemoveAsync(creator, AgentCloseReason.Unresponsive, "socket closed", CancellationToken.None);
+
+        var goodbye = await holderChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnDisconnect);
+        Assert.Equal("pc-remote", goodbye.GetProperty("payload").GetProperty("channelId").GetString());
+    }
+
+    [Fact]
+    public async Task An_unknown_channel_id_is_dropped_rather_than_answered()
+    {
+        // Every PrivateChannel exchange is "Request only" — there is no response frame in which to
+        // report an unroutable one, so the honest outcome is a dropped frame and a log line.
+        using var h = Build();
+        var (session, _) = await Frames.ConnectAsync(h.Agents, "acme");
+
+        Assert.False(h.Channels.Route(session, Decode(DisconnectFrame("pc-never-existed"))));
+    }
+
+    private static BridgingFrame Decode(ReadOnlyMemory<byte> frame)
+    {
+        var decoded = BridgingFrameCodec.Decode(frame.Span);
+        Assert.True(decoded.IsOk, decoded.Reason);
+        return decoded.Frame!;
+    }
+}

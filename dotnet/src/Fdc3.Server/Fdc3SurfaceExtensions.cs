@@ -65,6 +65,19 @@ public static class Fdc3SurfaceExtensions
         // so neither direction carries a private copy of the fan-out.
         services.AddSingleton<IPeerIntentBroker, PeerIntentBroker>();
         services.AddSingleton<IRaiseLoopGuard, RaiseLoopGuard>();
+        // The Channel arm of IntentResult: the bookkeeping FDC3 requires for a PrivateChannel handed
+        // back as an intent result, and the translation between a container app's bus channel and
+        // the spec's PrivateChannel.* frames. Registered with an explicit factory for one reason —
+        // routing a frame to a channel's CREATING agent needs the peer set, and the peer set is the
+        // AgentSessionRegistry, which takes this registry. Resolving IAgentPeers inside the lookup
+        // closure (at call time, not construction time) is what keeps that a collaboration rather
+        // than a container cycle.
+        services.AddSingleton<IResultChannelRegistry>(sp =>
+        {
+            var channels = ActivatorUtilities.CreateInstance<ResultChannelRegistry>(sp);
+            channels.PeerLookup = name => sp.GetRequiredService<IAgentPeers>().ByAssignedName(name);
+            return channels;
+        });
         services.AddSingleton<IIntentRequestRouter, IntentRequestRouter>();
         // One registry instance behind two seams: the connection layer's (IAgentSessionRegistry)
         // and the peer set the outbound direction resolves against (IAgentPeers). Naming the

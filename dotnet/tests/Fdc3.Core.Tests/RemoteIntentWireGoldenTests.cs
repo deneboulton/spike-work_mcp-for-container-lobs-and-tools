@@ -137,6 +137,28 @@ public sealed class RemoteIntentWireGoldenTests
     }
 
     [Fact]
+    public void RaiseIntent_response_relays_the_Channel_arm_to_the_container()
+    {
+        // A remote handler's result may be a channel, and this link carries the arm rather than
+        // flattening it — the container is told the truth about what came back. What the container
+        // can then DO with it is the documented asymmetry (docs/FDC3-COVERAGE.md): the id is
+        // relayed, and driving its lifecycle from a container app is not yet wired.
+        const string json = """
+        {
+          "resolution": { "intent": "QuoteStream", "source": { "appId": "blotter", "instanceId": "i-1", "desktopAgent": "zenith" } },
+          "result": { "channel": { "id": "pc-remote-1", "type": "private" } },
+          "source": { "desktopAgent": "zenith" }
+        }
+        """;
+
+        var response = Bind<RemoteRaiseIntentResponse>(json);
+
+        Assert.Equal("pc-remote-1", response.Result!.Channel!.Id);
+        Assert.Equal("private", response.Result.Channel.Type);
+        Assert.Null(response.Result.Context);
+    }
+
+    [Fact]
     public void RaiseIntent_failure_keeps_the_FDC3_error_literal_and_its_phase()
     {
         const string json = """

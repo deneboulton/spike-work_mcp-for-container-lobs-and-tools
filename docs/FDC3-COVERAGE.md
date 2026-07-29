@@ -55,7 +55,15 @@ order ticket on the actual `fx-trader` window, answering with the two-phase
 `fx://blotter` resource link. **Kernel and app-direct topologies behaved identically from the
 agent's side** — which is the whole claim the two topologies exist to make: an external agent
 cannot tell which one it is talking to.
-**Still out of scope:** channels.
+
+An intent result may now also be a **channel**. A container app declares `channel<contextType>` on
+its intent binding beside the app-hosted channel it streams over, and a raise is answered with the
+`Channel` arm of `IntentResult`: a per-raise PrivateChannel whose lifecycle
+(`onAddContextListener` / `onUnsubscribe` / `onDisconnect`) the bridge translates into the same
+demand-driven producer contract a channel-backed resource uses. The traffic rides the spec's own
+`PrivateChannel.*` exchanges. **Still out of scope:** user and app channels, `broadcast` outside a
+result channel, and the container app as the *holder* of a remote agent's result channel (see the
+deviation below).
 
 ## Coverage
 
@@ -76,11 +84,13 @@ cannot tell which one it is talking to.
 | **JWT authentication** | 🔜 | The *seam* exists and the `authRequired` / `authenticationFailed` path is complete; no JWT verifier ships. The default `DevOpenAgentAuthenticator` is **dev-open and not fit for production** — see "Security posture" below. |
 | **`findIntent` / `findIntentsByContext`** | ✅ | Batch 2. Registry projection in `IntentCatalog` (`dotnet/src/Fdc3.Core/Intents/IntentCatalog.cs`), wired to the socket by `IntentRequestRouter`. Answers from the *live* registry — running providers carry an `instanceId`, launchable apps ride along as latents without one. **Filtering follows the spec's MUST** — *"An optional input context object and/or `resultType` argument may be specified, which the resolver MUST use to filter the returned applications such that each supports the specified input and result types"* (`api/ref/DesktopAgent.md`) — so a context type no app binds yields no candidates, and the caller correctly sees `ResolveError.NoAppsFound`; the `resultType` half of that same sentence has its own row below. Worth knowing when integrating: a *wrong* context type is therefore indistinguishable from "nobody handles this intent". Tests: `IntentCatalogTests`, `IntentWireGoldenTests`, and live in `packages/fdc3-agent/test/e2e.live.test.ts`. |
 | **`resultType` (filtering, and `AppMetadata.resultType`)** | ✅ | An intent binding declares what it RETURNS — an optional `resultType` on the registration wire (TS `ToolBindingSchema` ↔ C# `ToolBinding`, golden parity both ways), written by the app team beside the intent and input context type. `IntentCatalog.AppsOf` surfaces that declaration on `AppMetadata.resultType` — *"The type of output returned for any intent specified during resolution"* (`api.schema.json`) — reading each provider's OWN binding, since a merged capability group is several apps' claims and not one. Filtering is **exact string equality**, which the conformance suite settles: `findIntent("cTestingIntent", testContextX, "testContextZ")` returns only the app registered `cTestingIntent(testContextX) => testContextZ` (`api/conformance/Intents-Tests.md`). **An app that declared nothing is excluded** from a result-typed query while staying fully discoverable without one — the same table's app **G** behaves that way, and "unknown" must not be read as "matches". A launchable latent has no binding, so result-typed discovery sees only what is running. Tests: `IntentCatalogTests` (declared / undeclared / wrong-type / latent / unfiltered), `ProtocolJsonTests`, `packages/interop/test/protocol.test.ts`. |
-| **`resultType`: the `channel` / `channel<type>` convention** | ❌ | FDC3 spells a channel result `"channel"` or `"channel<contextType>"` (`api/spec.md`). **A binding declaring one is refused at registration** by `CapabilityRegistry.ValidateTool` (and by the TS zod schema), because the `Channel` arm of `IntentResult` is unimplemented here — accepting the declaration would advertise a desk that can never honour it. A `channel`/`channel<…>` query therefore matches no container app, which is the correct answer rather than a gap. The spec's one non-exact filter rule — *"If intent resolution to an app returning a channel is requested without a specified context type, the desktop agent MUST include both apps that are registered as returning a channel and those registered as returning a channel with a specific type"* (`api/ref/DesktopAgent.md`) — is deliberately **not** implemented: it has no declaration it could widen onto. It lands with the Channel result arm (Stage 5 batch 5). |
+| **`resultType`: the `channel` / `channel<type>` convention** | ✅ | FDC3 spells a channel result `"channel"` or `"channel<contextType>"` (`api/spec.md`). A binding may declare either, **paired with the app-hosted channel it streams over** (`ToolBinding.resultChannelId`); `CapabilityRegistry.ValidateTool` and the TS zod schema refuse each half without the other. The pairing is what makes the declaration checkable rather than a promise about handler behaviour — see "What `channel<X>` guarantees" below. The spec's one **non-exact filter rule** is implemented and pinned to the conformance suite: *"If intent resolution to an app returning a channel is requested without a specified context type, the desktop agent MUST include both apps that are registered as returning a channel and those registered as returning a channel with a specific type in the response"* (`api/ref/DesktopAgent.md`). So `findIntent(…, "channel")` matches both `channel` and `channel<X>` declarations, while `findIntent(…, "channel<X>")` stays exact — `2.0-FindIntentAppDByResultChannel1` returns apps **E** and **F**, `…Channel2` returns **F** alone (`api/conformance/Intents-Tests.md`). Widening is one-way on purpose: an app that promised only "a channel" has not promised one carrying `X`. Tests: `IntentCatalogTests.A_channel_request_widens_onto_typed_channel_declarations` / `…A_typed_channel_request_stays_exact…`, `packages/interop/test/protocol.test.ts`. |
 | **`raiseIntent` → `raiseIntentResponse` → `raiseIntentResultResponse`** | ✅ | Batch 2. The two-phase raise: phase 1 `IntentResolution` (who took it — `source.instanceId` MUST be set, so a live provider answers early and a launch target answers with its result), phase 2 `IntentResult` (the answer). Same resolve → validate → dispatch pipeline as MCP (`IntentCatalog` over `IProviderResolver` + `IInvocationDispatcher`). The spec requires `raiseIntentRequest` to carry `app: AppIdentifier`, so a bridged raise is always pre-targeted and the bridge never resolves ambiguity. |
 | **Context validation** | ✅ | Two gates, in this order. **(1) The standard context schemas**, vendored at `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` and embedded in `Fdc3.Core` — `ContextSchemaCatalog` evaluates every raise's context against the schema its `type` names, with an unknown type degrading to the base `context.schema.json`. This answers the spec's SHOULD: *"Where this contract is enforceable by schema… the FDC3 API implementation SHOULD enforce compliance and return an error if the interface is not met"* (`api/spec.md`). It is a **floor, not a ceiling** — the base context is `"additionalProperties": true` and the standard says derived types "define the minimum set of fields… but this can always be extended with custom fields as appropriate" (`context/spec.md`), so a standard context carrying an organisation's own fields is accepted. It runs on **every** raise origin: socket-origin at a container app, socket-origin forwarded to a peer, and container-origin outbound — the forwarded cases have no other contract available, since bridging has no `addIntentListener` and a remote app's `inputSchema` is never ours to see. **(2) The target's registered `inputSchema`**, for a container target only (via the resolver). Both refusals wear `ResolveError.MalformedContext` — the spec's only member for an unusable context — and are told apart by the logged detail: gate 1 names the standard schema, gate 2 names the app. Results are deliberately **not** gated: an intent result is the app's own structured output, delivered as `IntentResult.context` as-is (see "Why raising at a container app needs no app-side change"). |
-| **`IntentResult`: `Context` and `void`** | ✅ | The two arms we support. A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
-| **`IntentResult`: `Channel`** | ❌ → 🔜 | Answered honestly as unsupported today; promoted to a committed later task (**Stage 5 batch 5**) — a PrivateChannel intent result, riding Stage 4B's channel lifecycle. The refusal is enforced at *registration* too, so no app can advertise a channel result type it could not honour — see the `channel<type>` row above. |
+| **`IntentResult`: `Context` and `void`** | ✅ | A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
+| **`IntentResult`: `Channel`** | ✅ | The third arm. `api.schema.json#/definitions/Channel` is `{ id, type: "app"\|"private"\|"user" }` with `additionalProperties: false`, so a channel crosses a bridge as **an id and nothing else** — every other fact about it is bridge-side state keyed on that id (`Fdc3.Core/Intents/ResultChannelRegistry.cs`), which is exactly what the spec asks for. A container app's raise is answered with a freshly minted `private` channel per raise; a remote agent's channel is recorded on relay so its holder's traffic routes back. Wire: `Fdc3Channel` + `IntentResult.Channel` (C#) ↔ `ChannelSchema` (`packages/fdc3-agent/src/wire.ts`) ↔ `Fdc3ChannelSchema` (`packages/interop/src/protocol/fdc3Remote.ts`), golden parity both ways. Tests: `IntentWireGoldenTests`, `ResultChannelTests`, `packages/fdc3-agent/test/wire.test.ts`, and live end to end in `packages/fdc3-agent/test/e2e.live.test.ts`. |
+| **`PrivateChannel.broadcast` / `.onAddContextListener` / `.onUnsubscribe` / `.onDisconnect`** | ✅ | The traffic a result channel carries, in the **spec's own shapes** (`bridging/privateChannel*.schema.json`) rather than ours — the opposite of the choice made for the container link, and for the plain reason that the spec defines these and defines no bridging `addIntentListener`. All four are "Request only" exchanges, routed by the rule the spec states: *"Broadcasts and event messages should be addressed to the Desktop Agent that created the channel… If any of those listeners are remote, the message should be repeated back to the bridge, once for each listener with the destination set as a full `AppIdentifier`."* Where the creator is a container app, the events are translated onto that app's bus `channel.listeners` count instead of relayed, so the app's producer starts at 0→1 and stops at →0 with no app-side awareness of FDC3. `PrivateChannelMessages.cs` ↔ `wire.ts`. |
+| **`PrivateChannel.eventListenerAdded` / `.eventListenerRemoved`** | ❌ | **Knowing omission.** They tell the bridge which lifecycle handlers a channel's CREATOR has registered, so a Desktop Agent may skip sending events nobody listens for. This bridge always forwards, so the optimisation has nothing to switch off; a message whose only effect would be to suppress correct behaviour is better absent than half-honoured. Reversible without a wire change. |
 | **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Policy refusal:** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` — *"Returned if the intent and context could not be delivered to the selected application or instance, for example because it has not added an intent handler within a timeout"*. The member states the fact (not delivered) and offers one cause among others rather than fixing it, which is what makes it honest here. The near-misses are category errors, not close calls: the only admissible `AccessDenied` is `ChannelError`'s, scoped to `joinUserChannel`/`getOrCreateChannel`, and `AgentError` is scoped to `getAgent` and is not in the closed union at all. Deviation: a policy refusal is wire-indistinguishable from a genuine delivery failure; the reason reaches the log and the kernel activity feed only. |
 | **`findIntent` fan-out to connected agents** | ✅ | Batch 3. `IntentRequestRouter.FanOutAsync` asks the container's local catalog AND every other connected agent in parallel, each within `Fdc3:PeerRequestTimeoutMs` (default 1500ms, the spec's recommended max for a DA to answer the bridge). Tests: `IntentFanoutTests`, and **live agent-to-agent** in `packages/fdc3-agent/test/two-agent.live.test.ts`. |
 | **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. The bridge also **stamps `desktopAgent` onto every peer's `AppMetadata`**, which the spec assigns to it and not to the answering agent — *"the `AppMetadata` elements in the `AppIntent` do not have a `desktopAgent` field yet, and the `meta` element does not contain a `sources` element, both of which the bridge will add"* (`agent-bridging/ref/findIntent.md`). Without it a remote candidate is indistinguishable from a local app and the caller's follow-up raise resolves against its own agent. A value the peer did set is preserved, so an agent fronting a further agent's apps keeps that provenance. |
@@ -88,7 +98,7 @@ cannot tell which one it is talking to.
 | **Registering a connected agent's apps into `CapabilityRegistry`** | ❌ | **Not done, and deliberately so — see the loud note below.** Remote apps are discovered by fan-out, never registered, so they never reach the MCP surface (the "FDC3 bridge doesn't extend MCP" decision holds structurally). |
 | **Container app *initiating* discovery + a raise at a remote app** | ✅ (headless) | Batch 3c. The kernel's interop broker overrides `handleInfoForIntent` / `handleInfoForIntentsByContext` to **merge** its own registry with a bridge fan-out, and `handleFiredIntent` routes a target naming another `desktopAgent` out instead of calling `setIntentTarget`. The bridge half is `RemoteIntentGateway` (`dotnet/src/Fdc3.Core/Intents/RemoteIntentGateway.cs`) over the same `IPeerIntentBroker` the socket-origin direction uses — one fan-out implementation, two origins. Wire: `platform/fdc3/remote`, mirrored TS (`packages/interop/src/protocol/fdc3Remote.ts`) ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways. Tests: `RemoteIntentTests`, `RemoteIntentWireGoldenTests`, `packages/kernel/test/remoteIntents.test.ts`, `packages/interop/test/fdc3Remote.test.ts`. **Not yet run live under OpenFin** — see the deviations below for what that run must confirm. |
 | **Loop protection on remote raises** | ✅ | Batch 3c, and deliberately **never as extra fields on FDC3 frames** (their shapes are spec-fixed; a non-standard field would break conforming agents). Three mechanisms instead: a self-target refusal, a bounded `route` on our own bus message (`Fdc3:MaxRemoteHops`, and a target already on the route is refused), and bridge-internal in-flight state (`IRaiseLoopGuard`) that refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled — the cycle a route cannot see, because it crosses a socket that cannot carry one. |
-| **Channels: `broadcast`, `PrivateChannel.*`** | ❌ | Out of scope for this surface. Note the distinction: channel *state* is synchronised at connect (step 5, required to connect at all), but no channel *messaging* is implemented. An agent that broadcasts will not reach container apps. |
+| **Channels: `broadcast`, user channels, app channels** | ❌ | Out of scope for this surface. Note the three distinctions. Channel *state* is synchronised at connect (step 5, required to connect at all). `PrivateChannel.*` messaging **is** implemented, but only for a channel handed back as an intent result (the rows above) — that is the whole of the channel messaging here. Plain `broadcast` on a user or app channel is not implemented: an agent that broadcasts will not reach container apps. |
 | **`open`, `findInstances`, `getAppMetadata`** | ❌ | Out of scope — the plan's remit is intent-based workflows and what directly supports them. |
 
 > ### ⚠️ FDC3 Desktop Agent Bridging has **no `addIntentListener` message**
@@ -165,6 +175,86 @@ deviation remains on the failure path: a remote raise that fails **after** resol
 (`errorPhase: 'result'`, which FDC3 would surface on `getResult()`) rejects `raiseIntent` instead,
 because a failed answer carries no `IntentResolution` to hand back and `source.instanceId` MUST be
 set. The FDC3 error literal is preserved either way.
+
+## What `channel<X>` guarantees, and what it does not
+
+The dangerous version of this feature would be an app declaring `channel<demo.fx.quote>` and a
+handler that forgets to return a channel: result-typed discovery would then advertise a desk that
+answers with the wrong arm, and the caller finds out at the worst moment. That failure is designed
+out rather than documented away.
+
+**The binding declares the channel, and the platform returns it.** A channel result type is only
+registrable together with `resultChannelId`, the app-hosted channel the stream lives on
+(`CapabilityRegistry.ValidateTool` refuses either half alone). `IntentCatalog` then reads the arm
+off the BINDING, not off the handler: a raise of such an intent is answered with a minted
+PrivateChannel over that channel *whatever the handler returned*. So the guarantee is structural —
+**a registered `channel<X>` cannot be dishonoured by handler code**, because handler code is not on
+that path.
+
+Three things it deliberately does not guarantee, stated because a guarantee whose edges are unclear
+is worse than none:
+
+- **That anything is published.** A hand-rolled registration naming a channel it never hosts yields
+  a live, silent stream. The platform API (`registerIntentTool({ resultChannel })`) wires the
+  producer for you, which is why that is the supported path; the registry cannot check a claim about
+  behaviour the app has not exhibited yet.
+- **That the contexts really are `X`.** The declared type is stamped onto a published datum that
+  carries none — the outbound mirror of the dispatcher stamping the input `contextType` — so a
+  subscriber's typed `addContextListener(X, …)` matches. An app that publishes contexts already
+  typed as something else keeps its own type. Result contexts are not schema-gated anywhere on this
+  surface (see "Why raising at a container app needs no app-side change"), and a stream is not the
+  place to start.
+- **Anything about MCP.** MCP has no channel primitive. The same tool over `tools/call` returns the
+  handler's own value, which is why the handler still runs and still matters: one registration
+  answers an agent with an acknowledgement and a Desktop Agent with a stream, and neither is a
+  degraded version of the other.
+
+## What closes a result channel
+
+A result channel is the only thing on this surface with a lifetime longer than the request that
+created it, so it is the only thing that can leak. Every path that ends one is an **event**, not a
+timeout:
+
+| The end | What happens |
+|---|---|
+| The holder calls `disconnect()` | `PrivateChannel.onDisconnect` → the bridge drops the holder, rebalances demand, and (no holders left) discards the channel. This is the spec's own retention rule: the tracked holder *"MUST be retained until the receiving application sends a `disconnect` message, after which it can be discarded."* |
+| The holder unsubscribes | `PrivateChannel.onUnsubscribe` → demand −1; the channel survives and may be listened on again. |
+| The holder's **socket** closes | `AgentSessionRegistry.RemoveAsync` → `IResultChannelRegistry.DropSession`, in the same teardown that fails its pending requests. A consumer that vanishes without a goodbye still stops the producer, immediately. |
+| The **creating agent's** socket closes | Every holder is sent `PrivateChannel.onDisconnect` and the channel is discarded — a holder learns its stream ended from a message rather than from data merely stopping. |
+| The **creating app** is evicted, crashes or unregisters | The same, driven off `ICapabilityRegistry.Changed` and reconciled against the live instance set, so a missed lifecycle event cannot strand a channel on a dead instance. |
+
+What leaks if a peer vanishes: nothing on the bridge, because both vanishing cases above are
+socket-close driven. What can still be wrong for a moment is the *app's* producer, for exactly as
+long as a `channel.listeners` publish takes to reach it — the same window a dropped MCP subscription
+has, and the same recovery.
+
+Two bounds worth knowing. Result channels are **one-way** (creator → holder): a holder that
+broadcasts onto a container-created channel is refused with a WARNING rather than published onto the
+app's bus channel, because that channel's `channel.data` means "the producer produced" to every
+other reader of it. And PrivateChannel traffic is **not** charged against the per-agent intent
+quotas — those exist to be answered with a retryable refusal, and a "Request only" exchange has no
+response frame to refuse on; what bounds it instead is the per-session outbound queue depth, which
+already demotes a peer that stops reading.
+
+## Deviation — a remote agent's result channel is relayed, not yet consumable by a container app
+
+Three of the four directions a result channel can travel work end to end:
+
+| Creator → holder | Status |
+|---|---|
+| container app → remote agent | ✅ proven headlessly (`e2e.live.test.ts`) |
+| remote agent → remote agent | ✅ the bridge relays both the arm and the traffic (`ResultChannelTests`) |
+| container app → container app | n/a — the container's own broker mints PrivateChannels natively; the bridge is not in that path |
+| **remote agent → container app** | **❌ relayed only** |
+
+The last one: a remote handler's `IntentResult.channel` **is** carried to the container on
+`platform/fdc3/remote` (golden parity both ways), and the bridge records the creating agent so the
+channel is routable. What is missing is the container end — under OpenFin a desk's `getResult()`
+must settle with a real `PrivateChannel` object, which means the kernel's interop broker fronting the
+remote channel with a proxy PC of its own, the same shape of work its proxy *intent listener* already
+does for the Context arm. That is OpenFin-only and cannot be proven headlessly, so it is left
+undone rather than left half-done and unverified. A container app therefore receives the channel's
+id and no way to subscribe to it.
 
 ## Why raising at a container app needs no app-side change
 

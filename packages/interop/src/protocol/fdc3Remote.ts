@@ -146,11 +146,32 @@ export const Fdc3IntentResolutionSchema = z.object({
 export type Fdc3IntentResolution = z.infer<typeof Fdc3IntentResolutionSchema>;
 
 /**
- * `api.schema.json#/definitions/IntentResult` — the `context` arm and the void arm ({}). The
- * `channel` arm is out of scope for this surface (docs/FDC3-COVERAGE.md), so it is absent rather
- * than silently accepted.
+ * `api.schema.json#/definitions/Channel` — required `["id", "type"]` with `type` one of
+ * `["app", "private", "user"]`, and `additionalProperties: false`. A result channel is always
+ * `private`: it is minted for one raise and handed to one holder, which is what a PrivateChannel
+ * is for.
  */
-export const Fdc3IntentResultSchema = z.object({ context: Fdc3ContextSchema.optional() });
+export const Fdc3ChannelSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['app', 'private', 'user']),
+  displayMetadata: z
+    .object({ name: z.string().optional(), color: z.string().optional(), glyph: z.string().optional() })
+    .optional(),
+});
+export type Fdc3Channel = z.infer<typeof Fdc3ChannelSchema>;
+
+/**
+ * `api.schema.json#/definitions/IntentResult` — all three arms: `{ context }`, `{ channel }` and
+ * `{}` (void). The arms are exclusive by schema, so at most one member is ever present.
+ *
+ * A `channel` here is a stream a REMOTE agent's handler created, relayed to the container. What
+ * the container can do with it is the one asymmetry on this link and it is deliberate — see
+ * docs/FDC3-COVERAGE.md, "a remote agent's result channel is relayed, not yet consumable".
+ */
+export const Fdc3IntentResultSchema = z.object({
+  context: Fdc3ContextSchema.optional(),
+  channel: Fdc3ChannelSchema.optional(),
+});
 export type Fdc3IntentResult = z.infer<typeof Fdc3IntentResultSchema>;
 
 // --- requests ----------------------------------------------------------------

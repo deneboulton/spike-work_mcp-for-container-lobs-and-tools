@@ -12,8 +12,9 @@ import { z } from 'zod';
  *   - BridgingEnvelopes.cs (envelopes + metas)
  *   - BridgingIdentity.cs  (AppIdentifier, DesktopAgentIdentifier, BridgingError)
  *   - IntentApiTypes.cs     (AppIntent, IntentMetadata, AppMetadata, IntentResolution,
- *                            IntentResult, ResolveError, ResultError)
+ *                            IntentResult, Channel, ResolveError, ResultError)
  *   - IntentMessages.cs     (findIntent / findIntentsByContext / raiseIntent payloads)
+ *   - PrivateChannelMessages.cs (the PrivateChannel.* exchanges a result channel carries)
  */
 
 // --- message type literals ---------------------------------------------------
@@ -171,8 +172,28 @@ export const IntentResolutionSchema = z.object({
 export type IntentResolution = z.infer<typeof IntentResolutionSchema>;
 
 /**
- * api.schema.json#/definitions/IntentResult — the Context and void arms we support (Channel
- * is out of scope). void is the empty object; Context carries `{ context }`.
+ * api.schema.json#/definitions/Channel — required `["id", "type"]`, `type` one of
+ * `["app", "private", "user"]`, and `additionalProperties: false`.
+ *
+ * The closed shape is the reason a channel is usable at all across a bridge: it travels as an id
+ * and nothing else, so both agents must resolve that id through the bridge rather than through
+ * anything carried on the frame. `strictObject` here rather than a loose one on purpose — this
+ * schema's job in the parity suite is to fail if the C# record ever grows a field the spec has
+ * closed off.
+ */
+export const ChannelSchema = z.strictObject({
+  id: z.string().min(1),
+  type: z.enum(['app', 'private', 'user']),
+  displayMetadata: z
+    .object({ name: z.string().optional(), color: z.string().optional(), glyph: z.string().optional() })
+    .optional(),
+});
+export type Channel = z.infer<typeof ChannelSchema>;
+
+/**
+ * api.schema.json#/definitions/IntentResult — all three arms: `{ context }`, `{ channel }`, and
+ * `{}` (void). Modelled as one object with two optional members because the arms are exclusive by
+ * schema (each is `additionalProperties: false`), so at most one is ever present on the wire.
  *
  * The result context is deliberately LENIENT (any object, `type` not required) where the input
  * ContextSchema is strict: a container app's intent result is its own structured domain output,
@@ -182,8 +203,46 @@ export type IntentResolution = z.infer<typeof IntentResolutionSchema>;
  */
 export const IntentResultSchema = z.object({
   context: z.record(z.string(), z.unknown()).optional(),
+  channel: ChannelSchema.optional(),
 });
 export type IntentResult = z.infer<typeof IntentResultSchema>;
+
+// --- PrivateChannel exchanges (PrivateChannelMessages.cs) --------------------
+// The traffic a result channel carries once it has crossed a socket. All four are "Request only"
+// exchanges — fire and forget, no response (agent-bridging/spec.md, "Individual message
+// exchanges") — which is why nothing below has a response schema.
+
+export const PrivateChannelMessageTypes = {
+  broadcast: 'PrivateChannel.broadcast',
+  onAddContextListener: 'PrivateChannel.onAddContextListener',
+  onUnsubscribe: 'PrivateChannel.onUnsubscribe',
+  onDisconnect: 'PrivateChannel.onDisconnect',
+} as const;
+
+/** privateChannelBroadcastAgentRequest payload. Required: `["channelId", "context"]`. */
+export const PrivateChannelBroadcastPayloadSchema = z.object({
+  channelId: z.string().min(1),
+  context: ContextSchema,
+});
+
+/**
+ * The payload shared by `PrivateChannel.onAddContextListener` and `PrivateChannel.onUnsubscribe`:
+ * required `["channelId", "contextType"]`, `contextType` a `oneOf [string, null]` — "Should be
+ * null for an untyped listener."
+ *
+ * Required AND nullable, which is not the same as optional: an untyped listener must send an
+ * explicit `null`, so `.nullable()` without `.optional()` is the faithful transcription and a
+ * frame that omits the member fails here.
+ */
+export const PrivateChannelListenerPayloadSchema = z.object({
+  channelId: z.string().min(1),
+  contextType: z.string().nullable(),
+});
+
+/** privateChannelOnDisconnectAgentRequest payload. Required: `["channelId"]` — its only member. */
+export const PrivateChannelDisconnectPayloadSchema = z.object({
+  channelId: z.string().min(1),
+});
 
 // --- envelope metas (BridgingEnvelopes.cs) -----------------------------------
 

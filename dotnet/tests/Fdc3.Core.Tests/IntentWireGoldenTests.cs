@@ -143,4 +143,114 @@ public sealed class IntentWireGoldenTests
         // A void result is the empty object — no `context` key.
         Assert.False(JsonDocument.Parse(JsonSerializer.Serialize(IntentResult.Void, Fdc3Json.Options)).RootElement.TryGetProperty("context", out _));
     }
+
+    [Fact]
+    public void RaiseIntentResultResponse_round_trips_the_Channel_arm()
+    {
+        // api.schema.json#/definitions/Channel: required ["id", "type"], type ∈
+        // ["app", "private", "user"], additionalProperties: false. A result channel is `private`.
+        const string json = """
+        {
+          "type": "raiseIntentResultResponse",
+          "payload": { "intentResult": { "channel": { "id": "pc-9f2c", "type": "private" } } },
+          "meta": { "requestUuid": "req-3", "responseUuid": "res-3", "timestamp": "2026-07-29T10:00:05.000Z", "sources": [ { "desktopAgent": "openfin-container" } ] }
+        }
+        """;
+
+        var result = Bind<BridgeResponseMessage>(json).Payload.Deserialize<RaiseIntentResultSuccessResponsePayload>(Fdc3Json.Options)!;
+
+        Assert.Equal("pc-9f2c", result.IntentResult.Channel!.Id);
+        Assert.Equal("private", result.IntentResult.Channel.Type);
+        // Exclusive arms: the schema's `anyOf` members are each additionalProperties:false, so a
+        // channel result carries no context and vice versa.
+        Assert.Null(result.IntentResult.Context);
+    }
+
+    [Fact]
+    public void A_constructed_Channel_result_emits_the_channel_arm_and_nothing_else()
+    {
+        var json = JsonSerializer.Serialize(IntentResult.FromChannel(Fdc3Channel.PrivateChannel("pc-9f2c")), Fdc3Json.Options);
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.Equal("pc-9f2c", doc.RootElement.GetProperty("channel").GetProperty("id").GetString());
+        Assert.Equal("private", doc.RootElement.GetProperty("channel").GetProperty("type").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("context", out _));
+        // displayMetadata is optional and a PrivateChannel is not user-selectable, so it must not
+        // appear as a null — a member the schema does not require should be absent, not empty.
+        Assert.False(doc.RootElement.GetProperty("channel").TryGetProperty("displayMetadata", out _));
+    }
+
+    [Theory]
+    [InlineData(PrivateChannelMessageTypes.OnAddContextListener, "fdc3.instrument")]
+    [InlineData(PrivateChannelMessageTypes.OnUnsubscribe, null)]
+    public void PrivateChannel_listener_events_round_trip_with_a_required_nullable_contextType(string type, string? contextType)
+    {
+        // privateChannelOnAddContextListenerAgentRequest / …OnUnsubscribe…: required
+        // ["channelId", "contextType"], contextType a oneOf [string, null] — "Should be null for an
+        // untyped listener." Required AND nullable: an untyped listener sends an explicit null.
+        var literal = contextType is null ? "null" : $"\"{contextType}\"";
+        var json = $$"""
+        {
+          "type": "{{type}}",
+          "payload": { "channelId": "pc-9f2c", "contextType": {{literal}} },
+          "meta": { "requestUuid": "req-4", "timestamp": "2026-07-29T10:00:06.000Z", "source": { "appId": "acme-chart", "instanceId": "chart-1" } }
+        }
+        """;
+
+        var msg = Bind<AgentRequestMessage>(json);
+        var payload = msg.Payload.Deserialize<PrivateChannelListenerPayload>(Fdc3Json.Options)!;
+
+        Assert.Equal(type, msg.Type);
+        Assert.Equal("pc-9f2c", payload.ChannelId);
+        Assert.Equal(contextType, payload.ContextType);
+        // …and it is emitted even when null, because the schema lists it as required.
+        using var emitted = JsonDocument.Parse(JsonSerializer.Serialize(payload, Fdc3Json.Options));
+        Assert.True(emitted.RootElement.TryGetProperty("contextType", out _));
+    }
+
+    [Fact]
+    public void PrivateChannel_broadcast_round_trips_a_context()
+    {
+        const string json = """
+        {
+          "type": "PrivateChannel.broadcast",
+          "payload": { "channelId": "pc-9f2c", "context": { "type": "demo.fx.quote", "pair": "EURUSD", "mid": 1.0842 } },
+          "meta": {
+            "requestUuid": "req-5",
+            "timestamp": "2026-07-29T10:00:07.000Z",
+            "source": { "appId": "fx-trader", "instanceId": "inst-1", "desktopAgent": "openfin-container" },
+            "destination": { "appId": "acme-chart", "instanceId": "chart-1", "desktopAgent": "acme" }
+          }
+        }
+        """;
+
+        var msg = Bind<BridgeRequestMessage>(json);
+        var payload = msg.Payload.Deserialize<PrivateChannelBroadcastPayload>(Fdc3Json.Options)!;
+
+        Assert.Equal(PrivateChannelMessageTypes.Broadcast, msg.Type);
+        Assert.Equal("pc-9f2c", payload.ChannelId);
+        Assert.Equal("demo.fx.quote", payload.Context.GetProperty("type").GetString());
+        // The destination the spec asks for on a repeated broadcast: a full AppIdentifier plus the
+        // agent hosting it, so the receiving DA knows which of its apps the message is for.
+        Assert.Equal("acme", msg.Meta.Destination!.DesktopAgent);
+        Assert.Equal("chart-1", msg.Meta.Destination.InstanceId);
+    }
+
+    [Fact]
+    public void PrivateChannel_onDisconnect_carries_only_the_channel_id()
+    {
+        const string json = """
+        {
+          "type": "PrivateChannel.onDisconnect",
+          "payload": { "channelId": "pc-9f2c" },
+          "meta": { "requestUuid": "req-6", "timestamp": "2026-07-29T10:00:08.000Z", "source": { "appId": "acme-chart", "desktopAgent": "acme" } }
+        }
+        """;
+
+        var payload = Bind<AgentRequestMessage>(json).Payload.Deserialize<PrivateChannelDisconnectPayload>(Fdc3Json.Options)!;
+
+        Assert.Equal("pc-9f2c", payload.ChannelId);
+        using var emitted = JsonDocument.Parse(JsonSerializer.Serialize(payload, Fdc3Json.Options));
+        Assert.Single(emitted.RootElement.EnumerateObject());
+    }
 }

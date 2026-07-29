@@ -92,8 +92,20 @@ public sealed class IntentCatalog(
     IInvocationDispatcher dispatcher,
     ContextSchemaCatalog contexts,
     Fdc3BridgeOptions options,
-    ILogger<IntentCatalog> log) : IIntentCatalog
+    ILogger<IntentCatalog> log,
+    IResultChannelRegistry? resultChannels = null) : IIntentCatalog
 {
+    /// <summary>
+    /// The channel a raise of this binding answers with: the app's hosted bus channel plus the
+    /// context type its stream carries. Null for every ordinary binding.
+    ///
+    /// <para>Read from the BINDING rather than from what the handler returned, which is what makes
+    /// a <c>channel&lt;X&gt;</c> declaration verifiable. The platform mints and returns the channel;
+    /// the handler's own value is the answer the MCP surface gets, and the FDC3 <c>IntentResult</c>
+    /// arms are exclusive by schema (each is <c>additionalProperties: false</c>), so a channel
+    /// binding answers FDC3 with the channel and nothing else.</para>
+    /// </summary>
+    private sealed record ResultChannelSpec(string BusChannelId, string? ContextType);
     public AppIntent? FindIntent(string intent, JsonElement? context, string? resultType)
     {
         var contextType = ContextType(context);
@@ -175,7 +187,7 @@ public sealed class IntentCatalog(
         switch (resolution)
         {
             case ProviderResolution.Resolved resolved:
-                return Task.FromResult<RaiseOutcome>(Accept(intent, app.AppId, group.Name, resolved.Invocation, ct));
+                return Task.FromResult<RaiseOutcome>(Accept(intent, app.AppId, group.Name, resolved.Invocation, ChannelSpecFor(group, app.AppId), ct));
             case ProviderResolution.ValidationFailed v:
                 // Gate 2's refusal, phrased so a log line cannot be mistaken for gate 1's: the
                 // context is a legitimate one of its type and THIS app still will not take it.
@@ -192,7 +204,7 @@ public sealed class IntentCatalog(
     /// target (instance known) answers phase 1 up front; a launch target defers its resolution
     /// until the launched instance appears in the registry.
     /// </summary>
-    private RaiseOutcome.Accepted Accept(string intent, string appId, string capability, ResolvedInvocation invocation, CancellationToken ct)
+    private RaiseOutcome.Accepted Accept(string intent, string appId, string capability, ResolvedInvocation invocation, ResultChannelSpec? channel, CancellationToken ct)
     {
         var container = options.ContainerAgentName;
 
@@ -203,7 +215,7 @@ public sealed class IntentCatalog(
                 Intent = intent,
                 Source = new AppIdentifier { AppId = appId, InstanceId = liveInstance, DesktopAgent = container },
             };
-            var result = DispatchAsync(invocation, early, ct);
+            var result = DispatchAsync(invocation, early, appId, liveInstance, channel, ct);
             return new RaiseOutcome.Accepted(early, result);
         }
 
@@ -211,16 +223,17 @@ public sealed class IntentCatalog(
         // instance the app registered, because IntentResolution.source.instanceId MUST be set
         // and the id does not exist until the launch lands. Resolution and result therefore
         // arrive together for a cold app — honest, and the app had to start anyway.
-        var deferred = DispatchThenResolveAsync(intent, appId, capability, invocation, ct);
+        var deferred = DispatchThenResolveAsync(intent, appId, capability, invocation, channel, ct);
         return new RaiseOutcome.Accepted(EarlyResolution: null, deferred);
     }
 
-    private async Task<RaiseResult> DispatchAsync(ResolvedInvocation invocation, IntentResolution resolution, CancellationToken ct)
+    private async Task<RaiseResult> DispatchAsync(
+        ResolvedInvocation invocation, IntentResolution resolution, string appId, string instanceId, ResultChannelSpec? channel, CancellationToken ct)
     {
         try
         {
             var result = await dispatcher.DispatchAsync(invocation, progress: null, ct).ConfigureAwait(false);
-            return new RaiseResult(resolution, ToIntentResult(result));
+            return new RaiseResult(resolution, ToIntentResult(result, appId, instanceId, channel));
         }
         catch (PlatformBusException ex)
         {
@@ -230,7 +243,7 @@ public sealed class IntentCatalog(
     }
 
     private async Task<RaiseResult> DispatchThenResolveAsync(
-        string intent, string appId, string capability, ResolvedInvocation invocation, CancellationToken ct)
+        string intent, string appId, string capability, ResolvedInvocation invocation, ResultChannelSpec? channel, CancellationToken ct)
     {
         JsonElement result;
         try
@@ -259,16 +272,58 @@ public sealed class IntentCatalog(
             Intent = intent,
             Source = new AppIdentifier { AppId = appId, InstanceId = liveInstance ?? appId, DesktopAgent = options.ContainerAgentName },
         };
-        return new RaiseResult(resolution, ToIntentResult(result));
+        return new RaiseResult(resolution, ToIntentResult(result, appId, liveInstance ?? appId, channel));
     }
 
     /// <summary>
-    /// Wrap a container handler's result as an <see cref="IntentResult"/>. A JSON object is the
-    /// Context arm (the app is expected to return a context-shaped result); anything else — a
-    /// null/absent result — is the void arm ("handled, nothing to return").
+    /// Wrap a container handler's result as an <see cref="IntentResult"/> — one of the schema's three
+    /// exclusive arms.
+    ///
+    /// <para><b>Channel</b> comes first because it is decided by the BINDING, not by the handler: an
+    /// intent whose binding names a result channel answers with a freshly minted per-raise
+    /// PrivateChannel id over that channel. That ordering is the whole verifiability argument — a
+    /// registered <c>channel&lt;X&gt;</c> cannot be dishonoured by a handler that returned a value
+    /// instead, because the value never reaches this arm. (It is not lost: the MCP projection of the
+    /// same call still returns it, which is how one tool serves an agent a summary and a Desktop
+    /// Agent a stream.)</para>
+    ///
+    /// <para>Otherwise a JSON object is the <b>Context</b> arm (the app's own structured output,
+    /// delivered as-is), and anything else — a null or absent result — is the <b>void</b> arm
+    /// ("handled, nothing to return").</para>
     /// </summary>
-    private static IntentResult ToIntentResult(JsonElement result) =>
-        result.ValueKind == JsonValueKind.Object ? IntentResult.FromContext(result) : IntentResult.Void;
+    private IntentResult ToIntentResult(JsonElement result, string appId, string instanceId, ResultChannelSpec? channel)
+    {
+        if (channel is not null && resultChannels is not null)
+        {
+            return IntentResult.FromChannel(
+                resultChannels.MintForContainerApp(appId, instanceId, channel.BusChannelId, channel.ContextType));
+        }
+        if (channel is not null)
+        {
+            // A channel binding with no registry composed in is a host that cannot honour the arm.
+            // Fail the RESULT phase rather than quietly downgrading to the handler's value: a caller
+            // that asked for a stream and was handed an object has been misled, and FDC3 has a
+            // member for exactly this ("NoResultReturned").
+            log.LogError("intent binding for '{App}' declares a result channel but no result-channel registry is composed in", appId);
+            throw new Fdc3IntentException(ResultError.NoResultReturned, "this bridge cannot serve a channel intent result");
+        }
+        return result.ValueKind == JsonValueKind.Object ? IntentResult.FromContext(result) : IntentResult.Void;
+    }
+
+    /// <summary>
+    /// The result-channel spec for the provider of <paramref name="capability"/> that
+    /// <paramref name="appId"/> owns, or null when its binding declares none. Read from THAT
+    /// provider's binding rather than the group's primary, for the same reason
+    /// <see cref="AppsOf"/> reads <c>resultType</c> per provider: a merged capability group is
+    /// several apps' claims, and one desk streaming does not make another one stream.
+    /// </summary>
+    private ResultChannelSpec? ChannelSpecFor(ProviderGroup capability, string appId)
+    {
+        var binding = capability.Providers.FirstOrDefault(p => p.App.AppId == appId)?.Tool.Binding;
+        return binding?.ResultChannelId is { } busChannelId
+            ? new ResultChannelSpec(busChannelId, ResultTypes.ContextTypeOf(binding.ResultType))
+            : null;
+    }
 
     // --- projection helpers --------------------------------------------------
 
@@ -302,18 +357,29 @@ public sealed class IntentCatalog(
     /// app that may never produce one. It is why declaring the field is worth an app team's time,
     /// and why the cost of not declaring it is visible rather than papered over.</para>
     ///
-    /// <para>Two consequences worth naming. A launchable LATENT carries no binding at all — it is a
-    /// directory entry, not a registration — so it cannot declare a result type and is excluded
-    /// from result-typed discovery for exactly the reason above; result-typed discovery therefore
-    /// sees only what is running. And a <c>channel</c> / <c>channel&lt;type&gt;</c> query matches
-    /// nothing, because <c>CapabilityRegistry</c> refuses such a declaration outright: the
-    /// <c>Channel</c> arm of <c>IntentResult</c> is unimplemented, so no app here can honour one.
-    /// The spec's one non-exact rule — a <c>"channel"</c> request MUST also match apps returning
-    /// <c>channel&lt;someType&gt;</c> (<c>api/ref/DesktopAgent.md</c>) — is deliberately not coded,
-    /// having no declaration it could ever widen onto; it becomes required with that arm.</para>
+    /// <para>A launchable LATENT carries no binding at all — it is a directory entry, not a
+    /// registration — so it cannot declare a result type and is excluded from result-typed discovery
+    /// for exactly the reason above; result-typed discovery therefore sees only what is running.</para>
+    ///
+    /// <para><b>Channels are the one non-exact rule, and it widens in one direction only.</b>
+    /// *"If intent resolution to an app returning a channel is requested without a specified context
+    /// type, the desktop agent MUST include both apps that are registered as returning a channel and
+    /// those registered as returning a channel with a specific type in the response"*
+    /// (<c>api/ref/DesktopAgent.md</c>). So a bare <c>"channel"</c> request matches both
+    /// <c>channel</c> and <c>channel&lt;X&gt;</c> declarations; a <c>"channel&lt;X&gt;"</c> request
+    /// stays exact, because an app that promised only "a channel" has not promised one carrying
+    /// <c>X</c>, and widening that way would hand a caller a stream of the wrong type. The
+    /// conformance suite pins both halves against the same app set — <b>E</b> declares
+    /// <c>sharedTestingIntent2(testContextY) =&gt; channel</c> and <b>F</b> declares
+    /// <c>=&gt; channel&lt;testContextZ&gt;</c>:
+    /// <c>findIntent("sharedTestingIntent2", testContextY, "channel")</c> returns E and F, while
+    /// <c>findIntent("sharedTestingIntent2", testContextY, "channel&lt;testContextZ&gt;")</c>
+    /// returns F alone (<c>api/conformance/Intents-Tests.md</c>).</para>
     /// </summary>
     private static bool MatchesResultType(string? declared, string? requested) =>
-        string.IsNullOrEmpty(requested) || string.Equals(declared, requested, StringComparison.Ordinal);
+        string.IsNullOrEmpty(requested)
+        || string.Equals(declared, requested, StringComparison.Ordinal)
+        || (requested == "channel" && ResultTypes.IsChannel(declared));
 
     /// <summary>
     /// The AppMetadata for one capability group's candidates: live providers (instance known),

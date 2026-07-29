@@ -246,6 +246,55 @@ identical bytes — the desks needed no change. Prove it headlessly with the bri
 raises over `/fdc3`). Details in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) and FLOWS
 "FDC3 raiseIntent from outside".
 
+#### Worked example: an intent whose answer is a live stream (`IntentResult` = Channel)
+
+FDC3 lets a raise answer with a **channel** instead of a value — the caller subscribes and data
+arrives until it disconnects. Desk 7 registers `stream-fx-quotes` that way, and the interesting part
+is that the *same* registration serves two protocols honestly:
+
+```ts
+// The desk (apps/fx-trader/src/platform/boot.ts) — one call, one extra field.
+client.registerIntentTool({
+  name: 'stream-fx-quotes',
+  intent: 'StreamFxQuotes',
+  contextType: 'demo.fx.streamRequest',
+  resultType: 'channel<demo.fx.quote>',          // ← FDC3's channel-result syntax
+  resultChannel: {                                // ← the channel it streams over
+    channelId: 'fx.quotes',
+    start: (publish) => { const t = setInterval(() => publish(quote()), 1000); return () => clearInterval(t); },
+  },
+  handler: ({ pair }) => ({ pair, streaming: true }),   // ← what MCP gets
+});
+```
+
+From the **FDC3** side (`packages/fdc3-agent`, or any bridging client):
+
+```ts
+// Discovery: a bare "channel" request matches `channel<X>` declarations too — the spec's one
+// non-exact filter rule, and the reason `findIntent(…, 'demo.fx.quote')` would NOT find this desk.
+await agent.findIntent('StreamFxQuotes', { type: 'demo.fx.streamRequest' }, 'channel');
+
+const { result } = await agent.raiseIntent(
+  'StreamFxQuotes', { type: 'demo.fx.streamRequest', pair: 'EURUSD' },
+  { appId: 'fx-trader', desktopAgent: 'openfin-container' },
+);
+result.channel;            // { id: 'pc-…', type: 'private' } — and no `context`: the arms are exclusive
+
+const sub = agent.subscribeResultChannel(result.channel, 'demo.fx.quote', (q) => console.log(q));
+// …quotes arrive. Watch the desk's Platform Activity feed: "first quote-stream subscriber —
+// pricer feed started". Nothing streamed before this line: demand begins at the LISTENER.
+sub.disconnect();          // …"last quote-stream subscriber left — pricer feed stopped"
+```
+
+From the **MCP** side, `tools/call` `stream-fx-quotes` returns `{ pair, streaming: true }`. MCP has
+no channel primitive, so the agent gets the handler's acknowledgement rather than a pretend stream —
+one tool, two truthful answers.
+
+Prove it headlessly with the bridge up (`npm run bridge`):
+`npx vitest run packages/fdc3-agent/test/e2e.live.test.ts`. Details in
+[docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) (*"What `channel<X>` guarantees"* and *"What closes a
+result channel"*) and FLOWS *"An intent result that IS a channel"*.
+
 #### Worked example: a container desk raises at a remote agent's app
 
 The other direction. Under OpenFin in kernel topology a desk calls plain FDC3 — no platform
