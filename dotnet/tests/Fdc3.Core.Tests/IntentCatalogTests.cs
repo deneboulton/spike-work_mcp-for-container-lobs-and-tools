@@ -88,6 +88,8 @@ public sealed class IntentCatalogTests
 
         public void RecordAgentCreated(string channelId, string creatorAgent) { }
         public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp) { }
+        public void BindContainerHolder(string channelId, AppIdentifier? holderApp) { }
+        public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request) => RemoteChannelEventAck.Ok();
         public bool Route(AgentSession from, BridgingFrame frame) => false;
         public void DropSession(AgentSession session) { }
         public void Dispose() { }

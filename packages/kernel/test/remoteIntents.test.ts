@@ -1,6 +1,11 @@
-import { RemoteIntentMessageTypes, type Fdc3Context, type RemoteRaiseIntent } from '@platform/interop';
+import {
+  RemoteIntentMessageTypes,
+  type Fdc3Context,
+  type RemoteChannelEventRequest,
+  type RemoteRaiseIntent,
+} from '@platform/interop';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createKernelInteropOverride } from '../src/interopBroker.js';
+import { createKernelInteropOverride, type RemoteChannelLink } from '../src/interopBroker.js';
 import { KernelRegistry } from '../src/registry.js';
 
 /**
@@ -240,6 +245,70 @@ interface FakeContainer {
   registrations: string[];
   /** How many interop clients the kernel has connected — one per attach ATTEMPT. */
   connects: number;
+  /** Every PrivateChannel the kernel minted, in order. */
+  channels: FakePrivateChannel[];
+}
+
+/**
+ * A PrivateChannel the way OpenFin hands one back from `createPrivateChannel`, with the 2.0-level
+ * `on*` getters. `fire*` is the test standing in for the runtime: it is what happens when the DESK
+ * on the far end adds a listener, unsubscribes, or goes away.
+ */
+interface FakePrivateChannel {
+  broadcasts: Array<Record<string, unknown>>;
+  disconnects: number;
+  /** How many lifecycle subscriptions are still live — a leak shows up as this never reaching 0. */
+  liveListeners: number;
+  fireAddContextListener(contextType?: string): void;
+  fireUnsubscribe(contextType?: string): void;
+  fireDisconnect(): void;
+}
+
+function makePrivateChannel(): FakePrivateChannel {
+  const handlers: { add?: (t?: string) => void; unsub?: (t?: string) => void; gone?: () => void } = {};
+  const pc: FakePrivateChannel & Record<string, unknown> = {
+    broadcasts: [],
+    disconnects: 0,
+    liveListeners: 0,
+    fireAddContextListener: (contextType) => handlers.add?.(contextType),
+    fireUnsubscribe: (contextType) => handlers.unsub?.(contextType),
+    fireDisconnect: () => handlers.gone?.(),
+    addContextListener: async () => ({ unsubscribe: () => undefined }),
+    broadcast: (context: Record<string, unknown>) => {
+      pc.broadcasts.push(context);
+    },
+    onAddContextListener: (handler: (t?: string) => void) => {
+      handlers.add = handler;
+      pc.liveListeners += 1;
+      return {
+        unsubscribe: () => {
+          pc.liveListeners -= 1;
+        },
+      };
+    },
+    onUnsubscribe: (handler: (t?: string) => void) => {
+      handlers.unsub = handler;
+      pc.liveListeners += 1;
+      return {
+        unsubscribe: () => {
+          pc.liveListeners -= 1;
+        },
+      };
+    },
+    onDisconnect: (handler: () => void) => {
+      handlers.gone = handler;
+      pc.liveListeners += 1;
+      return {
+        unsubscribe: () => {
+          pc.liveListeners -= 1;
+        },
+      };
+    },
+    disconnect: () => {
+      pc.disconnects += 1;
+    },
+  };
+  return pc;
 }
 
 /**
@@ -247,9 +316,11 @@ interface FakeContainer {
  * default (0) is a runtime that is ready immediately; a non-zero value reproduces the
  * still-initialising runtime, which `attachNativeFdc3` reports as a quiet `undefined` rather than
  * an exception.
+ * @param privateChannels false for a fabric whose handle cannot mint PrivateChannels — the
+ * probe-and-degrade case the Channel arm has to survive.
  */
-function installFakeContainer({ handleReadyAfter = 0 } = {}): FakeContainer {
-  const container: FakeContainer = { handlers: new Map(), registrations: [], connects: 0 };
+function installFakeContainer({ handleReadyAfter = 0, privateChannels = true } = {}): FakeContainer {
+  const container: FakeContainer = { handlers: new Map(), registrations: [], connects: 0, channels: [] };
   const fdc3 = {
     addIntentListener: async (intent: string, handler: (context: Record<string, unknown>) => unknown) => {
       container.registrations.push(intent);
@@ -259,6 +330,15 @@ function installFakeContainer({ handleReadyAfter = 0 } = {}): FakeContainer {
     raiseIntent: async () => {
       throw new Error('the kernel never raises through its own client');
     },
+    ...(privateChannels
+      ? {
+          createPrivateChannel: async () => {
+            const pc = makePrivateChannel();
+            container.channels.push(pc);
+            return pc;
+          },
+        }
+      : {}),
   };
   (globalThis as { fin?: unknown }).fin = {
     me: KERNEL_IDENTITY,
@@ -381,6 +461,236 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     expect(container.connects).toBe(2);
     expect(broker.targets).toEqual([KERNEL_IDENTITY]);
     expect(container.handlers.get('ViewChart')!(stampedContext(broker))).toEqual(chartResult('shown'));
+  });
+});
+
+/**
+ * The fourth direction of a result channel: a REMOTE agent created it and a container desk holds it.
+ * The kernel cannot hand the desk the remote channel — it does not exist in this container, and the
+ * bridge relays it as `{ id, type }` and nothing else — so it fronts it with a PrivateChannel of its
+ * own. What these tests own is the kernel's half of that: which object the desk's `getResult()`
+ * settles with, which events go out, which pushes come in, and that every ending releases.
+ *
+ * The bridge's half (the bookkeeping, the relay to the creating agent, the refusals) is C#'s, in
+ * ResultChannelTests. And what NO test here proves is that OpenFin actually delivers a
+ * kernel-minted PrivateChannel across the intent-result boundary to a desk — that is an OpenFin
+ * claim, and only a live container run settles it.
+ */
+describe('kernel broker: fronting a remote agent`s result channel', () => {
+  afterEach(() => {
+    delete (globalThis as { fin?: unknown }).fin;
+  });
+
+  interface ChannelHarness {
+    broker: any;
+    container: FakeContainer;
+    /** Every holder event the kernel reported to the bridge, in order. */
+    sent: RemoteChannelEventRequest[];
+    /** The tap the composition root would wire to the bus. */
+    link: RemoteChannelLink;
+    activity: string[];
+  }
+
+  const buildChannelBroker = async ({
+    accepted = true,
+    privateChannels = true,
+    channelId = 'pc-remote-1',
+    creatorAgent = 'zenith',
+  } = {}): Promise<ChannelHarness> => {
+    const container = installFakeContainer({ privateChannels });
+    const sent: RemoteChannelEventRequest[] = [];
+    const activity: string[] = [];
+    let link: RemoteChannelLink | undefined;
+    const factory = createKernelInteropOverride({
+      onActivity: (text) => activity.push(text),
+      raiseRemoteIntent: async () => ({
+        resolution: { intent: 'QuoteStream', source: remoteApp('blotter', creatorAgent) },
+        result: { channel: { id: channelId, type: 'private' as const } },
+        source: { desktopAgent: creatorAgent },
+      }),
+      sendRemoteChannelEvent: async (event) => {
+        sent.push(event);
+        return accepted ? { accepted: true } : { accepted: false, reason: 'no result channel is tracked' };
+      },
+      onRemoteChannelLink: (l) => {
+        link = l;
+      },
+    });
+    const broker = await factory(FakeInteropBroker);
+    expect(link).toBeDefined();
+    return { broker, container, sent, link: link!, activity };
+  };
+
+  const raiseStream = (broker: any) =>
+    broker.handleFiredIntent(
+      {
+        name: 'QuoteStream',
+        context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
+        metadata: { target: { appId: 'blotter', desktopAgent: 'zenith' } },
+      },
+      { uuid: 'interop-router', name: 'fx-trader' },
+    );
+
+  /** What the runtime would hand the desk: the proxy listener's return value for this raise. */
+  const settledResult = (h: ChannelHarness): unknown =>
+    h.container.handlers.get('QuoteStream')!(h.broker.targeted[0].intent.context);
+
+  it('settles getResult() with a proxy PrivateChannel rather than a bare channel id', async () => {
+    const h = await buildChannelBroker();
+
+    await raiseStream(h.broker);
+
+    // One channel minted, and it is what the proxy intent listener returns — so the desk gets an
+    // object with addContextListener/disconnect, not the `{ id, type }` the bridge relayed.
+    expect(h.container.channels).toHaveLength(1);
+    expect(settledResult(h)).toBe(h.container.channels[0]);
+  });
+
+  it('reports the desk`s listener, unsubscribe and disconnect outward, keyed on (agent, channelId)', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+    const pc = h.container.channels[0]!;
+
+    pc.fireAddContextListener('demo.fx.quote');
+    pc.fireUnsubscribe('demo.fx.quote');
+    pc.fireDisconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.sent.map((e) => e.event)).toEqual(['addContextListener', 'unsubscribe', 'disconnect']);
+    for (const event of h.sent) {
+      expect(event.channelId).toBe('pc-remote-1');
+      // The creating agent is half the key: a channel id is unique only within its creator.
+      expect(event.desktopAgent).toBe('zenith');
+    }
+    // Required-and-nullable on the spec's own frame, so an untyped listener sends an explicit null…
+    expect(h.sent[0]?.contextType).toBe('demo.fx.quote');
+    // …and a disconnect sends none at all, because it ends every listener the holder had.
+    expect(h.sent[2]?.contextType).toBeUndefined();
+  });
+
+  it('sends an explicit null for an untyped listener', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+
+    h.container.channels[0]!.fireAddContextListener();
+    await Promise.resolve();
+
+    expect(h.sent[0]?.contextType).toBeNull();
+  });
+
+  it('re-broadcasts an inbound push onto the proxy, so the desk`s own listener fires', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+    const quote = { type: 'demo.fx.quote', pair: 'EURUSD' };
+
+    h.link.deliver({
+      type: 'fdc3.remote.channel.broadcast',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+      context: quote,
+    });
+
+    expect(h.container.channels[0]!.broadcasts).toEqual([quote]);
+  });
+
+  it('ignores a push for a channel it does not front, narrating rather than throwing', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+
+    // Right id, WRONG agent — the pair is the key, so this is a different channel entirely. Keying
+    // on the id alone would have delivered another agent's stream onto this desk's proxy.
+    h.link.deliver({
+      type: 'fdc3.remote.channel.broadcast',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'acme',
+      context: { type: 'demo.fx.quote' },
+    });
+
+    expect(h.container.channels[0]!.broadcasts).toEqual([]);
+    expect(h.activity.some((t) => t.includes('does not front'))).toBe(true);
+  });
+
+  it('closes the proxy when the bridge says the creating agent went away', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+    const pc = h.container.channels[0]!;
+
+    h.link.deliver({
+      type: 'fdc3.remote.channel.closed',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+      reason: 'creating agent disconnected',
+    });
+    await Promise.resolve();
+
+    // The desk learns from an EVENT: disconnecting the proxy is what fires its disconnect handler.
+    expect(pc.disconnects).toBe(1);
+    // …and nothing is echoed back out, because the bridge has already forgotten this channel.
+    expect(h.sent).toEqual([]);
+    // Every lifecycle subscription released — this is the one that fails if the proxy leaks.
+    expect(pc.liveListeners).toBe(0);
+  });
+
+  it('releases the proxy without disconnecting it when the DESK is the one that let go', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+    const pc = h.container.channels[0]!;
+
+    pc.fireDisconnect();
+    await Promise.resolve();
+
+    expect(h.sent.map((e) => e.event)).toEqual(['disconnect']);
+    // The channel is already down; calling disconnect() on it is the call most likely to fault.
+    expect(pc.disconnects).toBe(0);
+    expect(pc.liveListeners).toBe(0);
+    // A second delivery finds nothing — the entry went with the release.
+    h.link.deliver({ type: 'fdc3.remote.channel.broadcast', channelId: 'pc-remote-1', desktopAgent: 'zenith', context: { type: 'x' } });
+    expect(pc.broadcasts).toEqual([]);
+  });
+
+  it('retires the proxy when the bridge refuses an event for a channel it no longer tracks', async () => {
+    // The reason this leg answers at all: a "Request only" socket exchange has nowhere to report an
+    // unroutable frame, so a desk would go on listening to a stream with no producer.
+    const h = await buildChannelBroker({ accepted: false });
+    await raiseStream(h.broker);
+    const pc = h.container.channels[0]!;
+
+    pc.fireAddContextListener('demo.fx.quote');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pc.disconnects).toBe(1);
+    expect(pc.liveListeners).toBe(0);
+    expect(h.activity.some((t) => t.includes('no longer tracks'))).toBe(true);
+  });
+
+  it('closes every proxy when the bridge link is lost, and keys them apart by agent', async () => {
+    const h = await buildChannelBroker();
+    await raiseStream(h.broker);
+    // A second channel from a DIFFERENT agent under the SAME id — the collision the pair key exists
+    // to make impossible.
+    h.link.deliver({ type: 'fdc3.remote.channel.closed', channelId: 'pc-remote-1', desktopAgent: 'acme' });
+    expect(h.container.channels[0]!.disconnects).toBe(0);
+
+    h.link.linkLost('the bridge link was interrupted');
+
+    expect(h.container.channels[0]!.disconnects).toBe(1);
+    expect(h.container.channels[0]!.liveListeners).toBe(0);
+  });
+
+  it('degrades to a void result when the fabric cannot mint PrivateChannels', async () => {
+    // Probe-and-degrade, the same stance the rest of the native leg takes: the raise still succeeded,
+    // so a `getResult()` that settles with nothing is a truer account than a rejection implying the
+    // remote handler failed.
+    const h = await buildChannelBroker({ privateChannels: false });
+
+    const resolution = await raiseStream(h.broker);
+
+    expect(resolution.source).toEqual(remoteApp('blotter', 'zenith'));
+    expect(h.container.channels).toHaveLength(0);
+    expect(settledResult(h)).toBeUndefined();
+    expect(h.activity.some((t) => t.includes('mints no PrivateChannels'))).toBe(true);
   });
 });
 

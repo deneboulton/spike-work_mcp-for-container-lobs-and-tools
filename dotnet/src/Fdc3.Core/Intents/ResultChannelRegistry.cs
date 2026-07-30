@@ -38,16 +38,31 @@ namespace Fdc3.Core.Intents;
 //   listening holder. Nothing new is asked of the app: 0→1 starts its producer and →0 stops it,
 //   exactly as an MCP subscribe would.
 //
-//   creator = another connected AGENT. Then both ends are sockets and the bridge is a relay: a
-//   frame goes to the creating agent, and that agent's broadcasts come back and are repeated to
-//   each holder. No demand translation exists or is needed — the creating agent is a Desktop Agent
-//   and manages its own producer.
+//   creator = another connected AGENT. Then the creating end is a socket and the bridge is a relay:
+//   a holder's frame goes to the creating agent, and that agent's broadcasts come back and are
+//   repeated to each holder. No demand translation exists or is needed — the creating agent is a
+//   Desktop Agent and manages its own producer.
 //
-// WHY ONE CLASS FOR BOTH. The routing rule is one rule ("addressed to the Desktop Agent that
+// AND EACH HOLDER, SYMMETRICALLY, IS ON ONE OF TWO PLANES:
+//
+//   holder = another connected AGENT. Its frames arrive on its socket (`Route`) and repeats go back
+//   down it.
+//
+//   holder = a CONTAINER APP. It has no socket: it reached the bridge over the platform bus, so its
+//   three holder-side events arrive as `fdc3.remote.channelEvent` (`RouteFromContainer`) and the
+//   creator's broadcasts go back out as publishes on `Fdc3RemoteTopics.RemoteChannel`. The kernel's
+//   interop broker turns those into a real PrivateChannel the raising desk can subscribe to; from
+//   here the container is simply one more holder, addressed differently.
+//
+// Only three of the four creator×holder combinations reach this class. A container app holding a
+// CONTAINER-created channel never does: the kernel's own broker mints and hands over PrivateChannels
+// natively inside the container, and the bridge is not in that path at all.
+//
+// WHY ONE CLASS FOR ALL OF IT. The routing rule is one rule ("addressed to the Desktop Agent that
 // created the channel, which will route it to the relevant application and any other listeners"),
-// and the only difference between the two creators is what "the Desktop Agent that created it"
-// resolves to — a socket, or the container's process-local twin. Splitting it would duplicate the
-// lifecycle bookkeeping, which is the part that leaks if it is wrong.
+// and the only thing that varies is what each end resolves to — a socket, or the container's
+// process-local twin. Splitting it would duplicate the lifecycle bookkeeping, which is the part
+// that leaks if it is wrong.
 //
 // A result channel is ONE-WAY (creator → holder), and that is a deliberate scope line rather than
 // an oversight: the demo case, and the case the spec's own example shows, is a stream of quotes
@@ -105,11 +120,26 @@ public interface IResultChannelRegistry : IDisposable
     void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp);
 
     /// <summary>
+    /// The same, for the CONTAINER as holder — a container app that raised at a remote agent and
+    /// was answered with that agent's channel. There is one container, so there is at most one
+    /// container holder per channel; <paramref name="holderApp"/> is the raising app, used as the
+    /// <c>destination</c> on frames repeated to the creating agent.
+    /// </summary>
+    void BindContainerHolder(string channelId, AppIdentifier? holderApp);
+
+    /// <summary>
     /// Route one PrivateChannel frame that arrived on <paramref name="from"/>'s socket. Returns
     /// false when the channel id is unknown — an unroutable fire-and-forget frame, which the spec
     /// gives no way to answer.
     /// </summary>
     bool Route(AgentSession from, BridgingFrame frame);
+
+    /// <summary>
+    /// Route one holder-side event that arrived from the CONTAINER over the platform bus. Unlike
+    /// <see cref="Route"/> this direction can answer, so it returns the verdict instead of dropping
+    /// an unroutable frame in silence — see <see cref="RemoteChannelEventAck"/>.
+    /// </summary>
+    RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request);
 
     /// <summary>A socket went away: release everything it created or held.</summary>
     void DropSession(AgentSession session);
@@ -119,7 +149,13 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
 {
     private sealed class Holder
     {
-        public required AgentSession Session { get; init; }
+        /// <summary>
+        /// The holder's socket, or null when the holder is the CONTAINER — which has none, and is
+        /// reached by publishing on <see cref="Fdc3RemoteTopics.RemoteChannel"/> instead. Null is
+        /// the discriminator rather than a separate record because every other field, and every
+        /// lifecycle rule below, is identical for both planes.
+        /// </summary>
+        public AgentSession? Session { get; init; }
         public AppIdentifier? App { get; init; }
         /// <summary>True between onAddContextListener and onUnsubscribe/onDisconnect — one unit of demand.</summary>
         public bool Listening { get; set; }
@@ -134,6 +170,14 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         public readonly Dictionary<string, Holder> Holders = new(StringComparer.Ordinal);
         public readonly Lock Gate = new();
     }
+
+    /// <summary>
+    /// The <see cref="Entry.Holders"/> key for the container. Every other key is an
+    /// <see cref="AgentSession.SessionId"/>, which is a GUID string — hex and dashes — so a key
+    /// containing a colon can never be one. The two planes therefore share one holder dictionary,
+    /// and every lifecycle rule below applies to both without a second code path.
+    /// </summary>
+    private const string ContainerHolderKey = "holder:container";
 
     private readonly IBusConnection _bus;
     private readonly ICapabilityRegistry _registry;
@@ -201,6 +245,17 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         }
     }
 
+    public void BindContainerHolder(string channelId, AppIdentifier? holderApp)
+    {
+        if (!_channels.TryGetValue(channelId, out var entry)) return;
+        lock (entry.Gate)
+        {
+            entry.Holders[ContainerHolderKey] = new Holder { Session = null, App = holderApp };
+        }
+        _log.LogInformation("fdc3 result channel {Channel} is now held by the container ({App})",
+            channelId, holderApp?.AppId ?? "unattributed");
+    }
+
     // --- routing -------------------------------------------------------------
 
     public bool Route(AgentSession from, BridgingFrame frame)
@@ -222,8 +277,8 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
             {
                 if (!Fdc3Json.TryBind<PrivateChannelListenerPayload>(frame.Payload, out var payload)) return false;
                 var listening = frame.Type == PrivateChannelMessageTypes.OnAddContextListener;
-                SetDemand(entry, from, listening, payload.ContextType);
-                RelayToCreator(entry, from, frame);
+                SetDemand(entry, from.SessionId, AgentLabel(from), listening, payload.ContextType);
+                RelayToCreator(entry, from.SessionId, AgentLabel(from), frame.Type, frame.Payload);
                 return true;
             }
             case PrivateChannelMessageTypes.OnDisconnect:
@@ -232,18 +287,28 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
                 // Relay BEFORE forgetting the holder: the creating agent's onDisconnect handler is
                 // the reason it is told at all, and a holder we have already dropped has no
                 // destination left to attribute the message to.
-                RelayToCreator(entry, from, frame);
+                RelayToCreator(entry, from.SessionId, AgentLabel(from), frame.Type, frame.Payload);
                 Release(entry, from.SessionId, "holder disconnected");
                 return true;
             }
             case PrivateChannelMessageTypes.Broadcast:
             {
                 if (!Fdc3Json.TryBind<PrivateChannelBroadcastPayload>(frame.Payload, out var payload)) return false;
+                if (IsCreator(entry, from))
+                {
+                    // The creating agent's OWN stream, flowing outward. This is the direction the
+                    // spec describes as repeating "once for each listener with the destination set
+                    // as a full `AppIdentifier`", and it is the only direction in which a holder on
+                    // the container plane can be reached at all.
+                    Repeat(entry, payload.Context.Clone(), CreatorIdentity(entry.Creator), DestinationOf(frame));
+                    return true;
+                }
                 if (entry.Creator is ResultChannelCreator.Agent)
                 {
-                    // Both ends are sockets: repeat the broadcast to the creator, which is
-                    // responsible for fanning it to its app and any other listeners.
-                    RelayToCreator(entry, from, frame);
+                    // A holder broadcasting inward on an agent-created channel: repeat it to the
+                    // creator, which is responsible for fanning it to its app and any other
+                    // listeners.
+                    RelayToCreator(entry, from.SessionId, AgentLabel(from), frame.Type, frame.Payload);
                     return true;
                 }
                 // A container-created result channel is one-way. Publishing this onto the app's bus
@@ -251,8 +316,7 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
                 // channel (the resource cache included), so it is refused where it can be seen.
                 _log.LogWarning(
                     "fdc3 agent `{Agent}` broadcast on container-created result channel {Channel}; result channels are one-way (creator → holder) and the frame was dropped",
-                    from.AssignedName ?? "unnamed", channelId);
-                _ = payload;
+                    AgentLabel(from), channelId);
                 return false;
             }
             default:
@@ -260,82 +324,168 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         }
     }
 
+    public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request)
+    {
+        if (!RemoteChannelEvents.Is(request.Event))
+        {
+            return RemoteChannelEventAck.Refused($"'{request.Event}' is not a PrivateChannel holder event");
+        }
+        if (!_channels.TryGetValue(request.ChannelId, out var entry))
+        {
+            // Answering rather than dropping is the whole point of owning this leg's shape: the
+            // kernel retires its proxy channel instead of feeding a desk a stream nobody produces.
+            _log.LogDebug("fdc3 container `{Event}` for unknown result channel `{Channel}`", request.Event, request.ChannelId);
+            return RemoteChannelEventAck.Refused($"no result channel '{request.ChannelId}' is tracked");
+        }
+        // The pair check the spec's own frames cannot make. A channel id is minted by the creating
+        // agent, so it is unique only within that agent; naming the agent lets a frame for someone
+        // else's channel of the same id be refused rather than routed to the wrong producer.
+        if (entry.Creator is not ResultChannelCreator.Agent creator
+            || !string.Equals(creator.DesktopAgent, request.DesktopAgent, StringComparison.Ordinal))
+        {
+            _log.LogWarning("fdc3 container `{Event}` named agent `{Agent}` for result channel {Channel}, which it did not create",
+                request.Event, request.DesktopAgent, request.ChannelId);
+            return RemoteChannelEventAck.Refused($"agent '{request.DesktopAgent}' did not create '{request.ChannelId}'");
+        }
+        lock (entry.Gate)
+        {
+            if (!entry.Holders.ContainsKey(ContainerHolderKey))
+            {
+                // Same privacy property the socket path enforces: knowing a per-raise channel id is
+                // not being given it.
+                return RemoteChannelEventAck.Refused($"the container does not hold '{request.ChannelId}'");
+            }
+        }
+
+        var label = _options.ContainerAgentName;
+        switch (request.Event)
+        {
+            case RemoteChannelEvents.AddContextListener:
+            case RemoteChannelEvents.Unsubscribe:
+            {
+                var listening = request.Event == RemoteChannelEvents.AddContextListener;
+                SetDemand(entry, ContainerHolderKey, label, listening, request.ContextType);
+                RelayToCreator(entry, ContainerHolderKey, label, listening
+                    ? PrivateChannelMessageTypes.OnAddContextListener
+                    : PrivateChannelMessageTypes.OnUnsubscribe,
+                    PlatformJson.ToElement(new PrivateChannelListenerPayload
+                    {
+                        ChannelId = request.ChannelId,
+                        ContextType = request.ContextType,
+                    }));
+                return RemoteChannelEventAck.Ok();
+            }
+            default:
+            {
+                // Relay before releasing, for the same reason the socket path does.
+                RelayToCreator(entry, ContainerHolderKey, label, PrivateChannelMessageTypes.OnDisconnect,
+                    PlatformJson.ToElement(new PrivateChannelDisconnectPayload { ChannelId = request.ChannelId }));
+                Release(entry, ContainerHolderKey, "container holder disconnected");
+                return RemoteChannelEventAck.Ok();
+            }
+        }
+    }
+
     /// <summary>
-    /// Repeat a holder's frame to the channel's creator, "unmodified" as to source. On a socket
+    /// Repeat a holder's event to the channel's creator, "unmodified" as to source. On a socket
     /// creator that is a literal relay of the payload; on a container creator there is no frame to
     /// send — the app learns of demand through <c>channel.listeners</c>, which
     /// <see cref="SetDemand"/> already published.
     /// </summary>
-    private void RelayToCreator(Entry entry, AgentSession from, BridgingFrame frame)
+    private void RelayToCreator(Entry entry, string holderKey, string holderAgent, string type, JsonElement payload)
     {
         if (entry.Creator is not ResultChannelCreator.Agent agent) return;
         var creator = ByName(agent.DesktopAgent);
         if (creator is null)
         {
             _log.LogInformation("fdc3 result channel {Channel}'s creating agent `{Agent}` has gone; dropping `{Type}`",
-                entry.ChannelId, agent.DesktopAgent, frame.Type);
+                entry.ChannelId, agent.DesktopAgent, type);
             return;
         }
         // meta.source is the bridge's stamp of who really sent this — the spec's anti-impersonation
         // rule ("The Desktop Agent identifier MUST be set by the bridge") and the reason a holder
-        // cannot forge another agent's identity on channel traffic.
+        // cannot forge another agent's identity on channel traffic. It reads the same whether the
+        // holder was a socket or the container: the container's agent name is the bridge's own
+        // `Fdc3:ContainerAgentName`, which is permanently reserved.
         creator.TrySend(new BridgeRequestMessage
         {
-            Type = frame.Type,
-            Payload = frame.Payload.Clone(),
+            Type = type,
+            Payload = payload.Clone(),
             Meta = new BridgeRequestMeta
             {
                 RequestUuid = Guid.NewGuid().ToString(),
                 Timestamp = _time.GetUtcNow(),
-                Source = SourceOf(entry, from),
+                Source = SourceOf(entry, holderKey, holderAgent),
             },
         });
     }
 
-    private BridgeParticipantIdentifier SourceOf(Entry entry, AgentSession from)
+    /// <summary>Is this frame coming FROM the channel's creator? Then the stream is flowing outward.</summary>
+    private static bool IsCreator(Entry entry, AgentSession from) =>
+        entry.Creator is ResultChannelCreator.Agent agent
+        && from.AssignedName is { } name
+        && string.Equals(agent.DesktopAgent, name, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The <c>meta.destination</c> a creating agent set when repeating a broadcast per listener, or
+    /// null when it broadcast once for everyone. Read out of the raw meta rather than a bound record
+    /// because the relay must not become a filter that drops a member we do not model.
+    /// </summary>
+    private static BridgeParticipantIdentifier? DestinationOf(BridgingFrame frame) =>
+        frame.Meta.ValueKind == JsonValueKind.Object && frame.Meta.TryGetProperty("destination", out var dest)
+        && dest.ValueKind == JsonValueKind.Object
+            ? dest.Deserialize<BridgeParticipantIdentifier>(Fdc3Json.Options)
+            : null;
+
+    private static string AgentLabel(AgentSession session) => session.AssignedName ?? "unnamed";
+
+    private BridgeParticipantIdentifier SourceOf(Entry entry, string holderKey, string holderAgent)
     {
-        var app = HolderApp(entry, from.SessionId);
-        var agentName = from.AssignedName ?? "unnamed";
+        var app = HolderApp(entry, holderKey);
         return app is null
-            ? BridgeParticipantIdentifier.ForAgent(agentName)
-            : new BridgeParticipantIdentifier { AppId = app.AppId, InstanceId = app.InstanceId, DesktopAgent = agentName };
+            ? BridgeParticipantIdentifier.ForAgent(holderAgent)
+            : new BridgeParticipantIdentifier { AppId = app.AppId, InstanceId = app.InstanceId, DesktopAgent = holderAgent };
     }
 
-    private static AppIdentifier? HolderApp(Entry entry, string sessionId)
+    private static AppIdentifier? HolderApp(Entry entry, string holderKey)
     {
         lock (entry.Gate)
         {
-            return entry.Holders.TryGetValue(sessionId, out var holder) ? holder.App : null;
+            return entry.Holders.TryGetValue(holderKey, out var holder) ? holder.App : null;
         }
     }
 
-    // --- demand translation (container creators) ------------------------------
+    // --- demand -------------------------------------------------------------
 
     /// <summary>
-    /// Move one holder's demand and republish the resulting count onto the app's bus channel. The
-    /// count is over RESULT CHANNELS sharing that bus channel, so two concurrent consumers of one
-    /// stream keep the producer running until both leave — the same 0→1 / →0 contract MCP
-    /// subscriptions drive, which is what lets an app host a result channel with no new code.
+    /// Move one holder's demand and, where the creator is a container app, republish the resulting
+    /// count onto its bus channel. The count is over RESULT CHANNELS sharing that bus channel, so
+    /// two concurrent consumers of one stream keep the producer running until both leave — the same
+    /// 0→1 / →0 contract MCP subscriptions drive, which is what lets an app host a result channel
+    /// with no new code.
+    ///
+    /// <para>Demand is tracked for an AGENT creator too even though nothing is published for it: the
+    /// listening flag is what decides who a broadcast is repeated to, so a holder that took the
+    /// channel and never listened costs the creator nothing on either plane.</para>
     /// </summary>
-    private void SetDemand(Entry entry, AgentSession from, bool listening, string? contextType)
+    private void SetDemand(Entry entry, string holderKey, string holderAgent, bool listening, string? contextType)
     {
-        if (entry.Creator is not ResultChannelCreator.ContainerApp app) return;
         bool changed;
         lock (entry.Gate)
         {
-            if (!entry.Holders.TryGetValue(from.SessionId, out var holder))
+            if (!entry.Holders.TryGetValue(holderKey, out var holder))
             {
-                // A frame for a channel this session was never handed. Refusing is the privacy
+                // A frame for a channel this holder was never handed. Refusing is the privacy
                 // property a per-raise id exists for: knowing an id is not being given it.
-                _log.LogWarning("fdc3 agent `{Agent}` sent channel traffic for result channel {Channel} it does not hold",
-                    from.AssignedName ?? "unnamed", entry.ChannelId);
+                _log.LogWarning("fdc3 `{Agent}` sent channel traffic for result channel {Channel} it does not hold",
+                    holderAgent, entry.ChannelId);
                 return;
             }
             changed = holder.Listening != listening;
             holder.Listening = listening;
             holder.ContextType = contextType;
         }
-        if (changed) PublishDemand(app.BusChannelId);
+        if (changed && entry.Creator is ResultChannelCreator.ContainerApp app) PublishDemand(app.BusChannelId);
     }
 
     /// <summary>Total listening holders across every result channel minted over one app bus channel.</summary>
@@ -381,45 +531,93 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         foreach (var entry in _channels.Values)
         {
             if (entry.Creator is not ResultChannelCreator.ContainerApp app || app.BusChannelId != busChannelId) continue;
-
-            var context = AsContext(data, app.ContextType);
-            List<Holder> listening;
-            lock (entry.Gate)
-            {
-                listening = entry.Holders.Values.Where(h => h.Listening).ToList();
-            }
-            foreach (var holder in listening)
-            {
-                holder.Session.TrySend(new BridgeRequestMessage
-                {
-                    Type = PrivateChannelMessageTypes.Broadcast,
-                    Payload = JsonSerializer.SerializeToElement(
-                        new PrivateChannelBroadcastPayload { ChannelId = entry.ChannelId, Context = context },
-                        Fdc3Json.Options),
-                    Meta = new BridgeRequestMeta
-                    {
-                        RequestUuid = Guid.NewGuid().ToString(),
-                        Timestamp = _time.GetUtcNow(),
-                        // The creating container app is the source: this is its data, repeated.
-                        Source = new BridgeParticipantIdentifier
-                        {
-                            AppId = app.AppId,
-                            InstanceId = app.InstanceId,
-                            DesktopAgent = _options.ContainerAgentName,
-                        },
-                        Destination = holder.App is { } h
-                            ? new BridgeParticipantIdentifier
-                            {
-                                AppId = h.AppId,
-                                InstanceId = h.InstanceId,
-                                DesktopAgent = holder.Session.AssignedName,
-                            }
-                            : BridgeParticipantIdentifier.ForAgent(holder.Session.AssignedName ?? "unnamed"),
-                    },
-                });
-            }
+            Repeat(entry, AsContext(data, app.ContextType), CreatorIdentity(entry.Creator), destination: null);
         }
     }
+
+    /// <summary>
+    /// Repeat one context to the channel's LISTENING holders — the single outbound step shared by
+    /// both creator planes: a container app publishing <c>channel.data</c>, and a remote creating
+    /// agent broadcasting on its socket. A holder that has been handed the channel but has not
+    /// listened yet receives nothing, which is the point of tying demand to
+    /// <c>onAddContextListener</c> rather than to handover.
+    ///
+    /// <para><paramref name="destination"/> narrows the repeat to one holder, honouring a creating
+    /// agent that already did the spec's per-listener expansion itself ("the message should be
+    /// repeated back to the bridge, once for each listener with the destination set as a full
+    /// `AppIdentifier`"). Without it every listening holder is sent one copy, which is the same
+    /// outcome for a creator that broadcast once. Either way the creator is never sent its own
+    /// message back — it is not a holder of its own channel.</para>
+    /// </summary>
+    private void Repeat(Entry entry, JsonElement context, BridgeParticipantIdentifier source, BridgeParticipantIdentifier? destination)
+    {
+        List<KeyValuePair<string, Holder>> listening;
+        lock (entry.Gate)
+        {
+            listening = entry.Holders.Where(kv => kv.Value.Listening && Addresses(destination, kv.Key, kv.Value)).ToList();
+        }
+        foreach (var (key, holder) in listening)
+        {
+            if (holder.Session is null)
+            {
+                // The container plane: no socket, so the bridge publishes and the kernel's broker
+                // turns it into a `broadcast` on the proxy PrivateChannel the desk is listening to.
+                // The creating agent rides along because a channel id is only unique within its
+                // creator — see RemoteChannelEventRequest.
+                _bus.Publish(Fdc3RemoteTopics.RemoteChannel, new RemoteChannelBroadcastMessage
+                {
+                    ChannelId = entry.ChannelId,
+                    DesktopAgent = CreatorAgentName(entry.Creator),
+                    Context = context,
+                });
+                continue;
+            }
+            holder.Session.TrySend(new BridgeRequestMessage
+            {
+                Type = PrivateChannelMessageTypes.Broadcast,
+                Payload = JsonSerializer.SerializeToElement(
+                    new PrivateChannelBroadcastPayload { ChannelId = entry.ChannelId, Context = context },
+                    Fdc3Json.Options),
+                Meta = new BridgeRequestMeta
+                {
+                    RequestUuid = Guid.NewGuid().ToString(),
+                    Timestamp = _time.GetUtcNow(),
+                    // The creator is the source: this is its data, repeated.
+                    Source = source,
+                    Destination = HolderIdentity(key, holder),
+                },
+            });
+        }
+    }
+
+    /// <summary>
+    /// Does <paramref name="destination"/> name this holder? A null destination addresses everyone.
+    /// The agent must match; the app members narrow further only when the creator set them, because
+    /// a bridge that demanded an <c>instanceId</c> the creator never learnt would silently drop
+    /// every repeat.
+    /// </summary>
+    private bool Addresses(BridgeParticipantIdentifier? destination, string holderKey, Holder holder)
+    {
+        if (destination is null) return true;
+        var holderAgent = holderKey == ContainerHolderKey ? _options.ContainerAgentName : holder.Session?.AssignedName;
+        if (destination.DesktopAgent is { } agent && !string.Equals(agent, holderAgent, StringComparison.Ordinal)) return false;
+        if (destination.AppId is { } appId && holder.App is { } app && !string.Equals(appId, app.AppId, StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    private BridgeParticipantIdentifier HolderIdentity(string holderKey, Holder holder)
+    {
+        var agent = holderKey == ContainerHolderKey ? _options.ContainerAgentName : holder.Session?.AssignedName ?? "unnamed";
+        return holder.App is { } app
+            ? new BridgeParticipantIdentifier { AppId = app.AppId, InstanceId = app.InstanceId, DesktopAgent = agent }
+            : BridgeParticipantIdentifier.ForAgent(agent);
+    }
+
+    private string CreatorAgentName(ResultChannelCreator creator) => creator switch
+    {
+        ResultChannelCreator.Agent agent => agent.DesktopAgent,
+        _ => _options.ContainerAgentName,
+    };
 
     /// <summary>
     /// A broadcast payload must be a CONTEXT — the schema <c>$ref</c>s <c>context.schema.json</c>,
@@ -474,13 +672,13 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
     /// after which it can be discarded", and a per-raise channel with no holders has no future
     /// reader.
     /// </summary>
-    private void Release(Entry entry, string sessionId, string reason)
+    private void Release(Entry entry, string holderKey, string reason)
     {
         bool hadDemand;
         bool empty;
         lock (entry.Gate)
         {
-            if (!entry.Holders.Remove(sessionId, out var holder)) return;
+            if (!entry.Holders.Remove(holderKey, out var holder)) return;
             hadDemand = holder.Listening;
             empty = entry.Holders.Count == 0;
         }
@@ -509,6 +707,20 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         {
             foreach (var holder in holders)
             {
+                if (holder.Session is null)
+                {
+                    // The container plane's equivalent of `PrivateChannel.onDisconnect`: the kernel
+                    // disconnects its proxy PrivateChannel, which is what the desk's own disconnect
+                    // handler is waiting for. Same commitment as the socket branch — an ending is a
+                    // message, never data merely stopping.
+                    _bus.Publish(Fdc3RemoteTopics.RemoteChannel, new RemoteChannelClosedMessage
+                    {
+                        ChannelId = entry.ChannelId,
+                        DesktopAgent = CreatorAgentName(entry.Creator),
+                        Reason = reason,
+                    });
+                    continue;
+                }
                 holder.Session.TrySend(new BridgeRequestMessage
                 {
                     Type = PrivateChannelMessageTypes.OnDisconnect,
@@ -572,6 +784,15 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
     public void Dispose()
     {
         _registry.Changed -= _onRegistryChanged;
+        // The bridge itself is the relay for a remote agent's channel, so its shutdown ends every
+        // one of them. Closing each with `notifyHolders` is the graceful half of "the bridge went
+        // away": a container holder is told, in a message, while the bus seat is still up. The
+        // ungraceful half — a bridge that died without disposing — is the kernel's to notice, and it
+        // does, on the bus link coming back (see `RemoteChannelLink.linkLost`).
+        foreach (var entry in _channels.Values.ToList())
+        {
+            CloseChannel(entry, "the bridge is shutting down", notifyHolders: true);
+        }
         foreach (var sub in _busSubscriptions.Values) sub.Dispose();
         _busSubscriptions.Clear();
         _channels.Clear();

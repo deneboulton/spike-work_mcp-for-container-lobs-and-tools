@@ -35,9 +35,15 @@
 import type {
   Fdc3AppIntent,
   Fdc3AppMetadata,
+  Fdc3Channel,
   Fdc3Context,
   Fdc3Listener,
+  Fdc3PrivateChannel,
   Fdc3Subset,
+  RemoteChannelEvent,
+  RemoteChannelEventAck,
+  RemoteChannelEventRequest,
+  RemoteChannelInbound,
   RemoteFindIntent,
   RemoteFindIntentResponse,
   RemoteFindIntentsByContext,
@@ -45,7 +51,13 @@ import type {
   RemoteRaiseIntent,
   RemoteRaiseIntentResponse,
 } from '@platform/interop';
-import { attachNativeFdc3, getOpenFin, RemoteIntentMessageTypes } from '@platform/interop';
+import {
+  attachNativeFdc3,
+  getOpenFin,
+  RemoteChannelEvents,
+  RemoteChannelInboundTypes,
+  RemoteIntentMessageTypes,
+} from '@platform/interop';
 
 /** The bridge's default name for the container's own Desktop Agent (`Fdc3:ContainerAgentName`). */
 export const DEFAULT_CONTAINER_AGENT_NAME = 'openfin-container';
@@ -98,11 +110,56 @@ function selfIdentity(): { uuid: string; name?: string } | undefined {
   return { uuid: me.uuid, ...(typeof me.name === 'string' && me.name.length > 0 ? { name: me.name } : {}) };
 }
 
-/** A remote raise that has already answered, parked until the runtime delivers it to the proxy. */
+/**
+ * A remote raise that has already answered, parked until the runtime delivers it to the proxy.
+ *
+ * `result` is whichever arm of `IntentResult` came back, in the form the raising desk's
+ * `getResult()` should settle with: a context for `{ context }`, the kernel's proxy PrivateChannel
+ * for `{ channel }`, and `undefined` for the void arm. The proxy listener returns it verbatim —
+ * FDC3 says an intent handler may return either, and *"The Desktop Agent knows that a channel is
+ * being returned by inspecting the object returned from the handler"* (`api/ref/PrivateChannel.md`),
+ * so the arm is carried by the object's own shape rather than by a flag we would have to invent.
+ */
 interface ProxiedRaise {
-  /** The remote `IntentResult.context`, or `undefined` for the void arm. */
-  result: Fdc3Context | undefined;
+  result: Fdc3Context | Fdc3PrivateChannel | undefined;
   sweep: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * One remote result channel the kernel is fronting: the proxy PrivateChannel the desk holds, and
+ * the remote channel it stands for.
+ */
+interface ProxiedChannel {
+  /** The channel the kernel minted and handed to the desk. */
+  pc: Fdc3PrivateChannel;
+  channelId: string;
+  desktopAgent: string;
+  /** The three lifecycle subscriptions on {@link pc}, released together with it. */
+  events: Fdc3Listener[];
+  /**
+   * True once the END is known — the bridge said the channel closed, or the desk disconnected. It
+   * stops the teardown from echoing: disconnecting the proxy ourselves fires its own
+   * `onDisconnect`, which would otherwise send the bridge a `disconnect` for a channel it has
+   * already forgotten.
+   */
+  closing: boolean;
+}
+
+/**
+ * The composition root's two-way tap for remote result channels. The broker owns no transport (that
+ * is the point of {@link KernelBrokerHooks}), so it hands the root a sink at construction and the
+ * root feeds it what arrives on `platform/fdc3/remote/channel`.
+ */
+export interface RemoteChannelLink {
+  /** One frame the bridge pushed inward. Unknown channels are narrated, never thrown on. */
+  deliver(event: RemoteChannelInbound): void;
+  /**
+   * The bridge link was interrupted. Every remote result channel dies with it — the bridge IS the
+   * relay — and a bridge that came back may be a different process with no memory of these
+   * channels, so each proxy is disconnected and the desks learn from an event rather than from a
+   * stream that quietly stopped.
+   */
+  linkLost(reason: string): void;
 }
 
 /**
@@ -159,6 +216,21 @@ export interface KernelBrokerHooks {
 
   /** Raise at an app fronted by another Desktop Agent, via the bridge. */
   raiseRemoteIntent?: (request: RemoteRaiseIntent) => Promise<RemoteRaiseIntentResponse>;
+
+  /**
+   * Report one holder-side event on a remote result channel the container now holds. The bridge
+   * answers `{ accepted: false }` for a channel it no longer tracks, which is the kernel's cue to
+   * retire the proxy rather than keep a desk listening to a stream that has no producer.
+   */
+  sendRemoteChannelEvent?: (event: RemoteChannelEventRequest) => Promise<RemoteChannelEventAck>;
+
+  /**
+   * Accept the broker's inbound tap for remote result channels. Called once, during construction,
+   * with the sink the composition root should feed from the bus. A container with no bridge link
+   * simply never calls it, and the channel arm then degrades exactly as the rest of the remote leg
+   * does.
+   */
+  onRemoteChannelLink?: (link: RemoteChannelLink) => void;
 }
 
 /**
@@ -195,6 +267,20 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
 
       /** One proxy intent listener per intent NAME, memoised — see {@link proxyListener}. */
       private readonly proxyListeners = new Map<string, Promise<Fdc3Listener | undefined>>();
+
+      /**
+       * Remote result channels this kernel is fronting, keyed by {@link channelKey}.
+       *
+       * The key is the PAIR (creating agent, channel id), not the id alone, and that is the whole of
+       * the correlation argument. A channel id is minted by the agent that created the channel —
+       * FDC3 requires a Desktop Agent to *"Provide an ID for each `PrivateChannel` created via
+       * `createPrivateChannel`"* (`api/spec.md`), which makes ids unique WITHIN an agent and says
+       * nothing across agents. Agent names, in contrast, are assigned by the bridge
+       * (`AgentNames.Assign` derives on collision and refuses duplicates), so they are unique across
+       * the desktop by construction. The pair is therefore unique too, and a desk holding two
+       * same-id channels from two agents gets two proxies rather than one shared by accident.
+       */
+      private readonly proxyChannels = new Map<string, ProxiedChannel>();
 
       /** The kernel's own FDC3 handle, attached once on the first remote raise. */
       private proxyFdc3: Promise<Fdc3Subset | undefined> | undefined;
@@ -383,8 +469,8 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         }
         // The answer is in hand, so the raise now takes the ONE hop that makes it look local to the
         // runtime: it is handed to the kernel's proxy listener, whose return value is what settles
-        // the raising desk's `getResult()`.
-        await this.proxyRemoteResult(intent, answer.result?.context);
+        // the raising desk's `getResult()`. Which arm that value is comes from the answer.
+        await this.proxyRemoteResult(intent, await this.remoteResultValue(answer));
 
         // `source` follows the shape the local branch returns, so a caller that only reads
         // `source.appId` cannot tell the two planes apart — and the live container run confirmed
@@ -426,7 +512,7 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
        * handler already relies on. Only a live container run can confirm them, and each fails
        * safe: a wrong assumption costs an unsettled `getResult()`, never a wrong result.
        */
-      private async proxyRemoteResult(intent: any, result: Fdc3Context | undefined): Promise<void> {
+      private async proxyRemoteResult(intent: any, result: Fdc3Context | Fdc3PrivateChannel | undefined): Promise<void> {
         const name: string | undefined = intent?.name;
         const me = selfIdentity();
         if (!name || !me) return;
@@ -486,22 +572,34 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         return pending;
       }
 
-      private async registerProxyListener(intent: string): Promise<Fdc3Listener | undefined> {
-        // `attachNativeFdc3` never throws and answers `undefined` whenever there is no native
-        // fabric, so a kernel outside OpenFin simply never gets a proxy. It is attached lazily
-        // rather than in the constructor because the broker is constructed DURING
-        // `fin.Platform.init` — connecting a client to a broker that is still being installed is a
-        // race we have no need to run, since nothing can raise an intent before init returns.
+      /**
+       * The kernel's own FDC3 handle, attached at most once.
+       *
+       * `attachNativeFdc3` never throws and answers `undefined` whenever there is no native fabric,
+       * so a kernel outside OpenFin simply never gets one. It is attached lazily rather than in the
+       * constructor because the broker is constructed DURING `fin.Platform.init` — connecting a
+       * client to a broker that is still being installed is a race we have no need to run, since
+       * nothing can raise an intent before init returns.
+       *
+       * A failed attach is NOT remembered: a settled `Promise<undefined>` under `??=` is never
+       * re-evaluated, so leaving it would make one unlucky moment during boot permanent. Retrying is
+       * cheap off-container — `attachNativeFdc3` short-circuits on `isOpenFin()` with no timeout —
+       * so there is nothing to protect by memoising the failure.
+       */
+      private async proxyHandle(): Promise<Fdc3Subset | undefined> {
         const me = selfIdentity();
         if (!me) return undefined;
         this.proxyFdc3 ??= attachNativeFdc3(me.uuid).then((native) => native?.fdc3);
         const fdc3 = await this.proxyFdc3;
+        if (!fdc3) this.proxyFdc3 = undefined;
+        return fdc3;
+      }
+
+      private async registerProxyListener(intent: string): Promise<Fdc3Listener | undefined> {
+        const fdc3 = await this.proxyHandle();
         if (!fdc3) {
-          // Both memos, not just this listener's: a settled `Promise<undefined>` under `??=` is
-          // never re-evaluated, so leaving it would make one failed attach permanent. Retrying is
-          // cheap off-container — `attachNativeFdc3` short-circuits on `isOpenFin()` with no
-          // timeout — so there is nothing to protect by remembering the failure.
-          this.proxyFdc3 = undefined;
+          // The per-intent memo goes too, so the next raise re-attempts the whole thing rather than
+          // resolving to this failure forever.
           this.proxyListeners.delete(intent);
           return undefined;
         }
@@ -519,7 +617,7 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
        * Returning it is the whole point — the runtime settles the raising desk's `getResult()` from
        * an intent handler's return value, and this is the local handler it was missing.
        */
-      private claimProxiedResult(intent: string, context: unknown): Fdc3Context | undefined {
+      private claimProxiedResult(intent: string, context: unknown): Fdc3Context | Fdc3PrivateChannel | undefined {
         const token = (context as Record<string, unknown> | undefined)?.[REMOTE_RAISE_TOKEN];
         const claimed = typeof token === 'string' ? this.claim(token) : undefined;
         if (!claimed) {
@@ -539,7 +637,209 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         clearTimeout(entry.sweep);
         return entry;
       }
+
+      // --- the Channel arm ---------------------------------------------------
+
+      /**
+       * Which arm of the remote `IntentResult` the desk's `getResult()` should settle with.
+       *
+       * The Context and void arms are values and pass straight through. The Channel arm is not a
+       * value: FDC3 hands the raiser *"a real `PrivateChannel`"* it can `addContextListener` on, and
+       * a remote agent's channel has no existence in this container at all — the bridge relays it as
+       * `{ id, type }` and nothing more (`Channel` is `additionalProperties: false`). So the kernel
+       * mints a channel of its OWN and stands between the two: the desk subscribes to the proxy, the
+       * proxy's lifecycle events are reported outward to the creating agent, and the creator's
+       * broadcasts arrive inward and are re-broadcast on the proxy. This is the same trick the proxy
+       * intent listener plays for the Context arm — front the remote party with a local one — applied
+       * to a stream instead of a value.
+       *
+       * A minting failure degrades to the void arm rather than failing the raise: the raise itself
+       * succeeded, and a `getResult()` that settles with nothing is a better account of "we could not
+       * front the stream" than a rejection that implies the remote handler failed.
+       */
+      private async remoteResultValue(answer: RemoteRaiseIntentResponse): Promise<Fdc3Context | Fdc3PrivateChannel | undefined> {
+        const channel = answer.result?.channel;
+        if (!channel) return answer.result?.context;
+        const creator = answer.source?.desktopAgent ?? answer.resolution?.source.desktopAgent;
+        if (!creator) {
+          activity(`remote result channel ${channel.id} arrived without a creating agent — cannot front it`);
+          return undefined;
+        }
+        return await this.mintProxyChannel(channel, creator);
+      }
+
+      /**
+       * Mint the proxy PrivateChannel for one remote result channel and wire its three lifecycle
+       * events outward.
+       *
+       * The events are the DEPRECATED `on*` function forms rather than 2.2's
+       * `addEventListener(type, …)`, deliberately: OpenFin ships the 2.0-level surface (see
+       * `Fdc3PrivateChannel` in `@platform/interop`), the app-side resource plane already drives the
+       * same three, and the spec still defines them — *"Adds a listener that will be called each time
+       * that the remote app invokes addContextListener on this channel"*, and for `onDisconnect`
+       * *"called when the remote app terminates, for example when its window is closed or because
+       * disconnect was called"* (`api/ref/PrivateChannel.md`). That last sentence is what makes the
+       * desk's window closing an EVENT here rather than something we would otherwise have to time
+       * out. Each getter is optional on the handle, so a fabric that offers none yields a channel the
+       * desk can still read but whose demand the creator never learns of — narrated, not silent.
+       */
+      private async mintProxyChannel(channel: Fdc3Channel, desktopAgent: string): Promise<Fdc3PrivateChannel | undefined> {
+        const fdc3 = await this.proxyHandle();
+        if (!fdc3?.createPrivateChannel) {
+          activity(
+            `cannot front remote result channel ${channel.id}@${desktopAgent}: this fabric mints no PrivateChannels — ` +
+              'the raise resolves and getResult() settles with nothing',
+          );
+          return undefined;
+        }
+        let pc: Fdc3PrivateChannel;
+        try {
+          pc = await fdc3.createPrivateChannel();
+        } catch (err) {
+          activity(`could not mint a proxy for remote result channel ${channel.id}@${desktopAgent} (${String(err)})`);
+          return undefined;
+        }
+
+        const key = channelKey(desktopAgent, channel.id);
+        const entry: ProxiedChannel = { pc, channelId: channel.id, desktopAgent, events: [], closing: false };
+        this.proxyChannels.set(key, entry);
+
+        const report = (event: RemoteChannelEvent, contextType?: string): void => {
+          void this.reportChannelEvent(entry, event, contextType);
+        };
+        const track = (listener: Fdc3Listener | undefined): void => {
+          if (listener) entry.events.push(listener);
+        };
+        track(pc.onAddContextListener?.((contextType) => report(RemoteChannelEvents.addContextListener, contextType)));
+        track(pc.onUnsubscribe?.((contextType) => report(RemoteChannelEvents.unsubscribe, contextType)));
+        track(
+          pc.onDisconnect?.(() => {
+            // The desk let go — explicitly, or by its window going away. Either way this is the end
+            // of the spec's retention rule ("retained until the receiving application sends a
+            // `disconnect` message, after which it can be discarded"), so it is reported and the
+            // proxy is forgotten. `closing` keeps a teardown WE initiated from echoing back out.
+            if (entry.closing) return;
+            entry.closing = true;
+            report(RemoteChannelEvents.disconnect);
+            this.releaseProxyChannel(key, 'the holding desk disconnected', false);
+          }),
+        );
+        if (!pc.onAddContextListener) {
+          activity(
+            `proxy for ${channel.id}@${desktopAgent} has no lifecycle getters — the creator will never be told a ` +
+              'listener appeared, so its stream may never start',
+          );
+        }
+        activity(`fronting remote result channel ${channel.id}@${desktopAgent} with a local PrivateChannel`);
+        return pc;
+      }
+
+      /**
+       * Send one holder-side event to the bridge. A `{ accepted: false }` answer is not an error — it
+       * is the bridge saying it no longer tracks the channel, which is exactly when the proxy should
+       * go, so the desk's own disconnect handler fires instead of it listening to a dead stream.
+       */
+      private async reportChannelEvent(entry: ProxiedChannel, event: RemoteChannelEvent, contextType?: string): Promise<void> {
+        if (!hooks?.sendRemoteChannelEvent) return;
+        const key = channelKey(entry.desktopAgent, entry.channelId);
+        try {
+          const ack = await hooks.sendRemoteChannelEvent({
+            type: RemoteIntentMessageTypes.channelEvent,
+            event,
+            channelId: entry.channelId,
+            desktopAgent: entry.desktopAgent,
+            // `null` is the VALUE for an untyped listener on the spec's own payload, so an absent
+            // contextType is normalised to it rather than dropped.
+            ...(event === RemoteChannelEvents.disconnect ? {} : { contextType: contextType ?? null }),
+          });
+          if (!ack.accepted && event !== RemoteChannelEvents.disconnect) {
+            activity(`the bridge no longer tracks result channel ${entry.channelId}@${entry.desktopAgent} (${ack.reason ?? 'no reason given'})`);
+            this.closeProxyChannel(key, 'the bridge no longer tracks this channel');
+          }
+        } catch (err) {
+          activity(`could not report '${event}' on result channel ${entry.channelId}@${entry.desktopAgent} (${String(err)})`);
+        }
+      }
+
+      /**
+       * The composition root's tap. Held as a method rather than wired in a constructor because the
+       * runtime constructs this class with the base `InteropBroker`'s own signature.
+       */
+      channelLink(): RemoteChannelLink {
+        return {
+          deliver: (event) => {
+            const key = channelKey(event.desktopAgent, event.channelId);
+            const entry = this.proxyChannels.get(key);
+            if (!entry) {
+              activity(`inbound '${event.type}' for result channel ${event.channelId}@${event.desktopAgent}, which this kernel does not front`);
+              return;
+            }
+            if (event.type === RemoteChannelInboundTypes.closed) {
+              this.closeProxyChannel(key, event.reason ?? 'the creating agent went away');
+              return;
+            }
+            try {
+              entry.pc.broadcast(event.context);
+            } catch (err) {
+              activity(`broadcast onto proxy channel ${event.channelId}@${event.desktopAgent} failed (${String(err)})`);
+            }
+          },
+          linkLost: (reason) => {
+            for (const key of [...this.proxyChannels.keys()]) this.closeProxyChannel(key, reason);
+          },
+        };
+      }
+
+      /** End a proxy channel from OUR side: disconnect it (which tells the desk) and forget it. */
+      private closeProxyChannel(key: string, reason: string): void {
+        const entry = this.proxyChannels.get(key);
+        if (!entry || entry.closing) return;
+        entry.closing = true;
+        this.releaseProxyChannel(key, reason, true);
+      }
+
+      /**
+       * Release the resources one proxy channel owns. `disconnect` is false when the desk is the one
+       * that ended it — the channel is already down, and calling `disconnect()` on a channel whose
+       * remote side has gone is the one call most likely to fault.
+       */
+      private releaseProxyChannel(key: string, reason: string, disconnect: boolean): void {
+        const entry = this.proxyChannels.get(key);
+        if (!entry) return;
+        this.proxyChannels.delete(key);
+        for (const listener of entry.events) {
+          try {
+            listener.unsubscribe();
+          } catch {
+            // A listener on a channel that has already gone; there is nothing left to release.
+          }
+        }
+        entry.events.length = 0;
+        if (disconnect) {
+          try {
+            entry.pc.disconnect?.();
+          } catch {
+            // Same: the channel is already dead, which is why we are here.
+          }
+        }
+        activity(`remote result channel ${entry.channelId}@${entry.desktopAgent} released (${reason})`);
+      }
     }
-    return Promise.resolve(new KernelInteropBroker());
+    const broker = new KernelInteropBroker();
+    hooks?.onRemoteChannelLink?.(broker.channelLink());
+    return Promise.resolve(broker);
   };
+}
+
+/**
+ * The correlation key for a remote result channel: the creating agent AND the channel id. See
+ * `KernelInteropBroker.proxyChannels` for why the id alone will not do.
+ *
+ * The join is unambiguous rather than merely unlikely: the bridge sanitises an agent name to ASCII
+ * alphanumerics plus `-_.` (`AgentNames.Sanitize`), so a name can never contain `:` and the split
+ * point is always the first one. A delimiter that COULD appear on the left would make two distinct
+ * pairs share a key, which is the collision this key exists to rule out.
+ */
+function channelKey(desktopAgent: string, channelId: string): string {
+  return `${desktopAgent}::${channelId}`;
 }

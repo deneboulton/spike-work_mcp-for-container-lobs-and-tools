@@ -17,6 +17,7 @@ export {
   DEFAULT_CONTAINER_AGENT_NAME,
   createKernelInteropOverride,
   type KernelBrokerHooks,
+  type RemoteChannelLink,
 } from './interopBroker.js';
 export {
   ContainerLifecycleWatcher,

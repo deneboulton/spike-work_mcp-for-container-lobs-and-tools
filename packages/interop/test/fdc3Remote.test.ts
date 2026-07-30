@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RemoteChannelEventAckSchema,
+  RemoteChannelEventSchema,
+  RemoteChannelInboundSchema,
   RemoteFindIntentResponseSchema,
   RemoteFindIntentSchema,
   RemoteFindIntentsByContextResponseSchema,
@@ -94,8 +97,8 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     expect(response.error).toBeUndefined();
   });
 
-  it('parses a raise response relaying the Channel arm', () => {
-    // Same fixture as RemoteIntentWireGoldenTests.RaiseIntent_response_relays_the_Channel_arm_to_the_container.
+  it('parses a raise response carrying the Channel arm', () => {
+    // Same fixture as RemoteIntentWireGoldenTests.RaiseIntent_response_carries_the_Channel_arm_to_the_container.
     const response = RemoteRaiseIntentResponseSchema.parse({
       resolution: { intent: 'QuoteStream', source: { appId: 'blotter', instanceId: 'i-1', desktopAgent: 'zenith' } },
       result: { channel: { id: 'pc-remote-1', type: 'private' } },
@@ -103,6 +106,8 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     });
     expect(response.result?.channel).toEqual({ id: 'pc-remote-1', type: 'private' });
     expect(response.result?.context).toBeUndefined();
+    // Load-bearing, not provenance: the kernel keys its proxy on (agent, channelId).
+    expect(response.source?.desktopAgent).toBe('zenith');
   });
 
   it('parses a failed raise, keeping the FDC3 error literal and its phase', () => {
@@ -127,5 +132,80 @@ describe('remote-intent wire — golden parity with the C# records', () => {
       }),
     ).toThrow();
     expect(() => RemoteRaiseIntentResponseSchema.parse({ error: 'X', errorPhase: 'somewhere' })).toThrow();
+  });
+});
+
+describe('remote result-channel traffic — golden parity with the C# records', () => {
+  it('parses a holder event carrying the pair and an explicit null contextType', () => {
+    // Same fixture as
+    // RemoteIntentWireGoldenTests.ChannelEvent_request_round_trips_with_the_pair_and_the_required_nullable_contextType.
+    const event = RemoteChannelEventSchema.parse({
+      type: 'fdc3.remote.channelEvent',
+      event: 'addContextListener',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+      contextType: null,
+    });
+    expect(event.event).toBe('addContextListener');
+    // The pair, not the id alone: an id is unique only within the agent that minted it.
+    expect(event.desktopAgent).toBe('zenith');
+    // `null` is the VALUE for an untyped listener, mirroring the spec's own PrivateChannel payload —
+    // it must survive parsing as null rather than collapsing to undefined.
+    expect(event.contextType).toBeNull();
+  });
+
+  it('accepts a disconnect with no contextType at all', () => {
+    // A disconnect ends every listener the holder had, so it says nothing about types.
+    const event = RemoteChannelEventSchema.parse({
+      type: 'fdc3.remote.channelEvent',
+      event: 'disconnect',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+    });
+    expect(event.contextType).toBeUndefined();
+  });
+
+  it('refuses an event that is not one of the holder`s three acts, or that names no agent', () => {
+    const base = { type: 'fdc3.remote.channelEvent', channelId: 'pc-remote-1', desktopAgent: 'zenith' };
+    expect(() => RemoteChannelEventSchema.parse({ ...base, event: 'broadcast' })).toThrow();
+    expect(() => RemoteChannelEventSchema.parse({ ...base, desktopAgent: '', event: 'disconnect' })).toThrow();
+  });
+
+  it('parses the bridge`s ack, including a refusal with its reason', () => {
+    expect(RemoteChannelEventAckSchema.parse({ accepted: true }).reason).toBeUndefined();
+    const refused = RemoteChannelEventAckSchema.parse({ accepted: false, reason: "no result channel 'pc-x' is tracked" });
+    // A refusal is a FACT, not an error: it is the kernel's cue to retire its proxy.
+    expect(refused.accepted).toBe(false);
+    expect(refused.reason).toContain('pc-x');
+  });
+
+  it('discriminates the two inbound pushes on the channel topic', () => {
+    // Same fixtures as RemoteIntentWireGoldenTests.The_inbound_channel_pushes_carry_the_pair_and_their_own_discriminators.
+    const broadcast = RemoteChannelInboundSchema.parse({
+      type: 'fdc3.remote.channel.broadcast',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+      context: { type: 'demo.fx.quote', pair: 'EURUSD' },
+    });
+    expect(broadcast.type).toBe('fdc3.remote.channel.broadcast');
+    if (broadcast.type === 'fdc3.remote.channel.broadcast') expect(broadcast.context.pair).toBe('EURUSD');
+
+    const closed = RemoteChannelInboundSchema.parse({
+      type: 'fdc3.remote.channel.closed',
+      channelId: 'pc-remote-1',
+      desktopAgent: 'zenith',
+      reason: 'creating agent disconnected',
+    });
+    expect(closed.type).toBe('fdc3.remote.channel.closed');
+
+    // A broadcast payload IS a context, so a `type`-less one is not a broadcast at all.
+    expect(() =>
+      RemoteChannelInboundSchema.parse({
+        type: 'fdc3.remote.channel.broadcast',
+        channelId: 'pc-remote-1',
+        desktopAgent: 'zenith',
+        context: { pair: 'EURUSD' },
+      }),
+    ).toThrow();
   });
 });

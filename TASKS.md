@@ -716,14 +716,42 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   lifecycle working rather than a stream that merely carried data.
   *(Deliberately not modelled: `eventListenerAdded`/`Removed`, which only let a DA suppress events
   nobody listens for — this bridge always forwards. Reversible without a wire change.)*
-- [ ] **A remote agent's result channel is not consumable by a container app.** The last of the
-  four directions. The `channel` arm crosses `platform/fdc3/remote` with golden parity and the
-  bridge records the creating agent, but settling a desk's `getResult()` with a real
-  `PrivateChannel` needs the kernel's interop broker to **front it with a proxy channel** — the
-  same shape of work its proxy *intent listener* already does for the Context arm (Stage 5 batch
-  3d). Left undone rather than half-done because it is OpenFin-only and unprovable headlessly, so
-  it needs a live container run to mean anything. The other three directions (container→remote,
-  remote→remote, container→container) work.
+- [x] **A remote agent's result channel is consumable by a container app** (done 2026-07-30,
+  live-verified — **all four directions now work**). The kernel fronts the remote channel with a
+  PrivateChannel it mints on its own broker, which is the same trick its proxy *intent listener*
+  plays for the Context arm: OpenFin settles a desk's `getResult()` from something local, so give
+  it something local.
+  The missing piece was not the arm but the **traffic**. `platform/fdc3/remote` carried only the
+  three intent messages, so the bridge had no way to deliver a remote channel's broadcasts inward
+  or carry the holder's lifecycle outward. That leg is ours to shape — the socket side must use the
+  spec's frames because channel messaging is fully specified, whereas this link has no counterpart
+  to conform to — so it is a new message set on our own link with golden parity both ways. It also
+  **answers**, which the socket side cannot: a "Request only" exchange has nowhere to put a
+  refusal, and the kernel needs to learn the bridge has stopped tracking a channel so it can
+  retire the proxy.
+  Correlation is keyed on **(creating desktopAgent, channelId)**, not the id alone: FDC3 requires
+  ids unique only within the minting agent, while agent names are minted by the bridge and unique
+  desktop-wide, so the pair is unique where the id is not. The delimiter is safe rather than merely
+  unlikely — `AgentNames.Sanitize` cannot admit a colon.
+  **Two pre-existing defects had to be fixed for this to work at all.** The bridge relayed every
+  broadcast "to the creator" *including one arriving from the creator*, so a remote creator's
+  stream was echoed at itself and reached no holder — which the spec explicitly forbids, and which
+  means the remote→remote direction had been ✅ on unit evidence that never exercised a creator
+  broadcast. And the container-origin relay never recorded the creating agent, so even the id was
+  unroutable.
+  404 xunit + 1 skipped / 250 vitest + 18 skipped, 0 warnings, typecheck clean.
+  **Live under a real container** (kernel topology, bridge on the IAB, `fx-trader` over CDP, a real
+  external agent fronting the stream): discovery returned `zenith-charts@zenith`, the resolution
+  carried the real remote instance, and `getResult()` returned **a real PrivateChannel of type
+  `private`** where it previously returned nothing — six `demo.fx.quote` contexts arrived, and
+  unsubscribing stopped the producer. The remote producer logged *LISTENER ARRIVED* and *PRODUCER
+  STOPPED*, so the demand contract round-tripped across both dialects rather than the stream merely
+  existing. Teardown was proven by **killing the agent mid-stream**: the bridge dropped to zero
+  agents and the desk's own `onDisconnect` fired. Note the desk sees the **proxy's** id, not the
+  remote channel's — the mapping is bridge-side, exactly as the spec's retention rule requires.
+  *(Known residual: the bridge's own channel table is keyed on the id alone, because an inbound
+  socket frame carries nothing else, so two agents minting the same id collide there. The container
+  leg is immune. No spec field exists to carry the agent without breaking conformance.)*
 
 ### Conformance defects found by batch 4b (both fixed)
 
@@ -833,6 +861,41 @@ Items that were opened and closed without a batch of their own. Recorded here ra
   asserts the socket stays usable afterwards. Docs: FDC3-COVERAGE.
 
 ### Open, still
+
+- [ ] **A production-grade integration spec for the localhost FDC3 API** (Dene, 2026-07-30). The
+  audience is a team writing a consuming app **outside** the OpenFin container, with no access to
+  this repo: everything they need to speak to `/fdc3` on the localhost server correctly. Written
+  from the **server's** perspective — this is what we serve and what we require — not from the
+  reference agent's.
+  Note the framing: the surface is a **WebSocket** endpoint carrying FDC3 Desktop Agent Bridging
+  envelopes, not request/response HTTP, so the doc must be explicit that the only HTTP on this
+  server is `/healthz`, `/readyz` and `/mcp`. Say that plainly up front rather than letting a
+  reader assume REST.
+  Must cover, per message: the full envelope (`type`, `payload`, `meta` including `requestUuid` /
+  `responseUuid` / `source` / `destination` / `sources` / `errorSources` / `errorDetails`), which
+  fields are required vs optional, field-by-field types, and a real worked example of the exact
+  bytes on the wire in both directions. Cover the whole connection lifecycle (`hello` → `handshake`
+  → auth → name assignment → `connectedAgentsUpdate` → disconnect), the intent surface both
+  directions (`findIntent`, `findIntentsByContext`, `raiseIntent`, the two-phase
+  `raiseIntentResponse` → `raiseIntentResultResponse`), all three `IntentResult` arms including the
+  PrivateChannel one and its four `PrivateChannel.*` frames.
+  **Prod-grade means the unhappy paths are the bulk of it**, not an appendix: every error literal
+  the server can send and what provokes it; the closed 24-member `ErrorMessages` union and that
+  prose is never valid there; quota refusals and how to back off; the frame-size ceiling; the
+  handshake deadline; duplicate-name derivation vs rejection; duplicate `requestUuid`; malformed
+  payloads and which member comes back; what a *partial* fan-out result looks like
+  (`errorSources`); every timeout with its default and who owns it; what the client observes when
+  the bridge drains at shutdown, when its own socket half-opens, and when the container is absent.
+  Include the fields we do **not** send and the messages we do **not** implement, since a client
+  built against the spec rather than against us will look for them.
+  **Diagrams:** sequence diagrams for connection, each intent flow, the two-phase raise, the
+  channel-result stream and its teardown, and the failure variants — plus a state diagram for the
+  connection lifecycle and a decision/flow diagram for error handling and retry, where those say
+  something a sequence cannot.
+  Decide whether this extends `docs/FDC3-COVERAGE.md` (which is a *coverage map*, a different job)
+  or is a new `docs/FDC3-WIRE-SPEC.md`; a new file is likely right, cross-linked from README,
+  FDC3-COVERAGE and CAPABILITIES. Every claim must be checked against the code and the vendored
+  spec, not written from memory — the audience cannot see either.
 
 - [x] **The cold-run flake in the per-peer latency test** (found and fixed 2026-07-29). Not a
   timing fragility after all: the wait condition was **under-specified relative to the

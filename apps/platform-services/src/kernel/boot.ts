@@ -1,5 +1,7 @@
 import {
   Fdc3RemoteTopics,
+  RemoteChannelEventAckSchema,
+  RemoteChannelInboundSchema,
   RemoteFindIntentResponseSchema,
   RemoteFindIntentsByContextResponseSchema,
   RemoteRaiseIntentResponseSchema,
@@ -22,6 +24,7 @@ import {
   DEFAULT_CONTAINER_AGENT_NAME,
   KernelControlPlane,
   createKernelInteropOverride,
+  type RemoteChannelLink,
 } from '@platform/kernel';
 
 /**
@@ -158,6 +161,15 @@ const REMOTE_DISCOVERY_TIMEOUT_MS = 3_000;
 const REMOTE_RAISE_TIMEOUT_MS = 65_000;
 
 /**
+ * How long a holder-side channel event waits for the bridge's ack. Short on purpose: the bridge's
+ * side of this is bookkeeping plus one enqueue on the creating agent's socket, with nothing to wait
+ * on, so a slow answer means the link is unwell rather than the work being hard. A timeout is
+ * narrated and the proxy channel is left alone — the authoritative end of a channel is a `closed`
+ * push or a refused ack, never a missing reply.
+ */
+const REMOTE_CHANNEL_EVENT_TIMEOUT_MS = 3_000;
+
+/**
  * FDC3 AppMetadata for a container app, stamped with the container's own agent name and the
  * result type its intent binding declares. `resultType` stays absent when the app declared none:
  * the field is nullable in `api.schema.json` so an agent that does not know what an app returns
@@ -183,6 +195,9 @@ async function boot(): Promise<KernelBoot> {
   // so both are set by then.
   let kernel: KernelControlPlane | undefined;
   let bus: PlatformBus | undefined;
+  // The broker hands this over during `fin.Platform.init`, long before the bus seat exists; the
+  // subscription that feeds it is wired once `bus` is up.
+  let remoteChannels: RemoteChannelLink | undefined;
 
   const resolveIntentTarget = (intent: string): { appId: string } | undefined => {
     const channelId = resourceStreamChannelId(intent);
@@ -220,6 +235,10 @@ async function boot(): Promise<KernelBoot> {
     findRemoteIntentsByContext: (request) =>
       askBridge(request, RemoteFindIntentsByContextResponseSchema, REMOTE_DISCOVERY_TIMEOUT_MS),
     raiseRemoteIntent: (request) => askBridge(request, RemoteRaiseIntentResponseSchema, REMOTE_RAISE_TIMEOUT_MS),
+    sendRemoteChannelEvent: (event) => askBridge(event, RemoteChannelEventAckSchema, REMOTE_CHANNEL_EVENT_TIMEOUT_MS),
+    onRemoteChannelLink: (link) => {
+      remoteChannels = link;
+    },
   };
 
   // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
@@ -229,6 +248,28 @@ async function boot(): Promise<KernelBoot> {
 
   const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
   bus = interop.bus;
+
+  // The inbound half of a remote result channel. A malformed push is dropped rather than thrown on:
+  // this topic is fed by the bridge and the broker's own narration is a better place for the
+  // complaint than an unhandled rejection inside a bus delivery.
+  bus.subscribe(Fdc3RemoteTopics.remoteChannel, (env) => {
+    const parsed = RemoteChannelInboundSchema.safeParse(env.payload);
+    if (!parsed.success) {
+      log.warn('unreadable remote result-channel push — dropped', { issues: parsed.error.issues.length });
+      return;
+    }
+    remoteChannels?.deliver(parsed.data);
+  });
+
+  // A RECONNECT is the moment the kernel learns there was an outage, and it is the only honest
+  // moment to act: while the link is down nothing arrives anyway, and a bridge that came back may be
+  // a different process with no memory of these channels — a proxy fed by such a bridge would leave
+  // a desk listening to a stream nobody produces. So every remote result channel is retired here and
+  // the desks are told. A graceful bridge shutdown is the other half of this and does not rely on it:
+  // `ResultChannelRegistry.Dispose` publishes a `closed` for each container-held channel first.
+  interop.bus.events.on('connected', ({ reconnected }) => {
+    if (reconnected) remoteChannels?.linkLost('the bridge link was interrupted');
+  });
 
   let directory: AppDirectory | undefined;
   try {

@@ -828,6 +828,75 @@ When the CREATOR is another agent rather than a container app, the same registry
 to that agent's socket instead of translating them, stamping `meta.source` itself — an agent cannot
 forge another's identity on channel traffic any more than on a request.
 
+## The other way round: a remote agent's channel, consumed by a desk
+
+What to notice: **a channel cannot be relayed the way a value can.** `Channel` is `{ id, type }` with
+`additionalProperties: false`, so what reaches the container is an id — and an id is not something a
+desk can `addContextListener` on. The remote channel has no existence inside this container at all. So
+the kernel mints a PrivateChannel of its **own** and stands between the two ends; the desk holds a real
+FDC3 channel and never learns that the producer is two processes away. It is the same move the proxy
+*intent listener* makes for the Context arm — front the remote party with a local one — applied to a
+stream instead of a value.
+
+Then notice the **key**. Every message on the container leg carries the creating agent beside the
+channel id, and that is not provenance: a channel id is minted by its creator, so FDC3's uniqueness
+requirement holds only *within* an agent, while agent names are assigned by the bridge and unique
+across the desktop. The pair is the only key that cannot collide, and the bridge refuses a container
+event naming an agent that did not create the channel.
+
+And notice which dialect is which. Northbound of the bridge the frames are the spec's own
+`PrivateChannel.*`; southbound they are ours, because the container's Desktop Agent has no socket —
+and ours can do one thing the spec's cannot, which is **answer**. A holder event for a channel the
+bridge has forgotten comes back `{ accepted: false }`, and the kernel retires the proxy rather than
+leave a desk listening to a stream with no producer.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as fx-trader desk
+    participant K as Kernel interop broker
+    participant G as RemoteIntentGateway
+    participant R as ResultChannelRegistry
+    participant Z as agent `zenith` (creator)
+
+    D->>K: fdc3.raiseIntent("QuoteStream", ctx, {appId, desktopAgent: zenith})
+    K->>G: fdc3.remote.raiseIntent            (platform/fdc3/remote)
+    G->>Z: raiseIntentRequest
+    Z-->>G: raiseIntentResponse + raiseIntentResultResponse {channel: {id: pc-r1, type: private}}
+    G->>R: RecordAgentCreated(pc-r1, zenith) · BindContainerHolder(pc-r1, fx-trader)
+    Note over G,R: recorded BEFORE the answer settles — a desk that listens<br/>immediately must not race the bookkeeping
+    G-->>K: {resolution, result:{channel}}, source:{desktopAgent: zenith}
+    K->>K: createPrivateChannel() → proxy PC, wired onAddContextListener/onUnsubscribe/onDisconnect
+    K-->>D: getResult() settles with the PROXY channel
+    Note over D,K: nothing streams yet — demand begins at the LISTENER
+
+    D->>K: proxy.addContextListener("demo.fx.quote", …)
+    K->>G: fdc3.remote.channelEvent {event: addContextListener, pc-r1, zenith, contextType}
+    G->>R: RouteFromContainer(…)
+    R->>Z: PrivateChannel.onAddContextListener  (meta.source: openfin-container/fx-trader)
+    G-->>K: {accepted: true}
+    Note over Z: the remote producer starts
+    loop while listening
+        Z->>R: PrivateChannel.broadcast {pc-r1, context}
+        R-->>K: fdc3.remote.channel.broadcast  (platform/fdc3/remote/channel)
+        K->>D: proxy.broadcast(context) → the desk's own handler fires
+    end
+
+    D->>K: proxy.disconnect()  (or the desk window closes → onDisconnect)
+    K->>G: fdc3.remote.channelEvent {event: disconnect, pc-r1, zenith}
+    G->>R: RouteFromContainer(…)
+    R->>Z: PrivateChannel.onDisconnect
+    Note over R: holder released; last holder out ⇒ the channel is discarded
+```
+
+Every ending on this leg is an event too, and the two not drawn are the ones that would leak. The
+**creating agent's socket closing** publishes `fdc3.remote.channel.closed` inward, and the kernel
+disconnects the proxy so the desk's own disconnect handler fires — a message, not data merely
+stopping. And the **bridge shutting down** does the same from `ResultChannelRegistry.Dispose`, while
+the ungraceful version of it (a bridge that died without disposing) is caught by the kernel on the bus
+link *returning*, which is the only moment it can learn there was an outage at all. Full table:
+docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
+
 ## FDC3 discovery fan-out + forwarded raise (Stage 5 batch 3 — the multi-agent hub)
 
 What to notice: **FDC3 bridging has no `addIntentListener` message** — an agent never declares its

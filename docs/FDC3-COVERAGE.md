@@ -61,9 +61,11 @@ its intent binding beside the app-hosted channel it streams over, and a raise is
 `Channel` arm of `IntentResult`: a per-raise PrivateChannel whose lifecycle
 (`onAddContextListener` / `onUnsubscribe` / `onDisconnect`) the bridge translates into the same
 demand-driven producer contract a channel-backed resource uses. The traffic rides the spec's own
-`PrivateChannel.*` exchanges. **Still out of scope:** user and app channels, `broadcast` outside a
-result channel, and the container app as the *holder* of a remote agent's result channel (see the
-deviation below).
+`PrivateChannel.*` exchanges. It travels **both ways**: a container app that raises at a remote
+agent and is answered with that agent's channel gets a real `PrivateChannel` from `getResult()`,
+because the kernel's interop broker fronts the remote channel with a proxy of its own (see "all four
+directions of a result channel" below). **Still out of scope:** user and app channels, and
+`broadcast` outside a result channel.
 
 ## Coverage
 
@@ -88,15 +90,15 @@ deviation below).
 | **`raiseIntent` → `raiseIntentResponse` → `raiseIntentResultResponse`** | ✅ | Batch 2. The two-phase raise: phase 1 `IntentResolution` (who took it — `source.instanceId` MUST be set, so a live provider answers early and a launch target answers with its result), phase 2 `IntentResult` (the answer). Same resolve → validate → dispatch pipeline as MCP (`IntentCatalog` over `IProviderResolver` + `IInvocationDispatcher`). The spec requires `raiseIntentRequest` to carry `app: AppIdentifier`, so a bridged raise is always pre-targeted and the bridge never resolves ambiguity. |
 | **Context validation** | ✅ | Two gates, in this order. **(1) The standard context schemas**, vendored at `spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/` and embedded in `Fdc3.Core` — `ContextSchemaCatalog` evaluates every raise's context against the schema its `type` names, with an unknown type degrading to the base `context.schema.json`. This answers the spec's SHOULD: *"Where this contract is enforceable by schema… the FDC3 API implementation SHOULD enforce compliance and return an error if the interface is not met"* (`api/spec.md`). It is a **floor, not a ceiling** — the base context is `"additionalProperties": true` and the standard says derived types "define the minimum set of fields… but this can always be extended with custom fields as appropriate" (`context/spec.md`), so a standard context carrying an organisation's own fields is accepted. It runs on **every** raise origin: socket-origin at a container app, socket-origin forwarded to a peer, and container-origin outbound — the forwarded cases have no other contract available, since bridging has no `addIntentListener` and a remote app's `inputSchema` is never ours to see. **(2) The target's registered `inputSchema`**, for a container target only (via the resolver). Both refusals wear `ResolveError.MalformedContext` — the spec's only member for an unusable context — and are told apart by the logged detail: gate 1 names the standard schema, gate 2 names the app. Results are deliberately **not** gated: an intent result is the app's own structured output, delivered as `IntentResult.context` as-is (see "Why raising at a container app needs no app-side change"). |
 | **`IntentResult`: `Context` and `void`** | ✅ | A JSON-object handler result is the Context arm; a null/absent result is void ("handled, nothing to return"). The result context is delivered **as-is** (the app's domain object) rather than forcing every desk to reshape its output into a formally-typed FDC3 context — see the byte-identity note below. |
-| **`IntentResult`: `Channel`** | ✅ | The third arm. `api.schema.json#/definitions/Channel` is `{ id, type: "app"\|"private"\|"user" }` with `additionalProperties: false`, so a channel crosses a bridge as **an id and nothing else** — every other fact about it is bridge-side state keyed on that id (`Fdc3.Core/Intents/ResultChannelRegistry.cs`), which is exactly what the spec asks for. A container app's raise is answered with a freshly minted `private` channel per raise; a remote agent's channel is recorded on relay so its holder's traffic routes back. Wire: `Fdc3Channel` + `IntentResult.Channel` (C#) ↔ `ChannelSchema` (`packages/fdc3-agent/src/wire.ts`) ↔ `Fdc3ChannelSchema` (`packages/interop/src/protocol/fdc3Remote.ts`), golden parity both ways. Tests: `IntentWireGoldenTests`, `ResultChannelTests`, `packages/fdc3-agent/test/wire.test.ts`, and live end to end in `packages/fdc3-agent/test/e2e.live.test.ts`. |
-| **`PrivateChannel.broadcast` / `.onAddContextListener` / `.onUnsubscribe` / `.onDisconnect`** | ✅ | The traffic a result channel carries, in the **spec's own shapes** (`bridging/privateChannel*.schema.json`) rather than ours — the opposite of the choice made for the container link, and for the plain reason that the spec defines these and defines no bridging `addIntentListener`. All four are "Request only" exchanges, routed by the rule the spec states: *"Broadcasts and event messages should be addressed to the Desktop Agent that created the channel… If any of those listeners are remote, the message should be repeated back to the bridge, once for each listener with the destination set as a full `AppIdentifier`."* Where the creator is a container app, the events are translated onto that app's bus `channel.listeners` count instead of relayed, so the app's producer starts at 0→1 and stops at →0 with no app-side awareness of FDC3. `PrivateChannelMessages.cs` ↔ `wire.ts`. |
+| **`IntentResult`: `Channel`** | ✅ | The third arm. `api.schema.json#/definitions/Channel` is `{ id, type: "app"\|"private"\|"user" }` with `additionalProperties: false`, so a channel crosses a bridge as **an id and nothing else** — every other fact about it is bridge-side state keyed on that id (`Fdc3.Core/Intents/ResultChannelRegistry.cs`), which is exactly what the spec asks for. A container app's raise is answered with a freshly minted `private` channel per raise; a remote agent's channel is recorded on relay so its holder's traffic routes back, whether that holder is another agent or the container itself. Wire: `Fdc3Channel` + `IntentResult.Channel` (C#) ↔ `ChannelSchema` (`packages/fdc3-agent/src/wire.ts`) ↔ `Fdc3ChannelSchema` (`packages/interop/src/protocol/fdc3Remote.ts`), golden parity both ways. Tests: `IntentWireGoldenTests`, `ResultChannelTests`, `RemoteIntentWireGoldenTests`, `packages/fdc3-agent/test/wire.test.ts`, and live end to end in `packages/fdc3-agent/test/e2e.live.test.ts`. |
+| **`PrivateChannel.broadcast` / `.onAddContextListener` / `.onUnsubscribe` / `.onDisconnect`** | ✅ | The traffic a result channel carries, in the **spec's own shapes** (`bridging/privateChannel*.schema.json`) rather than ours — the opposite of the choice made for the container link, and for the plain reason that the spec defines these and defines no bridging `addIntentListener`. All four are "Request only" exchanges, routed by the rule the spec states: *"Broadcasts and event messages should be addressed to the Desktop Agent that created the channel… If any of those listeners are remote, the message should be repeated back to the bridge, once for each listener with the destination set as a full `AppIdentifier`."* Where the creator is a container app, the events are translated onto that app's bus `channel.listeners` count instead of relayed, so the app's producer starts at 0→1 and stops at →0 with no app-side awareness of FDC3. Where the **holder** is a container app the same translation runs in reverse: the holder's three events arrive on `platform/fdc3/remote` as one `fdc3.remote.channelEvent` and are re-expanded into the spec's exchanges before they reach the creating agent, and the creator's broadcasts are published inward on `platform/fdc3/remote/channel`. `PrivateChannelMessages.cs` ↔ `wire.ts`; the container leg is `RemoteIntentMessages.cs` ↔ `fdc3Remote.ts`. |
 | **`PrivateChannel.eventListenerAdded` / `.eventListenerRemoved`** | ❌ | **Knowing omission.** They tell the bridge which lifecycle handlers a channel's CREATOR has registered, so a Desktop Agent may skip sending events nobody listens for. This bridge always forwards, so the optimisation has nothing to switch off; a message whose only effect would be to suppress correct behaviour is better absent than half-honoured. Reversible without a wire change. |
 | **FDC3 error mapping** | ✅ | `Fdc3ErrorMap` (`dotnet/src/Fdc3.Core/Protocol/Fdc3ErrorMap.cs`), phase-split: resolution failures → `ResolveError` space (`NoAppsFound`, `TargetAppUnavailable`, `MalformedContext`), result failures → `ResultError` space (`IntentHandlerRejected`, `NoResultReturned`). **Policy refusal:** bridging has no "refused by policy" member, so a post-connection `UNAUTHORIZED` maps to `ResolveError.IntentDeliveryFailed` — *"Returned if the intent and context could not be delivered to the selected application or instance, for example because it has not added an intent handler within a timeout"*. The member states the fact (not delivered) and offers one cause among others rather than fixing it, which is what makes it honest here. The near-misses are category errors, not close calls: the only admissible `AccessDenied` is `ChannelError`'s, scoped to `joinUserChannel`/`getOrCreateChannel`, and `AgentError` is scoped to `getAgent` and is not in the closed union at all. Deviation: a policy refusal is wire-indistinguishable from a genuine delivery failure; the reason reaches the log and the kernel activity feed only. |
 | **`findIntent` fan-out to connected agents** | ✅ | Batch 3. `IntentRequestRouter.FanOutAsync` asks the container's local catalog AND every other connected agent in parallel, each within `Fdc3:PeerRequestTimeoutMs` (default 1500ms, the spec's recommended max for a DA to answer the bridge). Tests: `IntentFanoutTests`, and **live agent-to-agent** in `packages/fdc3-agent/test/two-agent.live.test.ts`. |
 | **Bridge collation of multi-agent responses** | ✅ | Batch 3. Collated into one response carrying `meta.sources` (agents that answered) and `meta.errorSources`/`errorDetails` (timed out / errored) — the spec's own partial-result disclosure, so a caller tells "no apps" from "we could not ask everyone". A slow peer is recorded against its own health, never blocking the asker. The bridge also **stamps `desktopAgent` onto every peer's `AppMetadata`**, which the spec assigns to it and not to the answering agent — *"the `AppMetadata` elements in the `AppIntent` do not have a `desktopAgent` field yet, and the `meta` element does not contain a `sources` element, both of which the bridge will add"* (`agent-bridging/ref/findIntent.md`). Without it a remote candidate is indistinguishable from a local app and the caller's follow-up raise resolves against its own agent. A value the peer did set is preserved, so an agent fronting a further agent's apps keeps that provenance. |
 | **Forwarded `raiseIntent` to a remote agent** | ✅ | Batch 3. `IntentRequestRouter.ForwardRaiseAsync`: a raise pre-targeted at `{appId, desktopAgent}` of another connected agent is forwarded down its socket and its two-phase `IntentResolution`/`IntentResult` relayed back; a dropped target fails the origin fast with `AgentDisconnected`, an unconnected one with `DesktopAgentNotFound`, and a remote handler throw with `ResultError.IntentHandlerRejected`. Verified **live, agent-to-agent**, by two independent reference agents against the real bridge (`two-agent.live.test.ts`). |
 | **Registering a connected agent's apps into `CapabilityRegistry`** | ❌ | **Not done, and deliberately so — see the loud note below.** Remote apps are discovered by fan-out, never registered, so they never reach the MCP surface (the "FDC3 bridge doesn't extend MCP" decision holds structurally). |
-| **Container app *initiating* discovery + a raise at a remote app** | ✅ (headless) | Batch 3c. The kernel's interop broker overrides `handleInfoForIntent` / `handleInfoForIntentsByContext` to **merge** its own registry with a bridge fan-out, and `handleFiredIntent` routes a target naming another `desktopAgent` out instead of calling `setIntentTarget`. The bridge half is `RemoteIntentGateway` (`dotnet/src/Fdc3.Core/Intents/RemoteIntentGateway.cs`) over the same `IPeerIntentBroker` the socket-origin direction uses — one fan-out implementation, two origins. Wire: `platform/fdc3/remote`, mirrored TS (`packages/interop/src/protocol/fdc3Remote.ts`) ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways. Tests: `RemoteIntentTests`, `RemoteIntentWireGoldenTests`, `packages/kernel/test/remoteIntents.test.ts`, `packages/interop/test/fdc3Remote.test.ts`. **Not yet run live under OpenFin** — see the deviations below for what that run must confirm. |
+| **Container app *initiating* discovery + a raise at a remote app** | ✅ | Batch 3c. The kernel's interop broker overrides `handleInfoForIntent` / `handleInfoForIntentsByContext` to **merge** its own registry with a bridge fan-out, and `handleFiredIntent` routes a target naming another `desktopAgent` out instead of calling `setIntentTarget`. The bridge half is `RemoteIntentGateway` (`dotnet/src/Fdc3.Core/Intents/RemoteIntentGateway.cs`) over the same `IPeerIntentBroker` the socket-origin direction uses — one fan-out implementation, two origins. Wire: `platform/fdc3/remote`, mirrored TS (`packages/interop/src/protocol/fdc3Remote.ts`) ↔ C# (`Fdc3.Core/Protocol/RemoteIntentMessages.cs`) with golden parity both ways. Tests: `RemoteIntentTests`, `RemoteIntentWireGoldenTests`, `packages/kernel/test/remoteIntents.test.ts`, `packages/interop/test/fdc3Remote.test.ts`. Proven **live under OpenFin** (2026-07-27) for the Context arm: a real desk's `findIntent` lists the remote app, its `raiseIntent` reaches the remote handler, and `getResult()` settles from the kernel's proxy listener. The **Channel** arm's runtime half is still awaiting its own live run — see "All four directions of a result channel" for exactly what that run must confirm. |
 | **Loop protection on remote raises** | ✅ | Batch 3c, and deliberately **never as extra fields on FDC3 frames** (their shapes are spec-fixed; a non-standard field would break conforming agents). Three mechanisms instead: a self-target refusal, a bounded `route` on our own bus message (`Fdc3:MaxRemoteHops`, and a target already on the route is refused), and bridge-internal in-flight state (`IRaiseLoopGuard`) that refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled — the cycle a route cannot see, because it crosses a socket that cannot carry one. |
 | **Channels: `broadcast`, user channels, app channels** | ❌ | Out of scope for this surface. Note the three distinctions. Channel *state* is synchronised at connect (step 5, required to connect at all). `PrivateChannel.*` messaging **is** implemented, but only for a channel handed back as an intent result (the rows above) — that is the whole of the channel messaging here. Plain `broadcast` on a user or app channel is not implemented: an agent that broadcasts will not reach container apps. |
 | **`open`, `findInstances`, `getAppMetadata`** | ❌ | Out of scope — the plan's remit is intent-based workflows and what directly supports them. |
@@ -220,8 +222,11 @@ timeout:
 | The holder calls `disconnect()` | `PrivateChannel.onDisconnect` → the bridge drops the holder, rebalances demand, and (no holders left) discards the channel. This is the spec's own retention rule: the tracked holder *"MUST be retained until the receiving application sends a `disconnect` message, after which it can be discarded."* |
 | The holder unsubscribes | `PrivateChannel.onUnsubscribe` → demand −1; the channel survives and may be listened on again. |
 | The holder's **socket** closes | `AgentSessionRegistry.RemoveAsync` → `IResultChannelRegistry.DropSession`, in the same teardown that fails its pending requests. A consumer that vanishes without a goodbye still stops the producer, immediately. |
-| The **creating agent's** socket closes | Every holder is sent `PrivateChannel.onDisconnect` and the channel is discarded — a holder learns its stream ended from a message rather than from data merely stopping. |
+| The **creating agent's** socket closes | Every holder is sent `PrivateChannel.onDisconnect` and the channel is discarded — a holder learns its stream ended from a message rather than from data merely stopping. A **container** holder gets the same fact as `fdc3.remote.channel.closed`, and the kernel disconnects the proxy so the desk's own disconnect handler fires. |
 | The **creating app** is evicted, crashes or unregisters | The same, driven off `ICapabilityRegistry.Changed` and reconciled against the live instance set, so a missed lifecycle event cannot strand a channel on a dead instance. |
+| A **container holder's desk window** goes away | The proxy PrivateChannel's own `onDisconnect`, which the spec defines as *"called when the remote app terminates, for example when its window is closed or because disconnect was called"* — so a closing window is an event here too, not something to time out. The kernel reports `disconnect` outward and the bridge releases the holder. |
+| The **bridge** shuts down | `ResultChannelRegistry.Dispose` closes every channel with `notifyHolders`, so a container holder is told while the bus seat is still up. The **ungraceful** version — a bridge that died without disposing — is caught on the kernel side: the bus link coming back is the only moment the kernel learns there was an outage, and it retires every proxy then, because a bridge that returned may be a different process with no memory of them. |
+| The bridge **refuses** a holder event | Container leg only, because it is the only one that *can* answer: `{ accepted: false }` means "I no longer track that channel", and the kernel retires the proxy rather than leave a desk listening to a stream with no producer. On a socket the same situation is a dropped frame and a log line — the spec's "Request only" exchanges have no response to refuse on. |
 
 What leaks if a peer vanishes: nothing on the bridge, because both vanishing cases above are
 socket-close driven. What can still be wrong for a moment is the *app's* producer, for exactly as
@@ -236,25 +241,54 @@ quotas — those exist to be answered with a retryable refusal, and a "Request o
 response frame to refuse on; what bounds it instead is the per-session outbound queue depth, which
 already demotes a peer that stops reading.
 
-## Deviation — a remote agent's result channel is relayed, not yet consumable by a container app
-
-Three of the four directions a result channel can travel work end to end:
+## All four directions of a result channel
 
 | Creator → holder | Status |
 |---|---|
 | container app → remote agent | ✅ proven headlessly (`e2e.live.test.ts`) |
-| remote agent → remote agent | ✅ the bridge relays both the arm and the traffic (`ResultChannelTests`) |
+| remote agent → remote agent | ✅ the bridge relays the arm, the holder's events and the creator's broadcasts (`ResultChannelTests`, and end to end over real sockets in `two-agent.live.test.ts`) |
 | container app → container app | n/a — the container's own broker mints PrivateChannels natively; the bridge is not in that path |
-| **remote agent → container app** | **❌ relayed only** |
+| remote agent → container app | ✅ headlessly; the **runtime** half needs a live container run (below) |
 
-The last one: a remote handler's `IntentResult.channel` **is** carried to the container on
-`platform/fdc3/remote` (golden parity both ways), and the bridge records the creating agent so the
-channel is routable. What is missing is the container end — under OpenFin a desk's `getResult()`
-must settle with a real `PrivateChannel` object, which means the kernel's interop broker fronting the
-remote channel with a proxy PC of its own, the same shape of work its proxy *intent listener* already
-does for the Context arm. That is OpenFin-only and cannot be proven headlessly, so it is left
-undone rather than left half-done and unverified. A container app therefore receives the channel's
-id and no way to subscribe to it.
+The last one is the interesting one, because a channel cannot be relayed the way a value can. A
+remote agent's channel has no existence inside this container: `Channel` is `{ id, type }` with
+`additionalProperties: false`, so what crosses the bridge is an id and nothing else, and an id is not
+something a desk can `addContextListener` on. So the kernel's interop broker **fronts** it — it mints
+a PrivateChannel of its own and stands between the two ends:
+
+- the proxy channel is what the proxy intent listener returns, so the desk's `getResult()` settles
+  with a real `PrivateChannel` — the same trick the listener already plays for the Context arm,
+  applied to a stream instead of a value;
+- the proxy's `onAddContextListener` / `onUnsubscribe` / `onDisconnect` go out as one
+  `fdc3.remote.channelEvent`, and the bridge re-expands each into the spec's own exchange before it
+  reaches the creating agent — so the remote producer starts and stops on the desk's listener,
+  exactly as it would for a peer agent;
+- the creator's broadcasts come back on `platform/fdc3/remote/channel` and are re-broadcast on the
+  proxy, which is what fires the desk's own context handler.
+
+**Correlation is the pair `(creating agent, channel id)`, never the id alone.** An id is minted by
+the agent that created the channel — FDC3 asks a Desktop Agent to *"Provide an ID for each
+`PrivateChannel` created via `createPrivateChannel`"* (`api/spec.md`), which makes ids unique *within*
+an agent and says nothing across agents — while agent names are assigned by the bridge
+(`AgentNames.Assign` derives on collision and refuses duplicates), so they are unique across the
+desktop. The pair therefore is too, and a desk holding two same-id channels from two agents gets two
+proxies rather than one shared by accident. The bridge checks the pair on every container event and
+refuses one naming an agent that did not create the channel.
+
+**What a live container run still has to settle.** Everything above is headless-tested on both sides
+of the wire, but two claims belong to OpenFin rather than to us: that a PrivateChannel minted by the
+kernel window survives the intent-result boundary as a usable channel in the *desk's* window, and
+that its lifecycle getters fire from the desk's actions. Both are the same mechanism the resource
+plane already uses in the opposite direction (an app mints, the router consumes — proven live), which
+is why this is now built rather than deferred; but the direction here is new. Each fails safe: a
+wrong assumption costs an unsubscribed stream, never wrong data.
+
+**One deviation remains on this leg, and it is ours by choice.** The container's three holder-side
+events ride ONE message with an `event` member instead of three types, and the bridge **answers** it.
+On a socket the three PrivateChannel exchanges are "Request only" with no response frame, so an
+unroutable one is dropped in silence — the spec has nowhere to put the refusal. On our own link there
+is somewhere, and the refusal is exactly the fact a holder needs, so this leg gives the holder an
+ack. Our shape where the spec is silent; the spec's shape where it is not.
 
 ## Why raising at a container app needs no app-side change
 
@@ -288,7 +322,12 @@ suite). Its `e2e.live.test.ts` is the headless conformance run: it registers a f
 `/bus`, then discovers and raises into it over `/fdc3`, asserting the two-phase answer against
 the schema-validated wire — no browser, no OpenFin, two implementations sharing no code.
 
-It also has a **provider mode** (`provides: { apps, onRaise }`) that answers the requests the
+It speaks **both halves** of `PrivateChannel` — holder (`subscribeResultChannel`) and creator
+(`onRaiseChannel`, returning a `ChannelProduction` whose producer starts on the first listener and
+stops on the last) — which is what makes the fourth direction of a result channel testable at all: a
+container holder needs a remote creator to raise at.
+
+It also has a **provider mode** (`provides: { apps, onRaise, onRaiseChannel }`) that answers the requests the
 bridge forwards to it. That is what makes `two-agent.live.test.ts` possible: TWO independent agents
 connect, and one discovers + raises at an app the *other* fronts, through the real bridge — the
 live proof of the fan-out/forward machinery. Note what the provider does **not** do: it never
