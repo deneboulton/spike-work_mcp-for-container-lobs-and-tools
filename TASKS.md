@@ -550,10 +550,12 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   right basis for anything you intend to report.
   *(This replaced an earlier "a local raise's `getResult()` never settles" item, which was this
   same reload artifact measured on a poisoned container.)*
-- [ ] **4 — Cross-agent hardening.** Metrics and tracing across the hop chain, the
-  isolation/chaos suite (hostile agent alongside healthy agent, slow consumer, half-open
-  sockets, drain under load), `/readyz` surface, tunable limits. A named batch because
-  *cross-agent* robustness can only be proven once several agents and both directions exist.
+- [x] **4 — Cross-agent hardening** (all three sub-batches done 2026-07-28, each live-verified).
+  Metrics and tracing across the hop chain, the isolation/chaos suite, the `/readyz` surface and
+  tunable limits. The batch earned its name: every one of 4a/4b/4c found production defects that
+  only a cross-agent view could surface, and the design's limits table is now closed apart from the
+  duplicate-`requestUuid` row (its own item under "Open, still", blocked on the FDC3 vocabulary
+  rather than on effort).
   - [x] **4a — observability** (done 2026-07-28, live-verified). The repo had **zero**
     instrumentation before this. One `Meter` + one `ActivitySource` (`OpenFin.McpBridge`), owned by
     `Platform.Core/Diagnostics/BridgeDiagnostics.cs` and instrumented with the **BCL only** — the
@@ -861,6 +863,92 @@ Items that were opened and closed without a batch of their own. Recorded here ra
   asserts the socket stays usable afterwards. Docs: FDC3-COVERAGE.
 
 ### Open, still
+
+*Conformance gaps first, ordered by how much a consuming client would care; most were found by
+writing `docs/FDC3-WIRE-SPEC.md` against the code — a client's-eye read of our own behaviour.*
+
+*Picking this up cold: read `CLAUDE.md` (house rules and the live-verification recipe), then
+`docs/CAPABILITIES.md` to find who owns what. The two highest-value items are the first two below —
+both are real spec divergences a consuming client would hit, and both need a **decision** about
+which error literal to use before any code, because the FDC3 vocabulary has no member for either
+case. Note the standing discipline: a claim about the container is not proven by unit tests, so
+anything touching intent delivery, `getResult()` or channels needs the live OpenFin run.*
+
+- [ ] **`meta.destination` is accepted and ignored; routing is from `payload.app.desktopAgent`.**
+  The spec makes `destination` *the* routing key (`agent-bridging/spec.md:887`): *"if the message
+  includes a `meta.destination` field, forward it to the specified destination agent, annotate the
+  request as requiring only a response from the specified agent"*, else *"forward it to all other
+  Desktop Agents"*. We never read it.
+  For a conformant raise this is invisible, because `:531` makes the sending agent copy its `app`
+  argument into `meta.destination` — the two agree. Two cases do NOT agree, and both are legal:
+  (1) a raise carrying `meta.destination.desktopAgent` with `app.desktopAgent` unset (`desktopAgent`
+  is optional on `AppIdentifier`) — we treat it as container-local; (2) **a targeted `findIntent`**,
+  which has no `payload.app` at all, so `destination` is the only way to express "ask just this
+  agent" — we always fan out. That second one is the spec's single-destination branch simply not
+  implemented.
+  Fix: read `meta.destination` first and fall back to `payload.app.desktopAgent`; honour the
+  single-destination branch for discovery, which also means the response is that one agent's rather
+  than a collation. Then correct FDC3-WIRE-SPEC §2.2 and §7, which currently document the deviation.
+- [ ] **Unimplemented request/response exchanges answer with silence, so a client hangs.** A
+  well-formed frame of a type we do not handle is dropped after `MarkSeen` with a Debug log
+  (`AgentSessionRegistry`). For the **Request only** exchanges that is correct and conformant —
+  `broadcast`, `PrivateChannel.eventListenerAdded`/`Removed` have no response frame defined. But
+  three of the spec's twelve exchanges are request/response and are also dropped: **`open`**
+  (Request Response single), **`findInstances`** (Request Response collated) and
+  **`getAppMetadata`** (Request Response single). A client following the standard issues one of
+  those and waits out its own timeout learning nothing.
+  The awkward part, and why this needs a decision rather than just code: bridging has **no
+  "unsupported exchange" member** in the closed 24-member union. `ResolveError.ResolverUnavailable`
+  is at least an `OpenError` member too and reads as "not currently able to handle the request", so
+  it is the least-bad for `open`; the other two need the same argument made explicitly. Whatever is
+  chosen is a deviation to record in FDC3-COVERAGE alongside the quota one, since the client cannot
+  distinguish it from a genuine refusal.
+- [ ] **A repeated agent-supplied `requestUuid` is dispatched twice.** Caller-facing idempotency,
+  not a security hole — the design's limits table lists it and it is the one control from that table
+  still open. It carries a **skipped test asserting the correct behaviour**
+  (`ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice`), so the fix is to make
+  that test pass. Blocked on the same wall as the item above: FDC3 has no error member meaning
+  "duplicate request", so the decision is what to answer with — or whether to answer the *first*
+  result twice and dispatch once, which needs no new literal and may be the better reading.
+  Documented as a hazard in FDC3-WIRE-SPEC; a consuming client must not retry by resending the same
+  uuid.
+- [ ] **The bridge's result-channel table is keyed on channel id alone.** Two agents that mint the
+  same PrivateChannel id collide, last writer winning. FDC3 requires ids unique only *within* the
+  minting agent, so this is reachable without anyone misbehaving. The container leg is immune (it
+  keys on the `(desktopAgent, channelId)` pair), but an inbound **socket** frame carries no agent
+  field, and there is none to add without breaking conformance — so the fix is bridge-side: resolve
+  the sending session to its assigned name and key on the pair everywhere, rather than trusting the
+  frame to say.
+- [ ] **Asymmetric handling of a listener frame from a non-holder.** On the container path a
+  `PrivateChannel.*` event naming an agent that did not create the channel is refused before
+  relaying; on the socket path it is warned about and **still relayed to the creator**. The socket
+  behaviour predates the container one. Pick one — refusing is the safer reading, since relaying
+  lets any connected agent inject lifecycle events into someone else's channel — and make the two
+  paths agree.
+- [ ] **Two claims in `docs/FDC3-WIRE-SPEC.md` are inferred, not observed.** Both were flagged
+  rather than smuggled in, and both would be settled by one live frame capture: the **timestamp
+  serialisation format** (stated as ISO 8601 extended with an explicit `+00:00` offset — that
+  follows from `DateTimeOffset` under `System.Text.Json` with no converter, but no live frame was
+  read; the doc hedges by telling clients to parse rather than pattern-match), and the **WebSocket
+  close-code numerals** (1000/1001/1002/1008/1009, taken from `WebSocketCloseStatus` member
+  semantics rather than a captured close frame). Capture a real session with the reference agent and
+  either confirm or correct both.
+- [ ] **The reference agent's provider mode over-answers a result-typed fan-out.**
+  `packages/fdc3-agent` models `resultType` per provided app and stamps it, but its provider-mode
+  `appsFor` ignores the *query's* `resultType`, so a peer answering a result-typed `findIntent`
+  returns apps that do not match. That is the peer's conformance rather than the container's, and
+  the bridge correctly relays what a peer sends — but it means a two-agent run shows the remote half
+  unfiltered, and the package is meant to be the honest second implementation.
+- [ ] **`MeasureRaiseAsync` has no uniform failure backstop.** `IntentRequestRouter.Background`
+  logs and answers `ResolverUnavailable` when a handler throws; `MeasureRaiseAsync` releases its
+  quota lease in a `finally` but has no equivalent catch, so an exception escaping the broker leaves
+  the origin agent with **no response at all** plus an unobserved task exception. Pre-existing in
+  shape; surfaced by the 4c review. Related: a raise scheduled with an already-cancelled token now
+  always runs its body and `RunLocalRaiseAsync` swallows the cancellation without `MarkFailed()`, so
+  `raise.duration` records `outcome=ok` for a raise nobody answered.
+- [ ] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** `DemoteOnRefusal`'s
+  `<summary>` sits immediately above `TryRecoverDrainedQueue`'s, so one member carries two summaries
+  and the other none. Harmless today; emits CS1571 if XML doc generation is ever turned on.
 
 - [x] **A production-grade integration spec for the localhost FDC3 API** (done 2026-07-30).
   `docs/FDC3-WIRE-SPEC.md` — 2100 lines, 8 Mermaid diagrams (6 sequence, a connection state
