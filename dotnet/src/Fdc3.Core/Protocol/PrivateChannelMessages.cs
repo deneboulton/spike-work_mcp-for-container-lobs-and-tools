@@ -67,10 +67,17 @@ public static class PrivateChannelMessageTypes
 /// <c>privateChannelBroadcastAgentRequest.schema.json</c> payload. Required:
 /// <c>["channelId", "context"]</c> — "The Id of the PrivateChannel that the broadcast was sent on"
 /// and "The context object that was the payload of a broadcast message."
+///
+/// <para>No <c>type</c> member, deliberately, and this is the one payload where saying so earns its
+/// space: the discriminator belongs on the ENVELOPE. The house rule that a discriminated payload
+/// record needs a serialized <c>type</c> is about envelopes, and applying it here put an extra key
+/// inside a payload the schema closes with <c>"additionalProperties": false</c> — which a strict
+/// agent rejects, while a permissive one strips it and says nothing. Both sibling payload records
+/// have always been correct; only this one drifted, because the golden test round-tripped INBOUND
+/// bytes and never asserted what we emit.</para>
 /// </summary>
 public sealed record PrivateChannelBroadcastPayload
 {
-    [JsonPropertyName("type")] public string Type => PrivateChannelMessageTypes.Broadcast;
     [JsonPropertyName("channelId")] public required string ChannelId { get; init; }
     [JsonPropertyName("context")] public required JsonElement Context { get; init; }
 }

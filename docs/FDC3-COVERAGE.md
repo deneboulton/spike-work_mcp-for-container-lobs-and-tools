@@ -19,6 +19,13 @@ Bridging**. Each row: a spec feature → its status here → where to see it pro
 > `dotnet/src/Fdc3.Core` so that a wire migration is a leaf change — nothing outside that
 > assembly may depend on a bridging message shape.
 
+> **Building a client rather than auditing the bridge?** This document is the *coverage map* —
+> what of the standard exists here and why. The **wire contract** is
+> [FDC3-WIRE-SPEC.md](FDC3-WIRE-SPEC.md): every frame in both directions with real bytes, the
+> connection lifecycle, every error literal and what provokes it, every timeout and limit, and
+> everything deliberately not implemented. It is written for a consuming team outside this repo
+> and stands alone.
+
 **Implemented against FDC3 `v2.2.3`**, vendored verbatim at
 [`spec/fdc3/v2.2.3/`](../spec/fdc3/v2.2.3/) (274 files, SHA-verified — see
 [`spec/README.md`](../spec/README.md)). One version at a time, the same discipline

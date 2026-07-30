@@ -216,6 +216,11 @@ An app *outside* the container that already speaks FDC3 can drive the same desk 
 learning our tool vocabulary — it connects to `/fdc3` and speaks **Desktop Agent Bridging**.
 The reference agent (`packages/fdc3-agent`) is the client:
 
+> **Writing your own client?** [docs/FDC3-WIRE-SPEC.md](docs/FDC3-WIRE-SPEC.md) is the
+> self-contained wire specification for `/fdc3` — every frame in both directions with real
+> bytes, every error literal and what provokes it, every timeout and limit, and everything we
+> deliberately do not implement. It is written for a team outside this repo and stands alone.
+
 ```ts
 const agent = new Fdc3Agent({ url: 'ws://localhost:7346/fdc3', requestedName: 'acme' });
 await agent.connect(); // bridge speaks first (hello) → handshake → bridge assigns the name
@@ -243,7 +248,8 @@ const { resolution, result } = await agent.raiseIntent(
 The raise lands in the **identical** `create-fx-order` handler an MCP `tools/call` reaches, with
 identical bytes — the desks needed no change. Prove it headlessly with the bridge up:
 `npx vitest run packages/fdc3-agent/test/e2e.live.test.ts` (registers a desk over `/bus`, then
-raises over `/fdc3`). Details in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) and FLOWS
+raises over `/fdc3`). Details in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md),
+[docs/FDC3-WIRE-SPEC.md](docs/FDC3-WIRE-SPEC.md) (the frames themselves) and FLOWS
 "FDC3 raiseIntent from outside".
 
 #### Worked example: an intent whose answer is a live stream (`IntentResult` = Channel)
@@ -561,7 +567,7 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm test` / `dotnet test dotnet` | 250 vitest passed + 18 skipped (the live runs) / 404 xunit + 1 skipped |
+| `npm test` / `dotnet test dotnet` | 250 vitest passed + 18 skipped (the live runs) / 405 xunit + 1 skipped |
 
 ### Seeing the numbers (metrics and traces)
 
