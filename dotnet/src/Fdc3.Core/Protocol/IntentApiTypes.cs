@@ -174,6 +174,26 @@ public static class ResolveError
 }
 
 /// <summary>
+/// <c>api.schema.json#/definitions/OpenError</c>, verbatim and complete. Present for one call
+/// site — the refusal of an <c>openRequest</c> — and worth having in full anyway, because the
+/// overlap with <see cref="ResolveError"/> is the fact that makes that refusal expressible:
+/// <c>ResolverUnavailable</c>, <c>MalformedContext</c>, <c>DesktopAgentNotFound</c>,
+/// <c>ApiTimeout</c> and <c>InvalidArguments</c> are members of BOTH enums, so a literal chosen
+/// for one exchange can be legal on another without anyone having to check twice.
+/// </summary>
+public static class OpenError
+{
+    public static readonly ResponseErrorDetail AppNotFound = ResponseErrorDetail.From("AppNotFound");
+    public static readonly ResponseErrorDetail AppTimeout = ResponseErrorDetail.From("AppTimeout");
+    public static readonly ResponseErrorDetail DesktopAgentNotFound = ResponseErrorDetail.From("DesktopAgentNotFound");
+    public static readonly ResponseErrorDetail ErrorOnLaunch = ResponseErrorDetail.From("ErrorOnLaunch");
+    public static readonly ResponseErrorDetail MalformedContext = ResponseErrorDetail.From("MalformedContext");
+    public static readonly ResponseErrorDetail ResolverUnavailable = ResponseErrorDetail.From("ResolverUnavailable");
+    public static readonly ResponseErrorDetail ApiTimeout = ResponseErrorDetail.From("ApiTimeout");
+    public static readonly ResponseErrorDetail InvalidArguments = ResponseErrorDetail.From("InvalidArguments");
+}
+
+/// <summary>
 /// <c>api.schema.json#/definitions/ResultError</c>, verbatim and complete:
 /// <c>["IntentHandlerRejected", "NoResultReturned", "ApiTimeout"]</c>. These belong to the
 /// result phase — the handler ran and threw, or returned nothing.

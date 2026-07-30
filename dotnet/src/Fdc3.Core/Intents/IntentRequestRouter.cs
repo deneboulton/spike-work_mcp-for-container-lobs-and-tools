@@ -90,7 +90,34 @@ public sealed class IntentRequestRouter(
             return ValueTask.CompletedTask;
         }
 
-        // The lease is this method's until a branch hands it to a background task; anything that
+        // DUPLICATE SUPPRESSION, after admission and before any dispatch.
+        //
+        // Ordered after the quota deliberately: a duplicate is still a frame the agent sent, so it
+        // should count against the rate ceiling — an agent flooding one repeated id is exactly the
+        // shape the blunt control exists for. It also gives the ledger its size bound for free, since
+        // an id is only ever recorded on an admitted request.
+        //
+        // NOTHING IS SENT BACK. The FDC3 vocabulary has no member meaning "duplicate request", and
+        // there is no need to reach for a near-miss: the FIRST request is still running under this
+        // very id and its answer will arrive on it. One id, one answer, which is what the id means.
+        // Sending a second frame here would put two responses on one correlation — the confusion the
+        // id exists to prevent — and would race the genuine answer.
+        var scope = lease!;
+        if (requestUuid is not null)
+        {
+            if (!session.Requests.TryBegin(requestUuid, out var registration))
+            {
+                lease!.Dispose();
+                diagnostics?.RequestRejected(OperationOf(frame.Type), RequestRejectReasons.DuplicateRequestUuid);
+                log.LogWarning(
+                    "fdc3 agent `{Name}` (session {Session}) re-sent requestUuid {RequestUuid} while the first `{Type}` was still in flight; not dispatched again (the original answers on that id)",
+                    session.AssignedName ?? "unnamed", session.SessionId, requestUuid, frame.Type);
+                return ValueTask.CompletedTask;
+            }
+            scope = new RequestScope(lease!, registration!);
+        }
+
+        // The scope is this method's until a branch hands it to a background task; anything that
         // returns without scheduling work must give the slot straight back, or a stream of
         // malformed frames would drain an agent's own capacity with no request to show for it.
         var handedOff = false;
@@ -109,7 +136,7 @@ public sealed class IntentRequestRouter(
                     var intent = payload.Intent;
                     var context = payload.Context?.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, destination, ctk), lease!, ct);
+                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, destination, ctk), scope, ct);
                     handedOff = true;
                     break;
                 }
@@ -123,21 +150,21 @@ public sealed class IntentRequestRouter(
                     }
                     var context = payload.Context.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, destination, ctk), lease!, ct);
+                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, destination, ctk), scope, ct);
                     handedOff = true;
                     break;
                 }
                 case IntentMessageTypes.RaiseIntentRequest:
                     // RunRaiseIntent owns the lease from here, including its own early returns:
                     // its two spawning branches and its three refusals are all inside it.
-                    RunRaiseIntent(session, frame, requestUuid, peers, destination, lease!, ct);
+                    RunRaiseIntent(session, frame, requestUuid, peers, destination, scope, ct);
                     handedOff = true;
                     break;
             }
         }
         finally
         {
-            if (!handedOff) lease!.Dispose();
+            if (!handedOff) scope.Dispose();
         }
         return ValueTask.CompletedTask;
     }
@@ -227,6 +254,23 @@ public sealed class IntentRequestRouter(
         IntentMessageTypes.FindIntentsByContextRequest => IntentOperations.FindIntentsByContext,
         _ => IntentOperations.RaiseIntent,
     };
+
+    /// <summary>
+    /// One request's two admissions — its quota slot and its request-id claim — released together.
+    /// They are bundled rather than tracked separately because they have exactly one lifetime
+    /// between them: every path that returns a slot must also free the id, or an agent that sent a
+    /// malformed frame could never use that id again on a session it still holds.
+    /// </summary>
+    private sealed class RequestScope(IDisposable lease, IDisposable request) : IDisposable
+    {
+        public void Dispose()
+        {
+            // The id is released even if returning the quota slot throws: a leaked slot shrinks an
+            // agent's capacity, but a leaked id is permanently unusable, and the second is worse.
+            try { lease.Dispose(); }
+            finally { request.Dispose(); }
+        }
+    }
 
     /// <summary>
     /// Run one handler on a background task with a uniform failure backstop — and with the

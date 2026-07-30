@@ -818,6 +818,43 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **Silence replaced by an answer where the spec defines a response; duplicate `requestUuid`
+  suppressed** (done 2026-07-30, live-verified). Two items, closed together because they are the same
+  mistake from two ends — treating "we do not do that" as a reason to say nothing — and because both
+  had been parked on the belief that they needed an error literal FDC3 does not have.
+  **The unimplemented exchanges.** The distinction that resolves it is not *implemented vs not* but
+  what the exchange promises: `broadcast` and the two `PrivateChannel` event messages are **Request
+  only**, so dropping them is conformant and they still are dropped. `open`, `findInstances` and
+  `getAppMetadata` are **Request/Response** — a caller waits, and silence is not merely slow but
+  undiagnosable, being byte-identical to an overloaded bridge. They now answer
+  `ResolveError.ResolverUnavailable`, which works for all three only because that member sits in
+  **both** `OpenError` and `ResolveError` (each exchange's error payload verified against
+  `schemas/api/*Response.schema.json`). Not building them stays right and is a scope decision, not a
+  gap: a `findIntent` candidate **is** an `AppMetadata` and carries `instanceId` when running, and
+  `open` launches without an intent. Recorded deviation: a client cannot tell "never implemented"
+  from a genuine refusal or a quota rejection.
+  **The duplicate id.** The premise that this was blocked turned out to be wrong, and the spec is
+  what showed it: retention is bounded at *"until the request is fully resolved"* (`:788`),
+  uniqueness is the **sender's** SHOULD (`:743`), and the only invalidity rule is about **omission**
+  (`:745`), never repetition. Together they describe suppressing a repeat while the first is in
+  flight and **saying nothing** — the first request is still running under that id and answers on
+  it. One id, one answer; no literal needed. `AgentRequestLedger` is per session and needs no size
+  bound of its own, since ids are recorded only after quota admission. A repeat after resolution is
+  a fresh request, pinned by its own test so a later widening into a replay cache cannot happen
+  quietly.
+  417 xunit and — for the first time — **0 skipped**: `A_repeated_agent_requestUuid_is_not_dispatched_twice`
+  is un-skipped and rewritten so its duplicate arrives *in flight*, since the version written against
+  the old assumption fired after resolution. 250 vitest + 18 skipped, 0 warnings.
+  **Mutation-checked:** disabling either control turns exactly the four new assertions red, while the
+  two that assert unchanged behaviour (Request-only silence, reuse-after-resolution) stay green.
+  **Live against a real bridge** over a real socket: all three exchanges answered
+  `ResolverUnavailable` with this bridge as the sole `errorSource`, `broadcastRequest` stayed silent,
+  a reused id produced exactly one answer, and the log shows both controls firing. 29 `fdc3-agent` +
+  103 `kernel` green alongside. Docs: FDC3-WIRE-SPEC (§5.2 fourth ambiguity, §5.9 rewritten, §7 split
+  into refused vs dropped), FDC3-COVERAGE, CAPABILITIES, PRODUCTION-READINESS (both gaps closed, plus
+  a new entry on **request-id correlation being per-process** — the first thing a hosted or scaled-out
+  bridge would have to move, since a fan-out spans sockets so sticky sessions are necessary but not
+  sufficient), ARCHITECTURE "Silence is only an answer where the spec defines no response".
 - [x] **`meta.destination` is the routing key, and the single-destination branch is implemented**
   (done 2026-07-30, live-verified). The spec decides between the bridge's two forwarding branches on
   one field (`agent-bridging/spec.md:887`) and we read neither — routing came from
@@ -899,36 +936,13 @@ Items that were opened and closed without a batch of their own. Recorded here ra
 writing `docs/FDC3-WIRE-SPEC.md` against the code — a client's-eye read of our own behaviour.*
 
 *Picking this up cold: read `CLAUDE.md` (house rules and the live-verification recipe), then
-`docs/CAPABILITIES.md` to find who owns what. The two highest-value items are the first two below —
-both are real spec divergences a consuming client would hit, and both need a **decision** before any
-code, because the FDC3 vocabulary has no member for either case: the first must choose which literal
-to answer an unimplemented exchange with, the second whether to answer at all or to replay the first
-result. Note the standing discipline: a claim about the container is not proven by unit tests, so
-anything touching intent delivery, `getResult()` or channels needs the live OpenFin run.*
+`docs/CAPABILITIES.md` to find who owns what. What is left below is smaller than what has been
+closed: no item still needs a decision about the FDC3 error vocabulary — the two that did were
+resolved by reading the spec rather than by choosing a literal, and that is worth imitating. The
+first item is the largest genuinely-decided piece of work. Note the standing discipline: a claim
+about the container is not proven by unit tests, so anything touching intent delivery, `getResult()`
+or channels needs the live OpenFin run.*
 
-- [ ] **Unimplemented request/response exchanges answer with silence, so a client hangs.** A
-  well-formed frame of a type we do not handle is dropped after `MarkSeen` with a Debug log
-  (`AgentSessionRegistry`). For the **Request only** exchanges that is correct and conformant —
-  `broadcast`, `PrivateChannel.eventListenerAdded`/`Removed` have no response frame defined. But
-  three of the spec's twelve exchanges are request/response and are also dropped: **`open`**
-  (Request Response single), **`findInstances`** (Request Response collated) and
-  **`getAppMetadata`** (Request Response single). A client following the standard issues one of
-  those and waits out its own timeout learning nothing.
-  The awkward part, and why this needs a decision rather than just code: bridging has **no
-  "unsupported exchange" member** in the closed 24-member union. `ResolveError.ResolverUnavailable`
-  is at least an `OpenError` member too and reads as "not currently able to handle the request", so
-  it is the least-bad for `open`; the other two need the same argument made explicitly. Whatever is
-  chosen is a deviation to record in FDC3-COVERAGE alongside the quota one, since the client cannot
-  distinguish it from a genuine refusal.
-- [ ] **A repeated agent-supplied `requestUuid` is dispatched twice.** Caller-facing idempotency,
-  not a security hole — the design's limits table lists it and it is the one control from that table
-  still open. It carries a **skipped test asserting the correct behaviour**
-  (`ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice`), so the fix is to make
-  that test pass. Blocked on the same wall as the item above: FDC3 has no error member meaning
-  "duplicate request", so the decision is what to answer with — or whether to answer the *first*
-  result twice and dispatch once, which needs no new literal and may be the better reading.
-  Documented as a hazard in FDC3-WIRE-SPEC; a consuming client must not retry by resending the same
-  uuid.
 - [ ] **The bridge's result-channel table is keyed on channel id alone.** Two agents that mint the
   same PrivateChannel id collide, last writer winning. FDC3 requires ids unique only *within* the
   minting agent, so this is reachable without anyone misbehaving. The container leg is immune (it

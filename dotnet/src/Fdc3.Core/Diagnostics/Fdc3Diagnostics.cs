@@ -78,6 +78,14 @@ public static class RequestRejectReasons
 
     /// <summary>The agent had spent <c>Fdc3:MaxRequestsPerSecondPerAgent</c> for the current second.</summary>
     public const string RateLimit = "rate_limit";
+
+    /// <summary>
+    /// The agent re-sent a <c>requestUuid</c> it already had in flight, so the request was not
+    /// dispatched a second time. Unlike the two ceilings above this one sends nothing back — the
+    /// first request answers on that id — so the counter is the ONLY outward sign it happened, which
+    /// is exactly why it is counted rather than only logged.
+    /// </summary>
+    public const string DuplicateRequestUuid = "duplicate_request_uuid";
 }
 
 /// <summary>Why a peer failed to contribute to a fan-out or a forwarded raise.</summary>

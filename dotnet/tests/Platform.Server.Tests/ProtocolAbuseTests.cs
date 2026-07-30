@@ -158,32 +158,91 @@ public sealed class ProtocolAbuseTests
     /// a repeated one is answered twice on the same correlation id, and a client's own
     /// correlation table has to sort it out.
     ///
-    /// SKIPPED, ASSERTING THE INTENDED BEHAVIOUR. Nothing about this corrupts the bridge — its own
-    /// waiters are keyed on uuids it minted — so this is a caller-facing idempotency gap rather
-    /// than a security hole, and closing it needs a decision the spec does not make for us: there
-    /// is no FDC3 error member meaning "duplicate request", and inventing one is a wire decision
-    /// this batch should not take alone.
+    /// The window is IN FLIGHT and no wider, because the spec fixes it there: *"a Desktop Agent
+    /// Bridge implementation MUST retain a record of `requestUuid` fields for request message,
+    /// until the request is fully resolved"* (`agent-bridging/spec.md:788`). Hence the shape of
+    /// this test — the first request is deliberately held open against a SILENT peer, and the
+    /// duplicate arrives inside that window. A duplicate arriving after resolution is a fresh
+    /// request and IS dispatched, which is the spec's model rather than a gap: uniqueness is the
+    /// sender's SHOULD (`:743`), and the spec's only uuid-invalidity rule is about omission
+    /// (`:745`), never repetition.
     ///
     /// It asserts on what the PEER was asked, not on what the caller was answered, and that choice
-    /// is what keeps the test honest about the control it is defending. "Do not double-dispatch"
-    /// is a statement about work, and a rejected duplicate will almost certainly still produce a
-    /// second frame to the caller — `IntentRequestRouter.SendError` answers under the request's own
-    /// response type, so the refusal arrives as a `findIntentResponse` carrying `payload.error`.
-    /// Counting the caller's responses would therefore encode ONE possible fix (a silent drop) and
-    /// go red against the likelier one, which is the failure mode a skipped test can least afford.
+    /// is what keeps the test honest about the control it is defending. "Do not double-dispatch" is
+    /// a statement about work. The caller is deliberately told nothing extra — the first request is
+    /// still running under that very id and answers on it, so a second frame would put two
+    /// responses on one correlation and race the genuine one.
     /// </summary>
-    [Fact(Skip = "Design control not implemented: a repeated agent-supplied requestUuid is dispatched twice. Needs an error-literal decision; see docs/PRODUCTION-READINESS.md.")]
+    [Fact]
     public async Task A_repeated_agent_requestUuid_is_not_dispatched_twice()
     {
         using var host = BridgeHost.Create(new Dictionary<string, string?>(StringComparer.Ordinal)
         {
-            ["Fdc3:PeerRequestTimeoutMs"] = "300",
+            // Long enough that the duplicate and the barrier both land while the first request is
+            // still waiting on the silent peer — the window the control operates in.
+            ["Fdc3:PeerRequestTimeoutMs"] = "2000",
+        });
+
+        await using var caller = await host.ConnectAsync("caller", AgentBehaviour.Silent);
+        // Silent, so the first fan-out leg never gets an answer and the request stays IN FLIGHT.
+        await using var peer = await host.ConnectAsync("peer", AgentBehaviour.Silent);
+
+        const string Uuid = "same-uuid-twice";
+        static int Dispatched(FakeAgent peer) =>
+            peer.Received.Count(f => FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentRequest);
+
+        await caller.FindIntentAsync("ViewChart", Uuid);
+        await peer.WaitForAsync(
+            f => FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentRequest, "the first fan-out leg");
+        Assert.Equal(1, Dispatched(peer));
+
+        // The duplicate, while the first is demonstrably still running.
+        await caller.FindIntentAsync("ViewChart", Uuid);
+
+        // A barrier, not a sleep: a request with a FRESH uuid sent after the duplicate must reach
+        // the peer, and one agent's frames are handled in order — so the barrier's arrival proves
+        // the duplicate ahead of it has been processed. That makes the assertion a statement about
+        // what happened rather than about how long we were willing to wait, which is the
+        // distinction the suite's no-sleeps rule exists for. It carries its own intent name because
+        // the bridge mints a fresh uuid per fan-out leg, so the payload is what identifies it.
+        await caller.FindIntentAsync("BarrierIntent", "barrier-uuid");
+        await peer.WaitForAsync(
+            f => FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentRequest
+                 && f.GetProperty("payload").GetProperty("intent").GetString() == "BarrierIntent",
+            "the barrier's fan-out leg");
+
+        // The barrier legitimately dispatched once, so the duplicate must have added nothing.
+        Assert.Equal(2, Dispatched(peer));
+
+        // And the caller is not answered twice on the reused id: the first request settles on it at
+        // the peer deadline, and nothing else does.
+        await caller.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, Uuid, TimeSpan.FromSeconds(10));
+        await caller.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, "barrier-uuid", TimeSpan.FromSeconds(10));
+        Assert.Equal(1, caller.Received.Count(f =>
+            FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentResponse
+            && FakeAgent.Meta(f, "requestUuid") == Uuid));
+    }
+
+    /// <summary>
+    /// The other side of the same rule, and the reason the window is not wider: once the first
+    /// request has RESOLVED the bridge has forgotten the id — <c>spec.md:788</c> ends its retention
+    /// obligation exactly there — so the same id used again is an ordinary new request and is
+    /// dispatched. Pinned by a test because it is a deliberate limit rather than an oversight, and
+    /// because a future "helpful" widening into a replay cache would silently change what a client
+    /// observes.
+    /// </summary>
+    [Fact]
+    public async Task A_requestUuid_reused_after_the_first_resolved_is_a_fresh_request()
+    {
+        using var host = BridgeHost.Create(new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Fdc3:PeerRequestTimeoutMs"] = "200",
         });
 
         await using var caller = await host.ConnectAsync("caller", AgentBehaviour.Silent);
         await using var peer = await host.ConnectAsync("peer", AgentBehaviour.Responsive);
 
-        const string Uuid = "same-uuid-twice";
+        const string Uuid = "reused-after-settling";
         static int Dispatched(FakeAgent peer) =>
             peer.Received.Count(f => FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentRequest);
 
@@ -192,15 +251,9 @@ public sealed class ProtocolAbuseTests
         Assert.Equal(1, Dispatched(peer));
 
         await caller.FindIntentAsync("ViewChart", Uuid);
-        // A barrier, not a sleep: a SECOND request with a fresh uuid must be fully answered before
-        // the duplicate could still be in flight, since the bridge handles one agent's frames in
-        // order. That makes the assertion below a statement about what happened rather than about
-        // how long we were willing to wait — the distinction the suite's no-sleeps rule exists for.
-        await caller.FindIntentAsync("ViewChart", "barrier-uuid");
-        await caller.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, "barrier-uuid", TimeSpan.FromSeconds(10));
-
-        // The barrier legitimately dispatched once, so the duplicate must have added nothing.
-        Assert.Equal(2, Dispatched(peer));
+        await peer.WaitForAsync(
+            f => FakeAgent.TypeOf(f) == IntentMessageTypes.FindIntentRequest && Dispatched(peer) == 2,
+            "the second dispatch of the reused id");
     }
 
     // --- scenario: oversized frames -------------------------------------------
@@ -251,6 +304,81 @@ public sealed class ProtocolAbuseTests
         var uuid = await bystander.FindIntentAsync("ViewChart");
         var response = await bystander.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, uuid, TimeSpan.FromSeconds(10));
         Assert.NotEqual(default, response);
+    }
+
+    // --- scenario: exchanges the bridge does not implement ---------------------
+
+    /// <summary>
+    /// The three request/response exchanges this bridge refuses rather than implements —
+    /// <c>open</c> (Request Response single), <c>findInstances</c> (Request Response collated) and
+    /// <c>getAppMetadata</c> (Request Response single). Each is a client waiting for a frame the
+    /// standard says it may expect, so silence costs it a full timeout to learn something the
+    /// bridge knew instantly, and leaves it unable even to tell a refusal from a slow bridge.
+    ///
+    /// A Theory over all three because the drop was one code path: a fix applied to the one that
+    /// was noticed would have left the others silent.
+    ///
+    /// The literal is asserted, not merely the presence of an error. <c>ResolverUnavailable</c> is
+    /// the only member of FDC3's closed vocabulary whose definition describes what happened, and
+    /// it is legal on all three because it belongs to BOTH <c>OpenError</c> (which types
+    /// <c>open</c>'s error payload) and <c>ResolveError</c> (which types the other two) — verified
+    /// against <c>schemas/api/*Response.schema.json</c>. A regression to a plausible-sounding
+    /// near-miss like <c>AppNotFound</c> would assert something false, and this pins it.
+    /// </summary>
+    [Theory]
+    [InlineData("openRequest", "openResponse", """{ "app": { "appId": "some-app" } }""")]
+    [InlineData("findInstancesRequest", "findInstancesResponse", """{ "app": { "appId": "some-app" } }""")]
+    [InlineData("getAppMetadataRequest", "getAppMetadataResponse", """{ "app": { "appId": "some-app" } }""")]
+    public async Task An_unimplemented_request_response_exchange_is_refused_not_dropped(
+        string requestType, string responseType, string payload)
+    {
+        using var host = BridgeHost.Create();
+        await using var caller = await host.ConnectAsync("caller", AgentBehaviour.Silent);
+
+        await caller.SendAsync($$"""
+            { "type": "{{requestType}}", "payload": {{payload}},
+              "meta": { "requestUuid": "unsupported-1", "timestamp": "2026-07-30T10:00:00.000Z",
+                        "source": { "appId": "caller-app" } } }
+            """);
+
+        var response = await caller.WaitForResponseAsync(responseType, "unsupported-1", TimeSpan.FromSeconds(10));
+        Assert.Equal("ResolverUnavailable", response.GetProperty("payload").GetProperty("error").GetString());
+        // bridgeErrorResponse makes both required, and both name this bridge — the refusal is ours,
+        // not some peer's, and a client reading errorSources must not be pointed at an innocent agent.
+        Assert.Equal("openfin-container", response.GetProperty("meta").GetProperty("errorSources")[0].GetProperty("desktopAgent").GetString());
+        Assert.Equal("ResolverUnavailable", response.GetProperty("meta").GetProperty("errorDetails")[0].GetString());
+
+        // The socket survives: refusing an exchange is a verdict about one request, not the agent.
+        var uuid = await caller.FindIntentAsync("ViewChart");
+        await caller.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, uuid, TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>
+    /// The complement, and the reason the map has exactly three entries: a "Request only" exchange
+    /// defines NO response frame, so dropping one is conformant and answering it would be the
+    /// invention. <c>broadcast</c> stands for that class here.
+    ///
+    /// Asserted through a barrier rather than a wait-for-nothing: a later request whose answer has
+    /// come back proves the broadcast ahead of it was processed and produced no frame, which a
+    /// timeout could never distinguish from "not yet".
+    /// </summary>
+    [Fact]
+    public async Task A_request_only_exchange_is_still_dropped_in_silence()
+    {
+        using var host = BridgeHost.Create();
+        await using var caller = await host.ConnectAsync("caller", AgentBehaviour.Silent);
+
+        await caller.SendAsync("""
+            { "type": "broadcastRequest",
+              "payload": { "channelId": "c", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } } },
+              "meta": { "requestUuid": "broadcast-1", "timestamp": "2026-07-30T10:00:00.000Z",
+                        "source": { "appId": "caller-app" } } }
+            """);
+
+        var uuid = await caller.FindIntentAsync("ViewChart");
+        await caller.WaitForResponseAsync(IntentMessageTypes.FindIntentResponse, uuid, TimeSpan.FromSeconds(10));
+
+        Assert.DoesNotContain(caller.Received, f => FakeAgent.Meta(f, "requestUuid") == "broadcast-1");
     }
 
     /// <summary>
