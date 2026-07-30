@@ -818,6 +818,43 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **Conformance audit of `docs/FDC3-WIRE-SPEC.md` against the vendored FDC3** (done
+  2026-07-30). Dene's ask: does the wire doc stand up against the standard, *given* that FDC3 does
+  not define a hosted bridge and that we are intents-only for now. Both framings turned out to be
+  the audit's most productive part — they are the two places the doc was weakest, precisely because
+  they were assumed rather than stated.
+  **Machine-checked what could be.** All **36** phrases the doc attributes to the standard verify
+  verbatim against `spec/` (whitespace-normalised script over the whole vendored tree), all **12**
+  documented limits match the options defaults, every exchange-type classification matches the ref
+  pages' own *Message Exchange Type* lines, and all **41** internal anchors resolve.
+  **The hosted-bridge framing was the real gap.** `spec.md:78` is explicit — *"This Standard assumes
+  that Desktop Agent Bridging is implemented via a **standalone** 'bridge' which each agent connects
+  to"* — and ours is not standalone: the same process is the bridge and the front door of the
+  `openfin-container` Desktop Agent. No wire byte differs, so no amount of frame validation reveals
+  it; what differs is what a client may **infer**. Measured and now documented up front: the
+  container's agent name **never appears in `allAgents`** (it has no socket, so it never handshakes)
+  even though it is the `desktopAgent` on most candidates a client receives — so a client that
+  models "agents = allAgents" and looks candidates up in it is broken. Also measured: asking to be
+  called `openfin-container` gets you **`openfin-container-2`**, which is close enough to mislead,
+  so the doc now says not to pattern-match agent names.
+  **A real conformance divergence, in the permissive direction.** The generic `agentRequest` meta
+  requires `["requestUuid","timestamp"]` — which is what the doc said — but three exchange schemas
+  tighten it, and `raiseIntentAgentRequest` requires **`source` AND `destination`**. We accept a
+  raise with neither. That is leniency, so nothing breaks against us, which is exactly why it is
+  dangerous: a client built against our tolerance emits frames a stricter bridge rejects. Documented
+  in §2.2, §3.3 and §7 with "send both regardless"; enforcing it would break existing callers, so it
+  is recorded as a decision rather than silently fixed.
+  **A near-miss worth the checking.** `findIntentAgentRequest`'s meta carries
+  `unevaluatedProperties: false` while listing only `requestUuid`/`timestamp`/`source`, which reads
+  as forbidding the `meta.destination` that targeted discovery depends on. It does not: the file
+  declares draft-07, where the keyword does not exist, and under later drafts the `allOf` against
+  `agentRequest.schema.json` evaluates it anyway. The reasoning is in the doc so the next reader
+  does not have to redo it.
+  **The intents-only scope was only stated in §7**, 2100 lines in, after a reader has formed their
+  model. It now opens the document as a nine-row inventory of all twelve exchanges — served, refused
+  (⛔, fails you fast), dropped (🔇, silent because the standard defines no response frame) — with
+  the PrivateChannel rows noting they exist *only* for a channel handed back as an intent result,
+  since there is no `getOrCreateChannel` here.
 - [x] **Everything the wire doc still owed a client** (done 2026-07-30, live-verified). Three open
   items closed together because they were all "FDC3-WIRE-SPEC says X; is X true?", and answering that
   question properly is what found a fourth.
