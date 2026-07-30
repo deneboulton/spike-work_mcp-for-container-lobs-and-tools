@@ -219,11 +219,21 @@ export const PrivateChannelMessageTypes = {
   onDisconnect: 'PrivateChannel.onDisconnect',
 } as const;
 
-/** privateChannelBroadcastAgentRequest payload. Required: `["channelId", "context"]`. */
-export const PrivateChannelBroadcastPayloadSchema = z.object({
-  channelId: z.string().min(1),
-  context: ContextSchema,
-});
+/**
+ * privateChannelBroadcastAgentRequest payload. Required: `["channelId", "context"]`.
+ *
+ * `.strict()`, and that is the point rather than tidiness: the schema closes this payload with
+ * `"additionalProperties": false`, so an extra key is a conformance fault — and a permissive
+ * `z.object` silently STRIPS one, which is exactly how a stray `type` inside this payload survived
+ * unnoticed on the bridge side. A reference client that quietly launders a malformed frame is not
+ * evidence of anything, so this one rejects.
+ */
+export const PrivateChannelBroadcastPayloadSchema = z
+  .object({
+    channelId: z.string().min(1),
+    context: ContextSchema,
+  })
+  .strict();
 
 /**
  * The payload shared by `PrivateChannel.onAddContextListener` and `PrivateChannel.onUnsubscribe`:

@@ -236,6 +236,32 @@ public sealed class IntentWireGoldenTests
         Assert.Equal("chart-1", msg.Meta.Destination.InstanceId);
     }
 
+    /// <summary>
+    /// The direction the round-trip test above cannot see, and the direction that actually goes on
+    /// the wire.
+    ///
+    /// `privateChannelBroadcastAgentRequest.schema.json` closes the payload with
+    /// <c>"additionalProperties": false, "required": ["channelId", "context"]</c>. A deserialise-only
+    /// golden test passes whatever extra members we EMIT, and a permissive `z.object` on the client
+    /// strips them, so an extra key inside this payload is invisible from both ends while still
+    /// being rejected by any agent that validates its frames. Asserting the exact member set is the
+    /// only form of this test that can fail.
+    /// </summary>
+    [Fact]
+    public void PrivateChannel_broadcast_emits_exactly_the_members_the_schema_allows()
+    {
+        var payload = new PrivateChannelBroadcastPayload
+        {
+            ChannelId = "pc-9f2c",
+            Context = JsonDocument.Parse("""{ "type": "demo.fx.quote", "pair": "EURUSD" }""").RootElement,
+        };
+
+        using var emitted = JsonDocument.Parse(JsonSerializer.Serialize(payload, Fdc3Json.Options));
+        var members = emitted.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal);
+
+        Assert.Equal(["channelId", "context"], members);
+    }
+
     [Fact]
     public void PrivateChannel_onDisconnect_carries_only_the_channel_id()
     {

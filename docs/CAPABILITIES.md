@@ -10,6 +10,9 @@ It is deliberately not the other three:
 - **ARCHITECTURE.md** says *why* the design is shaped this way. This file says *where a thing lives*.
 - **docs/SPEC-COVERAGE.md** and **docs/FDC3-COVERAGE.md** say what of each external spec is
   implemented. This file says nothing about coverage.
+- **docs/FDC3-WIRE-SPEC.md** is the `/fdc3` wire contract for a client *outside* this repo:
+  every frame, every error literal, every limit. This file says which component decides each of
+  those things; that one says what a consumer sees.
 - **README.md** says how to run it.
 
 ## How to read an entry
@@ -410,7 +413,8 @@ nothing outside may depend on a bridging message shape.
 WebSocket endpoint and its receive loop, the WebSocket channel adapter, the sweep worker and the
 remote-intent worker. It exists separately from `Fdc3.Core` for the same reason `Mcp.Server` does:
 the state machine must be drivable without a socket, a Kestrel host or a real clock, so everything
-transport-shaped is pushed up here.
+transport-shaped is pushed up here. What a client on the far side of that socket sees — every frame,
+close code, error literal and limit — is [FDC3-WIRE-SPEC.md](FDC3-WIRE-SPEC.md).
 
 **Owns**
 
