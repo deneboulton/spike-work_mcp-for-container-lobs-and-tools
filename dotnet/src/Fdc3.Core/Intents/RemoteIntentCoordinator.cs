@@ -59,6 +59,11 @@ public sealed class RemoteIntentCoordinator(
                 var request = Bind<RemoteFindIntentsByContextRequest>(env, type);
                 return await gateway.FindIntentsByContextAsync(request, ct).ConfigureAwait(false);
             }
+            case RemoteIntentMessageTypes.ChannelEvent:
+            {
+                var request = Bind<RemoteChannelEventRequest>(env, type);
+                return gateway.ChannelEvent(request);
+            }
             default:
             {
                 var request = Bind<RemoteRaiseIntentRequest>(env, type);

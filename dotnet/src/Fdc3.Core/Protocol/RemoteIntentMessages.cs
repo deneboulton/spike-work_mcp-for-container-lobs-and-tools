@@ -33,6 +33,14 @@ public static class Fdc3RemoteTopics
     /// established shared-topic pattern (see <c>SamplingCoordinator</c>).
     /// </summary>
     public const string Remote = "platform/fdc3/remote";
+
+    /// <summary>
+    /// Bridge → container pushes for a result channel a remote agent created. A second topic
+    /// rather than a second message type on <see cref="Remote"/>, because the DIRECTION is
+    /// different: <see cref="Remote"/> is request/response with the kernel asking, and this is
+    /// publish/subscribe with the bridge telling.
+    /// </summary>
+    public const string RemoteChannel = "platform/fdc3/remote/channel";
 }
 
 /// <summary>The <c>type</c> discriminators on <see cref="Fdc3RemoteTopics.Remote"/>.</summary>
@@ -41,9 +49,10 @@ public static class RemoteIntentMessageTypes
     public const string FindIntent = "fdc3.remote.findIntent";
     public const string FindIntentsByContext = "fdc3.remote.findIntentsByContext";
     public const string RaiseIntent = "fdc3.remote.raiseIntent";
+    public const string ChannelEvent = "fdc3.remote.channelEvent";
 
     public static bool IsRemoteRequest([NotNullWhen(true)] string? type) =>
-        type is FindIntent or FindIntentsByContext or RaiseIntent;
+        type is FindIntent or FindIntentsByContext or RaiseIntent or ChannelEvent;
 }
 
 /// <summary>Which phase of the two-phase raise a remote failure belongs to.</summary>
@@ -192,4 +201,119 @@ public sealed record RemoteRaiseIntentResponse
 
     public static RemoteRaiseIntentResponse Failed(ResponseErrorDetail error, string detail, string phase, DesktopAgentIdentifier? source = null) =>
         new() { Error = error, ErrorDetail = detail, ErrorPhase = phase, Source = source };
+}
+
+// ============================================================================
+// A remote agent's result channel, held by a container app.
+//
+// FDC3 gives the HOLDER of a private channel three things to say and the creator one, in four
+// "Request only" bridging exchanges (see PrivateChannelMessages.cs, which speaks them verbatim on a
+// socket). This leg is the container's, so it is ours — and it makes two deliberate departures from
+// the socket shape, both properties of the bus rather than opinions about FDC3:
+//
+//   ONE MESSAGE, AN `event` MEMBER. The three holder-side exchanges differ only in which event
+//   happened, so one type gives this link one ack contract instead of three — the same instinct
+//   that collapsed the two-phase raise. The spec's frames are unaffected: the bridge re-expands
+//   each event into the exchange the creating agent expects.
+//
+//   THE HOLDER GETS AN ANSWER. On a socket a "Request only" exchange has no response frame, so an
+//   unroutable channel frame is dropped in silence — the spec has nowhere to put the refusal. Here
+//   there is somewhere, so a frame naming a channel the bridge no longer tracks comes back
+//   `{ accepted: false }` and the kernel retires its proxy instead of streaming into a void.
+// ============================================================================
+
+/// <summary>Which of the holder's three FDC3 acts a <see cref="RemoteChannelEventRequest"/> reports.</summary>
+public static class RemoteChannelEvents
+{
+    /// <summary>The holder added a context listener — the creator's cue to start producing.</summary>
+    public const string AddContextListener = "addContextListener";
+
+    /// <summary>The holder removed a context listener. The channel survives and may be listened on again.</summary>
+    public const string Unsubscribe = "unsubscribe";
+
+    /// <summary>The holder is done for good — the end of the spec's retention rule.</summary>
+    public const string Disconnect = "disconnect";
+
+    public static bool Is([NotNullWhen(true)] string? value) =>
+        value is AddContextListener or Unsubscribe or Disconnect;
+}
+
+/// <summary>
+/// <c>fdc3.remote.channelEvent</c> — a container app driving a channel a remote agent created.
+///
+/// <para><see cref="DesktopAgent"/> is not redundant with <see cref="ChannelId"/>, and the reason is
+/// worth stating because the spec's own frames cannot carry it. A <c>Channel</c> on the wire is
+/// <c>{ id, type }</c> with <c>additionalProperties: false</c>, so an inbound socket frame
+/// identifies a channel by id ALONE — and an id is only as unique as the agent that minted it. The
+/// PAIR is unique across the desktop: FDC3 requires a Desktop Agent to <i>"Provide an ID for each
+/// `PrivateChannel` created via `createPrivateChannel`"</i> (<c>api/spec.md</c>) so one agent's ids
+/// do not collide with each other, and agent names are assigned by the bridge
+/// (<c>AgentNames.Assign</c>, collisions derived) so they do not collide either. Carrying it lets
+/// the bridge refuse a frame for a channel some OTHER agent created under the same id, rather than
+/// routing it to the wrong producer.</para>
+/// </summary>
+public sealed record RemoteChannelEventRequest
+{
+    [JsonPropertyName("type")] public string Type => RemoteIntentMessageTypes.ChannelEvent;
+    [JsonPropertyName("event")] public required string Event { get; init; }
+    [JsonPropertyName("channelId")] public required string ChannelId { get; init; }
+    [JsonPropertyName("desktopAgent")] public required string DesktopAgent { get; init; }
+
+    /// <summary>
+    /// The listener's context type filter. <c>null</c> is the VALUE for an untyped listener — the
+    /// spec's own payload makes it required-and-nullable (<i>"Should be null for an untyped
+    /// listener"</i>) — and it is absent on a <c>disconnect</c>, which ends every listener the
+    /// holder had and so says nothing about types.
+    /// </summary>
+    [JsonPropertyName("contextType")] public string? ContextType { get; init; }
+}
+
+/// <summary>
+/// The bridge's answer to a <see cref="RemoteChannelEventRequest"/>. <c>accepted: false</c> is not
+/// an error — it is the bridge saying "I no longer track that channel", which is precisely the fact
+/// the kernel needs to tear its proxy down. A genuine protocol fault is still a bus error.
+/// </summary>
+public sealed record RemoteChannelEventAck
+{
+    [JsonPropertyName("accepted")] public required bool Accepted { get; init; }
+    [JsonPropertyName("reason")] public string? Reason { get; init; }
+
+    public static RemoteChannelEventAck Ok() => new() { Accepted = true };
+    public static RemoteChannelEventAck Refused(string reason) => new() { Accepted = false, Reason = reason };
+}
+
+/// <summary>The <c>type</c> discriminators on <see cref="Fdc3RemoteTopics.RemoteChannel"/>.</summary>
+public static class RemoteChannelInboundTypes
+{
+    /// <summary>One datum the creating agent produced, addressed to this container.</summary>
+    public const string Broadcast = "fdc3.remote.channel.broadcast";
+
+    /// <summary>The channel is over: the creating agent went away, or the bridge did.</summary>
+    public const string Closed = "fdc3.remote.channel.closed";
+}
+
+/// <summary>A creating agent's broadcast, relayed inward to the container that holds the channel.</summary>
+public sealed record RemoteChannelBroadcastMessage
+{
+    [JsonPropertyName("type")] public string Type => RemoteChannelInboundTypes.Broadcast;
+    [JsonPropertyName("channelId")] public required string ChannelId { get; init; }
+    [JsonPropertyName("desktopAgent")] public required string DesktopAgent { get; init; }
+
+    /// <summary>The context the creator broadcast, unchanged — a broadcast payload IS a context.</summary>
+    [JsonPropertyName("context")] public required JsonElement Context { get; init; }
+}
+
+/// <summary>
+/// The creator's end of the channel, pushed inward so the holder learns it from a MESSAGE rather
+/// than from data merely stopping — the same commitment the socket side makes by sending a holder
+/// <c>PrivateChannel.onDisconnect</c>.
+/// </summary>
+public sealed record RemoteChannelClosedMessage
+{
+    [JsonPropertyName("type")] public string Type => RemoteChannelInboundTypes.Closed;
+    [JsonPropertyName("channelId")] public required string ChannelId { get; init; }
+    [JsonPropertyName("desktopAgent")] public required string DesktopAgent { get; init; }
+
+    /// <summary>Prose for the log and the activity feed. The kernel branches on the type, never on this.</summary>
+    [JsonPropertyName("reason")] public string? Reason { get; init; }
 }

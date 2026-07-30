@@ -137,12 +137,12 @@ public sealed class RemoteIntentWireGoldenTests
     }
 
     [Fact]
-    public void RaiseIntent_response_relays_the_Channel_arm_to_the_container()
+    public void RaiseIntent_response_carries_the_Channel_arm_to_the_container()
     {
         // A remote handler's result may be a channel, and this link carries the arm rather than
-        // flattening it — the container is told the truth about what came back. What the container
-        // can then DO with it is the documented asymmetry (docs/FDC3-COVERAGE.md): the id is
-        // relayed, and driving its lifecycle from a container app is not yet wired.
+        // flattening it. `source.desktopAgent` is load-bearing on this message and not merely
+        // provenance: it is half the key the kernel fronts the channel under, because a channel id is
+        // unique only within the agent that minted it.
         const string json = """
         {
           "resolution": { "intent": "QuoteStream", "source": { "appId": "blotter", "instanceId": "i-1", "desktopAgent": "zenith" } },
@@ -156,6 +156,86 @@ public sealed class RemoteIntentWireGoldenTests
         Assert.Equal("pc-remote-1", response.Result!.Channel!.Id);
         Assert.Equal("private", response.Result.Channel.Type);
         Assert.Null(response.Result.Context);
+        Assert.Equal("zenith", response.Source!.DesktopAgent);
+    }
+
+    [Fact]
+    public void ChannelEvent_request_round_trips_with_the_pair_and_the_required_nullable_contextType()
+    {
+        const string json = """
+        {
+          "type": "fdc3.remote.channelEvent",
+          "event": "addContextListener",
+          "channelId": "pc-remote-1",
+          "desktopAgent": "zenith",
+          "contextType": null
+        }
+        """;
+
+        var request = Bind<RemoteChannelEventRequest>(json);
+        Assert.Equal(RemoteIntentMessageTypes.ChannelEvent, request.Type);
+        Assert.Equal(RemoteChannelEvents.AddContextListener, request.Event);
+        // The pair, not the id alone: an id is unique only within the agent that minted it.
+        Assert.Equal("pc-remote-1", request.ChannelId);
+        Assert.Equal("zenith", request.DesktopAgent);
+        // `null` is the VALUE for an untyped listener, mirroring the spec's own payload; binding must
+        // not confuse it with "absent".
+        Assert.Null(request.ContextType);
+    }
+
+    [Fact]
+    public void ChannelEvent_and_its_ack_serialize_to_the_names_the_zod_mirror_parses()
+    {
+        var element = PlatformJson.ToElement(new RemoteChannelEventRequest
+        {
+            Event = RemoteChannelEvents.Disconnect,
+            ChannelId = "pc-remote-1",
+            DesktopAgent = "zenith",
+        });
+        Assert.Equal("fdc3.remote.channelEvent", element.GetProperty("type").GetString());
+        Assert.Equal("disconnect", element.GetProperty("event").GetString());
+        // A disconnect ends every listener the holder had, so it says nothing about types — and
+        // PlatformJson omits nulls, which is exactly right for an absent optional here.
+        Assert.False(element.TryGetProperty("contextType", out _));
+
+        var refused = PlatformJson.ToElement(RemoteChannelEventAck.Refused("no result channel 'pc-x' is tracked"));
+        Assert.False(refused.GetProperty("accepted").GetBoolean());
+        Assert.Equal("no result channel 'pc-x' is tracked", refused.GetProperty("reason").GetString());
+        Assert.True(PlatformJson.ToElement(RemoteChannelEventAck.Ok()).GetProperty("accepted").GetBoolean());
+    }
+
+    [Fact]
+    public void The_inbound_channel_pushes_carry_the_pair_and_their_own_discriminators()
+    {
+        // Publish/subscribe, not request/response — so the discriminator is the whole of the routing:
+        // a payload without it is silently dropped at the topic.
+        var broadcast = PlatformJson.ToElement(new RemoteChannelBroadcastMessage
+        {
+            ChannelId = "pc-remote-1",
+            DesktopAgent = "zenith",
+            Context = Parse("""{ "type": "demo.fx.quote", "pair": "EURUSD" }"""),
+        });
+        Assert.Equal("fdc3.remote.channel.broadcast", broadcast.GetProperty("type").GetString());
+        Assert.Equal("EURUSD", broadcast.GetProperty("context").GetProperty("pair").GetString());
+
+        var closed = PlatformJson.ToElement(new RemoteChannelClosedMessage
+        {
+            ChannelId = "pc-remote-1",
+            DesktopAgent = "zenith",
+            Reason = "creating agent disconnected",
+        });
+        Assert.Equal("fdc3.remote.channel.closed", closed.GetProperty("type").GetString());
+        Assert.Equal("creating agent disconnected", closed.GetProperty("reason").GetString());
+
+        var bound = Bind<RemoteChannelBroadcastMessage>("""
+        {
+          "type": "fdc3.remote.channel.broadcast",
+          "channelId": "pc-remote-1",
+          "desktopAgent": "zenith",
+          "context": { "type": "demo.fx.quote", "pair": "EURUSD" }
+        }
+        """);
+        Assert.Equal("zenith", bound.DesktopAgent);
     }
 
     [Fact]

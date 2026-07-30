@@ -12,6 +12,11 @@ import { z } from 'zod';
  *   fdc3.remote.findIntent            — fan a findIntent out to every connected PEER agent
  *   fdc3.remote.findIntentsByContext  — the same, context-first
  *   fdc3.remote.raiseIntent           — raise at an app fronted by another agent
+ *   fdc3.remote.channelEvent          — the container HOLDING a remote result channel, driving it
+ *
+ * …and the one thing the bridge pushes the other way, on a topic of its own
+ * ({@link Fdc3RemoteTopics.remoteChannel}): the traffic of a channel a remote agent created and
+ * a container app now holds.
  *
  * Two things to notice, because they are where this stops being a copy of FDC3.
  *
@@ -29,16 +34,26 @@ import { z } from 'zod';
  * docs/FDC3-COVERAGE.md.
  */
 
-/** Bus topic the FDC3 surface serves. Not an FDC3 concept — our fabric's addressing. */
+/** Bus topics the FDC3 surface serves. Not an FDC3 concept — our fabric's addressing. */
 export const Fdc3RemoteTopics = {
   /** Container → bridge remote-intent requests, discriminated by the payload `type`. */
   remote: 'platform/fdc3/remote',
+  /**
+   * Bridge → container pushes for a result channel a remote agent created. A second topic rather
+   * than a second message type on {@link Fdc3RemoteTopics.remote}, because the DIRECTION is
+   * different: `remote` is request/response with the kernel asking, and this is publish/subscribe
+   * with the bridge telling. Sharing a topic would mean one seat serving requests and consuming
+   * publishes on the same subscription, and the shapes that arrive there would no longer be
+   * describable by one union.
+   */
+  remoteChannel: 'platform/fdc3/remote/channel',
 } as const;
 
 export const RemoteIntentMessageTypes = {
   findIntent: 'fdc3.remote.findIntent',
   findIntentsByContext: 'fdc3.remote.findIntentsByContext',
   raiseIntent: 'fdc3.remote.raiseIntent',
+  channelEvent: 'fdc3.remote.channelEvent',
 } as const;
 
 /**
@@ -164,9 +179,11 @@ export type Fdc3Channel = z.infer<typeof Fdc3ChannelSchema>;
  * `api.schema.json#/definitions/IntentResult` — all three arms: `{ context }`, `{ channel }` and
  * `{}` (void). The arms are exclusive by schema, so at most one member is ever present.
  *
- * A `channel` here is a stream a REMOTE agent's handler created, relayed to the container. What
- * the container can do with it is the one asymmetry on this link and it is deliberate — see
- * docs/FDC3-COVERAGE.md, "a remote agent's result channel is relayed, not yet consumable".
+ * A `channel` here is a stream a REMOTE agent's handler created. The container does not merely
+ * learn its id: the kernel's broker fronts it with a proxy PrivateChannel of its own, so the
+ * raising desk's `getResult()` settles with an object it can `addContextListener` on. The traffic
+ * that then flows over this link is {@link RemoteChannelEventSchema} outward and
+ * {@link RemoteChannelInboundSchema} inward.
  */
 export const Fdc3IntentResultSchema = z.object({
   context: Fdc3ContextSchema.optional(),
@@ -284,3 +301,112 @@ export const RemoteRaiseIntentResponseSchema = z.object({
   source: Fdc3DesktopAgentIdentifierSchema.optional(),
 });
 export type RemoteRaiseIntentResponse = z.infer<typeof RemoteRaiseIntentResponseSchema>;
+
+// --- a remote agent's result channel, held by a container app -----------------
+//
+// FDC3 gives the HOLDER of a private channel exactly three things to say and the creator exactly
+// one, and it says them in four "Request only" bridging exchanges
+// (`bridging/privateChannel*.schema.json`). Those frames are the spec's and the bridge speaks them
+// verbatim on a socket. This leg is the container's, so it is ours — and it makes two deliberate
+// departures from the socket shape, for reasons that are properties of the bus rather than
+// opinions about FDC3:
+//
+// ONE MESSAGE, AN `event` MEMBER. The three holder-side exchanges differ only in which event
+// happened, and collapsing them into one type gives this link one ack contract instead of three
+// (the same instinct that collapsed the two-phase raise into one response). The spec's own frames
+// are unaffected — the bridge re-expands each event into the exchange the creating agent expects.
+//
+// THE HOLDER GETS AN ANSWER. On a socket a "Request only" exchange has no response frame, so an
+// unroutable channel frame is dropped in silence: the spec has nowhere to put the refusal. On our
+// link there is somewhere, so a frame naming a channel the bridge no longer tracks comes back
+// `{ accepted: false }` and the kernel can retire its proxy instead of streaming into a void. This
+// is the "our shape where the spec is silent" rule paying for itself.
+
+/** Which of the holder's three FDC3 acts this event reports. */
+export const RemoteChannelEvents = {
+  /** The holder added a context listener — the creator's cue to start producing. */
+  addContextListener: 'addContextListener',
+  /** The holder removed a context listener. The channel survives and may be listened on again. */
+  unsubscribe: 'unsubscribe',
+  /** The holder is done with the channel for good — the spec's end of the retention rule. */
+  disconnect: 'disconnect',
+} as const;
+export type RemoteChannelEvent = (typeof RemoteChannelEvents)[keyof typeof RemoteChannelEvents];
+
+/**
+ * `fdc3.remote.channelEvent` — a container app driving a channel a remote agent created.
+ *
+ * `desktopAgent` is not redundant with `channelId`, and the reason is worth stating because the
+ * spec's own frames cannot carry it. A `Channel` on the wire is `{ id, type }` with
+ * `additionalProperties: false`, so an inbound socket frame identifies a channel by id ALONE — and
+ * an id is only as unique as the agent that minted it. The pair is unique across the desktop:
+ * FDC3 requires a Desktop Agent to *"Provide an ID for each `PrivateChannel` created via
+ * `createPrivateChannel`"* (`api/spec.md`) so an agent's ids do not collide with each other, and
+ * agent NAMES are assigned by the bridge (`AgentNames.Assign`, collisions derived) so they do not
+ * collide either. Carrying it lets the bridge refuse a frame for a channel some *other* agent
+ * created under the same id, rather than routing it to the wrong producer.
+ */
+export const RemoteChannelEventSchema = z.object({
+  type: z.literal(RemoteIntentMessageTypes.channelEvent),
+  event: z.enum([RemoteChannelEvents.addContextListener, RemoteChannelEvents.unsubscribe, RemoteChannelEvents.disconnect]),
+  channelId: z.string().min(1),
+  desktopAgent: z.string().min(1),
+  /**
+   * The listener's context type filter. `null` is the VALUE for an untyped listener, which the
+   * spec's own payload makes required-and-nullable (*"Should be null for an untyped listener"*,
+   * `privateChannelOnAddContextListenerAgentRequest.schema.json`); absent on a `disconnect`, which
+   * ends every listener the holder had and so says nothing about types.
+   */
+  contextType: z.string().nullable().optional(),
+});
+export type RemoteChannelEventRequest = z.infer<typeof RemoteChannelEventSchema>;
+
+/**
+ * The bridge's answer. `accepted: false` is not an error — it is the bridge saying "I no longer
+ * track that channel", which is exactly the fact the kernel needs in order to tear its proxy down.
+ * A genuine protocol fault is still a bus error.
+ */
+export const RemoteChannelEventAckSchema = z.object({
+  accepted: z.boolean(),
+  reason: z.string().optional(),
+});
+export type RemoteChannelEventAck = z.infer<typeof RemoteChannelEventAckSchema>;
+
+export const RemoteChannelInboundTypes = {
+  /** One datum the creating agent produced, addressed to this container. */
+  broadcast: 'fdc3.remote.channel.broadcast',
+  /** The channel is over: the creating agent went away, or the bridge did. */
+  closed: 'fdc3.remote.channel.closed',
+} as const;
+
+const remoteChannelRef = {
+  channelId: z.string().min(1),
+  desktopAgent: z.string().min(1),
+};
+
+export const RemoteChannelBroadcastSchema = z.object({
+  type: z.literal(RemoteChannelInboundTypes.broadcast),
+  ...remoteChannelRef,
+  /** The context the creator broadcast, relayed unchanged (a broadcast payload IS a context). */
+  context: Fdc3ContextSchema,
+});
+export type RemoteChannelBroadcast = z.infer<typeof RemoteChannelBroadcastSchema>;
+
+/**
+ * The creator's end of the channel, pushed inward so the holder learns it from a MESSAGE rather
+ * than from data merely stopping — the same commitment the socket side makes by sending a holder
+ * `PrivateChannel.onDisconnect`. `reason` is prose for the log and the activity feed; the kernel
+ * branches on the type, never on the text.
+ */
+export const RemoteChannelClosedSchema = z.object({
+  type: z.literal(RemoteChannelInboundTypes.closed),
+  ...remoteChannelRef,
+  reason: z.string().optional(),
+});
+export type RemoteChannelClosed = z.infer<typeof RemoteChannelClosedSchema>;
+
+export const RemoteChannelInboundSchema = z.discriminatedUnion('type', [
+  RemoteChannelBroadcastSchema,
+  RemoteChannelClosedSchema,
+]);
+export type RemoteChannelInbound = z.infer<typeof RemoteChannelInboundSchema>;

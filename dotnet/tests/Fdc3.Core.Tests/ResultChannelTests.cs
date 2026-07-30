@@ -415,6 +415,222 @@ public sealed class ResultChannelTests
         Assert.False(h.Channels.Route(session, Decode(DisconnectFrame("pc-never-existed"))));
     }
 
+    // --- a remote agent's channel, held by the CONTAINER ----------------------
+    //
+    // The fourth direction. The creator is a socket and the holder is the container, so the traffic
+    // crosses two dialects: the spec's PrivateChannel.* frames northbound, and our own
+    // `platform/fdc3/remote/channel` southbound.
+
+    private static ReadOnlyMemory<byte> CreatorBroadcast(string channelId, string json, string? destinationAgent = null) =>
+        Frames.Utf8($$"""
+        {
+          "type": "PrivateChannel.broadcast",
+          "payload": { "channelId": "{{channelId}}", "context": {{json}} },
+          "meta": {
+            "requestUuid": "b-1",
+            "timestamp": "2026-07-29T10:00:00.000Z",
+            "source": { "appId": "zenith-pricer", "instanceId": "p-1", "desktopAgent": "zenith" }
+            {{(destinationAgent is null ? "" : $$""", "destination": { "desktopAgent": "{{destinationAgent}}" }""")}}
+          }
+        }
+        """);
+
+    private static RemoteChannelEventRequest ContainerEvent(string channelId, string agent, string @event, string? contextType = null) =>
+        new() { Event = @event, ChannelId = channelId, DesktopAgent = agent, ContextType = contextType };
+
+    /// <summary>Everything the bridge pushed inward on the container's result-channel topic, in order.</summary>
+    private static IReadOnlyList<object?> Inbound(FakeBus bus)
+    {
+        lock (bus.Published)
+        {
+            return [.. bus.Published.Where(p => p.Topic == Fdc3RemoteTopics.RemoteChannel).Select(p => p.Payload)];
+        }
+    }
+
+    [Fact]
+    public async Task The_containers_listener_event_reaches_the_creating_agent_stamped_as_the_container()
+    {
+        // The container is a holder like any other; what differs is only how it is addressed. Its
+        // source stamp is the bridge's own container agent name, which is permanently reserved, so a
+        // creating agent can trust it the same way it trusts a peer's.
+        using var h = Build();
+        var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" });
+
+        var ack = h.Channels.RouteFromContainer(
+            ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener, "demo.fx.quote"));
+
+        Assert.True(ack.Accepted);
+        var relayed = await creatorChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnAddContextListener);
+        Assert.Equal("pc-remote", relayed.GetProperty("payload").GetProperty("channelId").GetString());
+        Assert.Equal("demo.fx.quote", relayed.GetProperty("payload").GetProperty("contextType").GetString());
+        Assert.Equal("openfin-container", relayed.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+        Assert.Equal("inst-1", relayed.GetProperty("meta").GetProperty("source").GetProperty("instanceId").GetString());
+    }
+
+    [Fact]
+    public async Task An_untyped_container_listener_relays_an_explicit_null_contextType()
+    {
+        // Required-and-nullable: omitting the member emits a frame a conforming agent rejects, so the
+        // null has to survive the trip through our own message shape.
+        using var h = Build();
+        var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+
+        h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
+
+        var relayed = await creatorChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnAddContextListener);
+        Assert.Equal(JsonValueKind.Null, relayed.GetProperty("payload").GetProperty("contextType").ValueKind);
+    }
+
+    [Fact]
+    public async Task The_creating_agents_broadcast_is_pushed_to_the_container_once_it_is_listening()
+    {
+        using var h = Build();
+        var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" });
+
+        // Handed over but not listening: demand begins at the LISTENER on this plane too, so nothing
+        // is pushed and a desk that takes the channel and ignores it costs the remote producer nothing.
+        h.Channels.Route(creator, Decode(CreatorBroadcast("pc-remote", """{ "type": "demo.fx.quote", "pair": "EURUSD" }""")));
+        Assert.Empty(Inbound(h.Bus));
+
+        h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener, "demo.fx.quote"));
+        h.Channels.Route(creator, Decode(CreatorBroadcast("pc-remote", """{ "type": "demo.fx.quote", "pair": "EURUSD" }""")));
+
+        var push = Assert.IsType<RemoteChannelBroadcastMessage>(Assert.Single(Inbound(h.Bus)));
+        Assert.Equal("pc-remote", push.ChannelId);
+        // The creating agent rides along: a channel id is only unique within its creator, so the pair
+        // is what the kernel keys its proxy on.
+        Assert.Equal("zenith", push.DesktopAgent);
+        Assert.Equal("EURUSD", push.Context.GetProperty("pair").GetString());
+    }
+
+    [Fact]
+    public async Task A_creators_broadcast_addressed_to_one_listener_reaches_only_that_listener()
+    {
+        // The spec lets a creating agent do the per-listener expansion itself ("repeated back to the
+        // bridge, once for each listener with the destination set as a full `AppIdentifier`"), so a
+        // destination narrows the repeat instead of being ignored.
+        using var h = Build();
+        var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
+        var (peer, peerChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+        h.Channels.BindHolder("pc-remote", peer, null);
+        h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
+        h.Channels.Route(peer, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", null)));
+
+        h.Channels.Route(creator, Decode(CreatorBroadcast("pc-remote", """{ "type": "demo.fx.quote" }""", destinationAgent: "acme")));
+
+        Assert.Empty(Inbound(h.Bus));
+        var repeated = await peerChannel.WaitForFrameAsync(PrivateChannelMessageTypes.Broadcast);
+        Assert.Equal("pc-remote", repeated.GetProperty("payload").GetProperty("channelId").GetString());
+    }
+
+    [Fact]
+    public async Task The_containers_disconnect_tells_the_creator_and_discards_the_channel()
+    {
+        using var h = Build();
+        var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+        h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
+
+        Assert.True(h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.Disconnect)).Accepted);
+
+        await creatorChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnDisconnect);
+        // The spec's retention rule ends here: "retained until the receiving application sends a
+        // `disconnect` message, after which it can be discarded" — and the last holder out takes the
+        // channel with it, so a later frame no longer resolves.
+        var after = h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
+        Assert.False(after.Accepted);
+    }
+
+    [Fact]
+    public async Task The_creating_agent_disconnecting_pushes_a_closed_to_the_container()
+    {
+        // Nothing may strand a consumer on a dead producer: the container learns from a MESSAGE, not
+        // from broadcasts merely stopping, exactly as a socket holder gets PrivateChannel.onDisconnect.
+        using var h = Build();
+        var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+
+        await h.Agents.RemoveAsync(creator, AgentCloseReason.Unresponsive, "socket closed", CancellationToken.None);
+
+        var closed = Assert.IsType<RemoteChannelClosedMessage>(Assert.Single(Inbound(h.Bus)));
+        Assert.Equal("pc-remote", closed.ChannelId);
+        Assert.Equal("zenith", closed.DesktopAgent);
+    }
+
+    [Fact]
+    public async Task The_bridge_shutting_down_tells_a_container_holder_the_channel_is_over()
+    {
+        // The bridge IS the relay for a remote agent's channel, so its own shutdown ends every one of
+        // them. Saying so while the bus seat is still up is the graceful half; the ungraceful half is
+        // the kernel noticing the link came back.
+        var h = Build();
+        var (_, _) = await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+
+        h.Channels.Dispose();
+
+        var closed = Assert.IsType<RemoteChannelClosedMessage>(Assert.Single(Inbound(h.Bus)));
+        Assert.Equal("pc-remote", closed.ChannelId);
+    }
+
+    [Fact]
+    public async Task A_container_event_naming_an_agent_that_did_not_create_the_channel_is_refused()
+    {
+        // The check the spec's own frames cannot make: an id is minted by its creator, so it is unique
+        // only within that agent. Refusing here is what stops a frame reaching the wrong producer.
+        using var h = Build();
+        await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindContainerHolder("pc-remote", null);
+
+        var ack = h.Channels.RouteFromContainer(
+            ContainerEvent("pc-remote", "acme", RemoteChannelEvents.AddContextListener));
+
+        Assert.False(ack.Accepted);
+        Assert.Contains("acme", ack.Reason);
+    }
+
+    [Fact]
+    public void An_unknown_channel_is_ANSWERED_rather_than_dropped_on_the_container_link()
+    {
+        // The whole reason this leg's shape is ours: a "Request only" socket exchange has nowhere to
+        // report an unroutable frame, and this one does — so the kernel retires its proxy instead of
+        // feeding a desk a stream with no producer.
+        using var h = Build();
+
+        var ack = h.Channels.RouteFromContainer(
+            ContainerEvent("pc-never-existed", "zenith", RemoteChannelEvents.AddContextListener));
+
+        Assert.False(ack.Accepted);
+        Assert.Contains("pc-never-existed", ack.Reason);
+    }
+
+    [Fact]
+    public async Task A_container_event_for_a_channel_the_container_does_not_hold_is_refused()
+    {
+        // Knowing a per-raise channel id is not being given it — the same privacy property the socket
+        // path enforces for an agent that never received the channel.
+        using var h = Build();
+        await Frames.ConnectAsync(h.Agents, "zenith");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+
+        var ack = h.Channels.RouteFromContainer(
+            ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
+
+        Assert.False(ack.Accepted);
+    }
+
     private static BridgingFrame Decode(ReadOnlyMemory<byte> frame)
     {
         var decoded = BridgingFrameCodec.Decode(frame.Span);

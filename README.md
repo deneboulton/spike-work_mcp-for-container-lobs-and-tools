@@ -327,9 +327,29 @@ fronts the remote app with a proxy listener of its own and hands the relayed rem
 through it. A desk therefore never needs a non-standard accessor to reach a remote result, which is
 what keeps it a portable FDC3 client.
 
-FLOWS "Container app raises at a remote agent" and
-[docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md) have the detail, including the one knowing
-deviation (both raise phases arrive together on this leg).
+The same holds when the remote answer is a **stream** rather than a value:
+
+```ts
+const resolution = await fdc3.raiseIntent('QuoteStream', instrument, { appId: 'blotter', desktopAgent: 'zenith' });
+const channel = await resolution.getResult();       // a real PrivateChannel, not an id
+const sub = await channel.addContextListener('demo.fx.quote', (q) => render(q));
+// …later
+sub.unsubscribe();                                   // the remote producer stops
+channel.disconnect();                                // and the channel is over, on both sides
+```
+
+A channel cannot be relayed the way a value can — `Channel` is `{ id, type }` and nothing else on the
+wire, and the remote channel has no existence inside this container — so the kernel mints a
+PrivateChannel of its own and stands between the two ends: the desk's listener and disconnect are
+reported out to the creating agent, and the creator's broadcasts come back and are re-broadcast on the
+proxy. The producer starts on the *listener*, not on the handover, so taking a channel and ignoring it
+costs the remote desk nothing.
+
+FLOWS "Container app raises at a remote agent" and "The other way round: a remote agent's channel,
+consumed by a desk", plus [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md), have the detail — including
+the two knowing deviations on this leg: both raise phases arrive together, and the container's channel
+events ride one message that the bridge **answers** (the spec's own channel exchanges have no response
+frame to refuse on).
 
 #### Reading tool annotations (permission hints)
 

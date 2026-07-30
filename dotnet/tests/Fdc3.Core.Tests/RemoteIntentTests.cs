@@ -26,7 +26,28 @@ public sealed class RemoteIntentTests
             Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.NoAppsFound, "no local apps"));
     }
 
-    private sealed record Harness(AgentSessionRegistry Registry, RemoteIntentGateway Gateway, IRaiseLoopGuard Guard);
+    /// <summary>Records what the gateway asked of the channel bookkeeping, and nothing else.</summary>
+    private sealed class RecordingResultChannels : IResultChannelRegistry
+    {
+        public readonly List<(string ChannelId, string Creator)> Created = [];
+        public readonly List<(string ChannelId, string? HolderApp)> ContainerHolders = [];
+
+        public Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType) =>
+            Fdc3Channel.PrivateChannel("pc-unused");
+        public void RecordAgentCreated(string channelId, string creatorAgent) => Created.Add((channelId, creatorAgent));
+        public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp) { }
+        public void BindContainerHolder(string channelId, AppIdentifier? holderApp) => ContainerHolders.Add((channelId, holderApp?.AppId));
+        public bool Route(AgentSession from, BridgingFrame frame) => false;
+        public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request) => RemoteChannelEventAck.Ok();
+        public void DropSession(AgentSession session) { }
+        public void Dispose() { }
+    }
+
+    private sealed record Harness(
+        AgentSessionRegistry Registry,
+        RemoteIntentGateway Gateway,
+        IRaiseLoopGuard Guard,
+        RecordingResultChannels Channels);
 
     private static Harness Build(int peerTimeoutMs = 5000, int maxHops = 4)
     {
@@ -35,8 +56,9 @@ public sealed class RemoteIntentTests
         var guard = new RaiseLoopGuard();
         var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
-        var gateway = new RemoteIntentGateway(broker, registry, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance);
-        return new Harness(registry, gateway, guard);
+        var channels = new RecordingResultChannels();
+        var gateway = new RemoteIntentGateway(broker, registry, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance, diagnostics: null, channels);
+        return new Harness(registry, gateway, guard, channels);
     }
 
     /// <summary>
@@ -76,6 +98,12 @@ public sealed class RemoteIntentTests
     private static ReadOnlyMemory<byte> RaiseResult(string uuid) => Frames.Utf8($$"""
         { "type": "raiseIntentResultResponse",
           "payload": { "intentResult": { "context": { "type": "fdc3.chart", "status": "shown" } } },
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
+        """);
+
+    private static ReadOnlyMemory<byte> RaiseChannelResult(string uuid, string channelId) => Frames.Utf8($$"""
+        { "type": "raiseIntentResultResponse",
+          "payload": { "intentResult": { "channel": { "id": "{{channelId}}", "type": "private" } } },
           "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
         """);
 
@@ -422,5 +450,77 @@ public sealed class RemoteIntentTests
             Source = new AppIdentifier { AppId = "fx-trader" },
         }, CancellationToken.None);
         Assert.Equal(ResolveError.DesktopAgentNotFound, afterwards.Error);
+    }
+
+    [Fact]
+    public async Task A_remote_result_channel_is_tracked_and_bound_to_the_container_before_the_raise_answers()
+    {
+        // The spec's retention rule applied to the container as receiver: "For applications receiving
+        // a private channel as an `IntentResult`, the `AppIdentifier` with `desktopAgent` field MUST
+        // be tracked against the private channel's id." This is the only moment the bridge sees both
+        // ends of the handover, and it must land BEFORE the answer does — a desk that takes the
+        // channel and listens immediately would otherwise race the bookkeeping.
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "QuoteStream",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" },
+        }, CancellationToken.None);
+
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        var uuid = RequestUuid(forwarded);
+        await registry.DeliverAsync(peer, RaiseResolution(uuid, "blotter", "zenith"), CancellationToken.None);
+        await registry.DeliverAsync(peer, RaiseChannelResult(uuid, "pc-remote-1"), CancellationToken.None);
+
+        var response = await pending;
+        Assert.Equal("pc-remote-1", response.Result!.Channel!.Id);
+        Assert.Equal(("pc-remote-1", "zenith"), Assert.Single(h.Channels.Created));
+        Assert.Equal(("pc-remote-1", "fx-trader"), Assert.Single(h.Channels.ContainerHolders));
+    }
+
+    [Fact]
+    public async Task A_remote_context_result_binds_no_channel_at_all()
+    {
+        // The negative half, which is what keeps the bookkeeping from growing an entry per raise: only
+        // the Channel arm has a lifetime beyond the request.
+        var h = Build();
+        await using var registry = h.Registry;
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+        }, CancellationToken.None);
+
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        var uuid = RequestUuid(forwarded);
+        await registry.DeliverAsync(peer, RaiseResolution(uuid, "blotter", "zenith"), CancellationToken.None);
+        await registry.DeliverAsync(peer, RaiseResult(uuid), CancellationToken.None);
+
+        await pending;
+        Assert.Empty(h.Channels.Created);
+        Assert.Empty(h.Channels.ContainerHolders);
+    }
+
+    [Fact]
+    public void A_container_channel_event_is_handed_to_the_channel_bookkeeping()
+    {
+        // The gateway holds no channel policy of its own — the ack is the registry's verdict, relayed.
+        var h = Build();
+        var ack = h.Gateway.ChannelEvent(new RemoteChannelEventRequest
+        {
+            Event = RemoteChannelEvents.AddContextListener,
+            ChannelId = "pc-remote-1",
+            DesktopAgent = "zenith",
+            ContextType = null,
+        });
+        Assert.True(ack.Accepted);
     }
 }

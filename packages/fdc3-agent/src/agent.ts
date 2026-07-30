@@ -12,6 +12,7 @@ import {
   IntentMessageTypes,
   PrivateChannelBroadcastPayloadSchema,
   PrivateChannelDisconnectPayloadSchema,
+  PrivateChannelListenerPayloadSchema,
   PrivateChannelMessageTypes,
   RaiseIntentRequestPayloadSchema,
   ResolveError,
@@ -81,6 +82,35 @@ export interface ProviderSpec {
     | Promise<Record<string, unknown> | undefined>
     | Record<string, unknown>
     | undefined;
+
+  /**
+   * Answer a forwarded raise with the **Channel** arm instead of a value — the `QuoteStream` shape
+   * of the spec's own `PrivateChannel` example. Consulted BEFORE {@link onRaise}, and returning
+   * `undefined` falls through to it, so an agent can offer both kinds of intent.
+   *
+   * This is the CREATOR half of `PrivateChannel`, which the consumer half
+   * ({@link Fdc3BridgeAgent.subscribeResultChannel}) is the mirror of. It exists so a container desk
+   * has something real to raise at across a live bridge: the fourth direction of a result channel
+   * (remote creator → container holder) cannot be exercised without a remote creator.
+   */
+  onRaiseChannel?: (req: { intent: string; context: Context; app: AppIdentifier }) => ChannelProduction | undefined;
+}
+
+/**
+ * A channel this agent creates and produces onto. The demand contract is the spec's: nothing is
+ * produced until a holder listens, and production stops when the last one stops.
+ */
+export interface ChannelProduction {
+  /**
+   * The channel's id. FDC3 asks a Desktop Agent to *"Provide an ID for each `PrivateChannel`
+   * created via `createPrivateChannel`"* (`api/spec.md`), so it must be unique among the channels
+   * THIS agent creates — the bridge, and every holder, treat it as the whole handle.
+   */
+  channelId: string;
+  /** A holder added a context listener. `broadcast` pushes one context out to the holders. */
+  onListen?: (broadcast: (context: Context) => void, contextType: string | null) => void;
+  /** A holder unsubscribed or disconnected: stop producing. */
+  onStop?: () => void;
 }
 
 /**
@@ -176,8 +206,17 @@ export class Fdc3Agent {
           // holding a channel is a consumer role, and an agent that provides nothing at all can
           // still have raised an intent and been handed a stream.
           this.deliverChannelBroadcast(frame);
+        } else if (
+          type === PrivateChannelMessageTypes.onAddContextListener ||
+          type === PrivateChannelMessageTypes.onUnsubscribe
+        ) {
+          // A holder's demand edge on a channel WE created — the creator role.
+          this.onHolderDemand(type, frame);
         } else if (type === PrivateChannelMessageTypes.onDisconnect) {
+          // Both roles read this one, and they read different maps: as a holder we forget an ended
+          // channel, as a creator we stop producing for a departing holder.
           this.endChannel(frame);
+          this.onHolderDemand(type, frame);
         } else if (type && this.opts.provides) {
           // A request the BRIDGE forwarded to us (another agent, or the container, asking).
           void this.serveRequest(type, frame);
@@ -323,6 +362,46 @@ export class Fdc3Agent {
     for (const handler of this.channelListeners.get(parsed.data.channelId) ?? []) handler(parsed.data.context);
   }
 
+  /** Channels this agent CREATED, with a count of the holders currently listening on each. */
+  private readonly created = new Map<string, { production: ChannelProduction; listeners: number }>();
+
+  /**
+   * A holder's demand edge on a channel we created. Counting listeners rather than treating each
+   * edge as a toggle is what makes two holders one producer: the stream starts on 0→1 and stops on
+   * →0, which is the same rule the bridge applies to a container app's bus channel.
+   *
+   * A broadcast goes out with no `destination`: the spec allows a creator to expand per listener
+   * itself, but the bridge repeats an unaddressed one to every listening holder, which is the same
+   * outcome with less bookkeeping here.
+   */
+  private onHolderDemand(type: string, frame: unknown): void {
+    const payload = (frame as { payload?: unknown }).payload;
+    const channelId =
+      type === PrivateChannelMessageTypes.onDisconnect
+        ? PrivateChannelDisconnectPayloadSchema.safeParse(payload).data?.channelId
+        : PrivateChannelListenerPayloadSchema.safeParse(payload).data?.channelId;
+    if (channelId === undefined) return;
+    const entry = this.created.get(channelId);
+    if (!entry) return;
+
+    if (type === PrivateChannelMessageTypes.onAddContextListener) {
+      const contextType = PrivateChannelListenerPayloadSchema.safeParse(payload).data?.contextType ?? null;
+      entry.listeners += 1;
+      if (entry.listeners === 1) {
+        entry.production.onListen?.(
+          (context) => this.sendChannelEvent(PrivateChannelMessageTypes.broadcast, { channelId, context }),
+          contextType,
+        );
+      }
+      return;
+    }
+    entry.listeners = Math.max(0, entry.listeners - 1);
+    if (entry.listeners === 0) entry.production.onStop?.();
+    // A disconnect ends this holder for good; with nobody left the channel cannot produce again, so
+    // the entry goes rather than lingering for an id the bridge has already discarded.
+    if (type === PrivateChannelMessageTypes.onDisconnect && entry.listeners === 0) this.created.delete(channelId);
+  }
+
   private endChannel(frame: unknown): void {
     // The creator (or the bridge, on its behalf) ended the channel. Forget the listeners rather
     // than leaving them attached to an id that can never produce again.
@@ -430,7 +509,18 @@ export class Fdc3Agent {
       });
       // Phase 2: the answer.
       try {
-        const context = await provides.onRaise?.({ intent: req.data.intent, context: req.data.context, app: req.data.app });
+        const raise = { intent: req.data.intent, context: req.data.context, app: req.data.app };
+        const production = provides.onRaiseChannel?.(raise);
+        if (production) {
+          // The Channel arm. The arm is decided here rather than by inspecting a handler's return
+          // value, so an intent declared as a stream cannot accidentally answer with a value.
+          this.created.set(production.channelId, { production, listeners: 0 });
+          this.respond(IntentMessageTypes.raiseIntentResultResponse, requestUuid, {
+            intentResult: { channel: { id: production.channelId, type: 'private' } },
+          });
+          return;
+        }
+        const context = await provides.onRaise?.(raise);
         this.respond(IntentMessageTypes.raiseIntentResultResponse, requestUuid, {
           intentResult: context ? { context } : {},
         });

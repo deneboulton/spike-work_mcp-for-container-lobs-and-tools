@@ -888,11 +888,38 @@ deterministically — the last driven off the registry's *level* rather than a l
 missed notification cannot strand a channel on a dead instance. The table is in
 docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
 
-The knowing gap: a remote agent's result channel is **relayed** to a container app but not yet
-consumable there, because settling a desk's `getResult()` with a real `PrivateChannel` needs the
-kernel broker to front it with a proxy channel — the same shape of work its proxy intent listener
-already does — and that is OpenFin-only and unprovable headlessly. Left undone rather than left
-unverified.
+**A channel cannot be relayed the way a value can, so the kernel fronts it.** The fourth direction —
+a remote agent creates the channel and a container desk holds it — is the one where "relay the arm"
+is not enough. The arm crosses as an id and nothing else, and an id is not something a desk can
+`addContextListener` on; the remote channel has no existence in this container at all. So the broker
+mints a PrivateChannel of its OWN and stands between the two ends: the proxy is what the proxy intent
+listener returns, so `getResult()` settles with a real channel; the proxy's
+`onAddContextListener`/`onUnsubscribe`/`onDisconnect` are reported outward and the bridge re-expands
+each into the spec's exchange for the creating agent; and the creator's broadcasts come back inward
+and are re-broadcast on the proxy. It is the same move the proxy intent listener makes for the Context
+arm — front the remote party with a local one — applied to a stream instead of a value, and it is why
+that listener's design was worth generalising rather than special-casing.
+
+Three things about it are deliberate. **The correlation key is the pair (creating agent, channel id),
+never the id alone**: an id is minted by its creator, so FDC3's uniqueness requirement is only
+*within* an agent, while agent names are assigned by the bridge and unique across the desktop — so
+the pair is the only key that cannot collide, and the bridge refuses a container event naming an
+agent that did not create the channel. **The container's three holder events ride one message of our
+own with an `event` member, and the bridge answers it**: on a socket these are "Request only"
+exchanges with nowhere to report an unroutable frame, and a holder that cannot be told "I no longer
+track that channel" is a holder that streams into a void — so on the leg whose shape is ours, the
+holder gets an ack, and a refusal retires the proxy. **Every ending stays an event.** The desk letting
+go, its window closing (the spec defines `onDisconnect` as firing when *"the remote app terminates,
+for example when its window is closed"*), the creating agent's socket dropping, and the bridge
+disposing all end the channel through a message; the one case with no message available — a bridge
+that died without disposing — is caught by the kernel on the bus link *returning*, which is the only
+moment it can learn there was an outage at all.
+
+What only a live container run can settle is OpenFin's half: that a channel minted in the kernel
+window arrives in the desk's window as a usable one, and that its lifecycle getters fire from the
+desk's actions. The resource plane already relies on the same mechanism in the opposite direction
+(an app mints, the router consumes — proven live), which is why this is built rather than deferred;
+and it fails safe either way, costing an unsubscribed stream rather than wrong data.
 
 ### What one agent is guaranteed against another (Stage 5 batch 4b)
 

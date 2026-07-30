@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Fdc3Agent, Fdc3BridgeError } from '../src/index.js';
+import { Fdc3Agent, Fdc3BridgeError, type Context } from '../src/index.js';
 
 /**
  * Inside → out, proven agent-to-agent: TWO independent FDC3 agents connect to the real C# bridge,
@@ -31,10 +31,22 @@ if (!online) {
   console.warn('[fdc3 two-agent] no bridge on :7346 — skipping (npm run bridge to enable)');
 }
 
+/** Wait for a predicate, bounded — a live socket test must fail with a message, never hang. */
+async function until(what: string, predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
 suite('two agents: one raises at an app the other fronts', () => {
   let consumer: Fdc3Agent;
   let provider: Fdc3Agent;
   const raises: string[] = [];
+  /** Demand edges the channel-creating side of the provider saw, in order. */
+  const streamDemand: string[] = [];
+  let pushQuote: ((context: Context) => void) | undefined;
 
   beforeAll(async () => {
     // Agent B — the PROVIDER. Fronts a charting app; answers what the bridge forwards.
@@ -48,9 +60,26 @@ suite('two agents: one raises at an app the other fronts', () => {
             appId: 'zenith-charts',
             instanceId: 'chart-1',
             title: 'Zenith Charts',
-            intents: [{ intent: 'ViewChart', contextType: 'fdc3.instrument' }],
+            intents: [
+              { intent: 'ViewChart', contextType: 'fdc3.instrument' },
+              { intent: 'QuoteStream', contextType: 'fdc3.instrument', resultType: 'channel<demo.fx.quote>' },
+            ],
           },
         ],
+        onRaiseChannel: ({ intent }) =>
+          intent === 'QuoteStream'
+            ? {
+                channelId: 'zenith-quotes-1',
+                onListen: (broadcast) => {
+                  streamDemand.push('listen');
+                  pushQuote = broadcast;
+                },
+                onStop: () => {
+                  streamDemand.push('stop');
+                  pushQuote = undefined;
+                },
+              }
+            : undefined,
         onRaise: ({ intent, context }) => {
           // A spec-valid `fdc3.instrument` carries its identifiers under the REQUIRED `id` map
           // (instrument.schema.json), which is also what the bridge's standard-context gate
@@ -122,6 +151,36 @@ suite('two agents: one raises at an app the other fronts', () => {
     expect(err).toBeInstanceOf(Fdc3BridgeError);
     expect((err as Fdc3BridgeError).fdc3Error).toBe('DesktopAgentNotFound');
   });
+
+  it('raises for a STREAM and drives the peer\'s channel end to end', async () => {
+    // The Channel arm agent-to-agent, over real sockets: the creator answers with an id and nothing
+    // else (`Channel` is `additionalProperties: false`), the bridge holds the mapping, and the
+    // holder's three events drive the creator's producer. Nothing streams until the LISTENER, which
+    // is the whole demand contract.
+    const { result } = await consumer.raiseIntent(
+      'QuoteStream',
+      { type: 'fdc3.instrument', id: { ticker: 'EURUSD' } },
+      { appId: 'zenith-charts', desktopAgent: 'zenith' },
+    );
+
+    expect(result.channel?.id).toBe('zenith-quotes-1');
+    expect(result.channel?.type).toBe('private');
+    expect(result.context).toBeUndefined();
+    // Handed over, not listened on: the producer has not started.
+    expect(streamDemand).toEqual([]);
+
+    const quotes: Array<Record<string, unknown>> = [];
+    const sub = consumer.subscribeResultChannel(result.channel!, 'demo.fx.quote', (q) => quotes.push(q));
+    await until('the creator to see the listener', () => streamDemand.includes('listen'));
+
+    pushQuote!({ type: 'demo.fx.quote', pair: 'EURUSD', mid: 1.0842 });
+    await until('the broadcast to reach the holder', () => quotes.length > 0);
+    expect(quotes[0]!.pair).toBe('EURUSD');
+
+    sub.unsubscribe();
+    await until('the creator to see the unsubscribe', () => streamDemand.includes('stop'));
+    sub.disconnect();
+  }, 20000);
 
   it('finds the peer\'s intents by context type', async () => {
     const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', id: { ticker: 'AAPL' } });

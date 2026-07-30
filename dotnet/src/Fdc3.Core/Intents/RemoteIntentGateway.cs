@@ -28,6 +28,13 @@ public interface IRemoteIntentGateway
     Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct);
     Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct);
     Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct);
+
+    /// <summary>
+    /// A container holder driving a result channel a remote agent created. Synchronous because the
+    /// work is bookkeeping plus a fire-and-forget relay down the creator's socket — there is nothing
+    /// to await, and the ack says whether the bridge still knows the channel.
+    /// </summary>
+    RemoteChannelEventAck ChannelEvent(RemoteChannelEventRequest request);
 }
 
 /// <inheritdoc cref="IRemoteIntentGateway"/>
@@ -39,8 +46,20 @@ public sealed class RemoteIntentGateway(
     Fdc3BridgeOptions options,
     TimeProvider time,
     ILogger<RemoteIntentGateway> log,
-    Fdc3Diagnostics? diagnostics = null) : IRemoteIntentGateway
+    Fdc3Diagnostics? diagnostics = null,
+    IResultChannelRegistry? resultChannels = null) : IRemoteIntentGateway
 {
+    public RemoteChannelEventAck ChannelEvent(RemoteChannelEventRequest request)
+    {
+        if (resultChannels is null)
+        {
+            return RemoteChannelEventAck.Refused("this bridge does not track result channels");
+        }
+        log.LogDebug("fdc3 container channel `{Event}` on {Channel}@{Agent}", request.Event, request.ChannelId, request.DesktopAgent);
+        return resultChannels.RouteFromContainer(request);
+    }
+
+
     public async Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct)
     {
         using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.FindIntent);
@@ -222,7 +241,18 @@ public sealed class RemoteIntentGateway(
         var relay = new CollectingRelay();
         var forward = new RaiseIntentRequestPayload { Intent = request.Intent, Context = request.Context, App = request.App };
         await peers.ForwardRaiseAsync(target, forward, Ask(), relay, ct).ConfigureAwait(false);
-        return relay.Settle(PeerIntentBroker.Agent(targetAgent));
+        var response = relay.Settle(PeerIntentBroker.Agent(targetAgent));
+
+        // The Channel arm, and the one moment this bridge sees both ends of the handover: the peer
+        // that created the channel, and the container about to hold it. Recorded BEFORE the response
+        // settles, for the same reason the socket-origin relay records before its frame goes out — a
+        // holder that takes the channel and listens immediately would otherwise race the bookkeeping.
+        if (response.Result?.Channel is { } channel && resultChannels is not null)
+        {
+            resultChannels.RecordAgentCreated(channel.Id, response.Source?.DesktopAgent ?? targetAgent);
+            resultChannels.BindContainerHolder(channel.Id, request.Source);
+        }
+        return response;
     }
 
     /// <summary>The container is the asker: its own agent name is stamped, and it excludes no session.</summary>
