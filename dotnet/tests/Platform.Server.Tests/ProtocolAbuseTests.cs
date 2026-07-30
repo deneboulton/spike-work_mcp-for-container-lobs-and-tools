@@ -91,9 +91,10 @@ public sealed class ProtocolAbuseTests
     }
 
     /// <summary>
-    /// The container's own Desktop Agent name is permanently taken, because this process plays
-    /// both spec roles at once — the Bridge and one connected Desktop Agent. An agent that asks
-    /// for it is derived away from it, never handed the container's identity.
+    /// The container's own Desktop Agent name is permanently taken. That agent is the kernel's
+    /// interop broker, inside the container, with no socket here; this process is the Bridge and
+    /// answers under the name on its behalf. An agent that asks for it is derived away from it,
+    /// never handed the container's identity.
     /// </summary>
     [Fact]
     public async Task An_agent_cannot_be_assigned_the_containers_own_name()

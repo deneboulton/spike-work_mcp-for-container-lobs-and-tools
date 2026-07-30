@@ -358,9 +358,11 @@ and, normatively:
    choice, made narrow because names appear in structured identifiers where `/` and `:` are
    structure, and a name able to forge structure is a hazard.)
 2. **Checks it is free.** Taken names include every connected agent's name **and the
-   container's own reserved name, `openfin-container`**, which is permanently claimed — this
-   process plays both the Bridge role and one connected Desktop Agent role (the OpenFin
-   container). Ask to be called `openfin-container` and you will be called something else.
+   container's own reserved name, `openfin-container`**, which is permanently claimed. That
+   name belongs to the container's Desktop Agent, which runs *inside* the OpenFin container and
+   has no socket to this bridge — the bridge answers on its behalf, so no connecting agent may
+   be assigned the name and impersonate it. Ask to be called `openfin-container` and you will be
+   called something else.
 3. **Derives or refuses**, per `DuplicateNamePolicy` — see [5.8](#58-name-collisions).
 
 **Design your client so the assigned name is the only name it uses.** Everything the bridge
