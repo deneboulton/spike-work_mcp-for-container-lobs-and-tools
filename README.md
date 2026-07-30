@@ -567,7 +567,7 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm test` / `dotnet test dotnet` | 250 vitest passed + 18 skipped (the live runs) / 404 xunit + 1 skipped |
+| `npm test` / `dotnet test dotnet` | 250 vitest passed + 18 skipped (the live runs) / 405 xunit + 1 skipped |
 
 ### Seeing the numbers (metrics and traces)
 

@@ -862,41 +862,35 @@ Items that were opened and closed without a batch of their own. Recorded here ra
 
 ### Open, still
 
-- [ ] **A production-grade integration spec for the localhost FDC3 API** (Dene, 2026-07-30). The
-  audience is a team writing a consuming app **outside** the OpenFin container, with no access to
-  this repo: everything they need to speak to `/fdc3` on the localhost server correctly. Written
-  from the **server's** perspective — this is what we serve and what we require — not from the
-  reference agent's.
-  Note the framing: the surface is a **WebSocket** endpoint carrying FDC3 Desktop Agent Bridging
-  envelopes, not request/response HTTP, so the doc must be explicit that the only HTTP on this
-  server is `/healthz`, `/readyz` and `/mcp`. Say that plainly up front rather than letting a
-  reader assume REST.
-  Must cover, per message: the full envelope (`type`, `payload`, `meta` including `requestUuid` /
-  `responseUuid` / `source` / `destination` / `sources` / `errorSources` / `errorDetails`), which
-  fields are required vs optional, field-by-field types, and a real worked example of the exact
-  bytes on the wire in both directions. Cover the whole connection lifecycle (`hello` → `handshake`
-  → auth → name assignment → `connectedAgentsUpdate` → disconnect), the intent surface both
-  directions (`findIntent`, `findIntentsByContext`, `raiseIntent`, the two-phase
-  `raiseIntentResponse` → `raiseIntentResultResponse`), all three `IntentResult` arms including the
-  PrivateChannel one and its four `PrivateChannel.*` frames.
-  **Prod-grade means the unhappy paths are the bulk of it**, not an appendix: every error literal
-  the server can send and what provokes it; the closed 24-member `ErrorMessages` union and that
-  prose is never valid there; quota refusals and how to back off; the frame-size ceiling; the
-  handshake deadline; duplicate-name derivation vs rejection; duplicate `requestUuid`; malformed
-  payloads and which member comes back; what a *partial* fan-out result looks like
-  (`errorSources`); every timeout with its default and who owns it; what the client observes when
-  the bridge drains at shutdown, when its own socket half-opens, and when the container is absent.
-  Include the fields we do **not** send and the messages we do **not** implement, since a client
-  built against the spec rather than against us will look for them.
-  **Diagrams:** sequence diagrams for connection, each intent flow, the two-phase raise, the
-  channel-result stream and its teardown, and the failure variants — plus a state diagram for the
-  connection lifecycle and a decision/flow diagram for error handling and retry, where those say
-  something a sequence cannot.
-  Decide whether this extends `docs/FDC3-COVERAGE.md` (which is a *coverage map*, a different job)
-  or is a new `docs/FDC3-WIRE-SPEC.md`; a new file is likely right, cross-linked from README,
-  FDC3-COVERAGE and CAPABILITIES. Every claim must be checked against the code and the vendored
-  spec, not written from memory — the audience cannot see either.
-
+- [x] **A production-grade integration spec for the localhost FDC3 API** (done 2026-07-30).
+  `docs/FDC3-WIRE-SPEC.md` — 2100 lines, 8 Mermaid diagrams (6 sequence, a connection state
+  diagram, an error/retry flowchart), for a team outside the container with no access to this repo.
+  Written from the server's side: *this is what we serve and what we require*.
+  It opens by correcting the likeliest wrong assumption — a WebSocket carrying bridging envelopes,
+  not an HTTP API; the only HTTP is `/healthz`, `/readyz`, `/mcp` and `/fdc3`'s single `400` on a
+  non-upgrade request — and quotes the `@experimental` status before anything else.
+  The unhappy paths are the bulk, as asked: every literal the bridge emits with what provokes it,
+  the closed 24-member union and why prose is never valid there, the **three ambiguities a client
+  cannot branch on**, malformed frames split by what you actually observe (close vs error frame vs
+  silence), partial fan-out with its per-agent verdicts, quota refusals with a backoff recipe, a
+  15-row table of every timeout and limit with **who owns it** (marking which implement the
+  standard's recommended 1500 ms / 3000 ms and which are purely local), and a section for what we
+  do **not** send or implement — because a client built against the standard rather than against us
+  will go looking.
+  **Writing it against the code found a real conformance defect, fixed in the same commit.**
+  `PrivateChannelBroadcastPayload` carried a serialized `type` alongside `channelId`/`context`, but
+  that payload is closed with `"additionalProperties": false` — the discriminator belongs on the
+  envelope. Every broadcast we emitted was one a strictly validating agent would reject. It survived
+  because the golden test round-tripped *inbound* bytes and never asserted what we emit, and because
+  the reference client's permissive `z.object` stripped the extra key rather than complaining. Both
+  halves are fixed: the payload is exactly the two members the schema allows, pinned by a
+  **serialising** test that is mutation-checked, and the reference client's schema is now `.strict()`
+  so it is evidence rather than a launderer. Its two sibling payload records were always correct.
+  Three consumer-visible deviations that had lived only in code comments are now documented:
+  `meta.destination` is accepted and **ignored** (routing is from `payload.app.desktopAgent`), a
+  frame-level malformation gets a **close** rather than `MalformedMessage` because no correlation
+  exists yet, and an unimplemented message type gets **silence**.
+  405 xunit + 1 skipped / 250 vitest + 18 skipped, 0 warnings, typecheck clean.
 - [x] **The cold-run flake in the per-peer latency test** (found and fixed 2026-07-29). Not a
   timing fragility after all: the wait condition was **under-specified relative to the
   assertions**. It advanced the clock until the collated `FindIntentResponse` reached the asker,
