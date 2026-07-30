@@ -147,13 +147,13 @@ public sealed class AgentQuotaTests
 
     private static ReadOnlyMemory<byte> FindIntentReq(string uuid) => Frames.Utf8($$"""
         { "type": "findIntentRequest", "payload": { "intent": "ViewChart" },
-          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-28T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-28T10:00:00.000Z", "source": { "appId": "acme-app" }, "destination": { "appId": "fx-trader" } } }
         """);
 
     private static ReadOnlyMemory<byte> LocalRaiseReq(string uuid) => Frames.Utf8($$"""
         { "type": "raiseIntentRequest",
           "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument" }, "app": { "appId": "fx-trader" } },
-          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-28T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-28T10:00:00.000Z", "source": { "appId": "acme-app" }, "destination": { "appId": "fx-trader" } } }
         """);
 
     [Fact]
