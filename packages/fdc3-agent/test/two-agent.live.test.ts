@@ -229,6 +229,74 @@ suite('two agents: one raises at an app the other fronts', () => {
     }
   }, 20000);
 
+  it('keeps two agents\' identically-named channels apart', async () => {
+    // FDC3 requires a channel id to be unique only WITHIN the minting agent, so two agents choosing
+    // `shared-quotes` is conformant behaviour by both. Keyed on the id alone, the second one's
+    // channel silently destroyed the first's in the bridge's table.
+    //
+    // Four agents, because that is what the scenario actually needs: two creators to collide, and
+    // two separate holders — one holder taking both would be the genuinely ambiguous case, which the
+    // standard gives it no way to express and the bridge therefore refuses.
+    const demandA: string[] = [];
+    const demandB: string[] = [];
+    let pushA: ((c: Context) => void) | undefined;
+    let pushB: ((c: Context) => void) | undefined;
+    const makeProvider = (name: string, appId: string, demand: string[], setPush: (f: (c: Context) => void) => void) =>
+      new Fdc3Agent({
+        url: FDC3_URL,
+        requestedName: name,
+        requestTimeoutMs: 15000,
+        provides: {
+          apps: [{ appId, instanceId: `${appId}-1`, intents: [{ intent: 'SharedIdStream', contextType: 'fdc3.instrument', resultType: 'channel<demo.fx.quote>' }] }],
+          // The SAME id from both providers. That is the whole point.
+          onRaiseChannel: () => ({
+            channelId: 'shared-quotes',
+            onListen: (broadcast) => { demand.push('listen'); setPush(broadcast); },
+            onStop: () => { demand.push('stop'); },
+          }),
+        },
+      });
+
+    const providerA = makeProvider('alpha', 'alpha-quotes', demandA, (f) => { pushA = f; });
+    const providerB = makeProvider('beta', 'beta-quotes', demandB, (f) => { pushB = f; });
+    const holderA = new Fdc3Agent({ url: FDC3_URL, requestedName: 'holder-a', requestTimeoutMs: 15000 });
+    const holderB = new Fdc3Agent({ url: FDC3_URL, requestedName: 'holder-b', requestTimeoutMs: 15000 });
+    await Promise.all([providerA.connect(), providerB.connect(), holderA.connect(), holderB.connect()]);
+
+    try {
+      const a = await holderA.raiseIntent('SharedIdStream', { type: 'fdc3.instrument', id: { ticker: 'AAA' } }, { appId: 'alpha-quotes', desktopAgent: 'alpha' });
+      const b = await holderB.raiseIntent('SharedIdStream', { type: 'fdc3.instrument', id: { ticker: 'BBB' } }, { appId: 'beta-quotes', desktopAgent: 'beta' });
+
+      // Both handed back the same id, and both are still tracked — the second raise did not evict
+      // the first, which is exactly what used to happen.
+      expect(a.result.channel?.id).toBe('shared-quotes');
+      expect(b.result.channel?.id).toBe('shared-quotes');
+
+      const quotesA: Array<Record<string, unknown>> = [];
+      const quotesB: Array<Record<string, unknown>> = [];
+      holderA.subscribeResultChannel(a.result.channel!, 'demo.fx.quote', (q) => quotesA.push(q));
+      holderB.subscribeResultChannel(b.result.channel!, 'demo.fx.quote', (q) => quotesB.push(q));
+      await until('both creators to see their own listener', () => demandA.includes('listen') && demandB.includes('listen'));
+
+      // Each holder's demand reached its OWN creator, once. Under the collision, one creator saw
+      // both and the other saw none.
+      expect(demandA.filter((d) => d === 'listen')).toHaveLength(1);
+      expect(demandB.filter((d) => d === 'listen')).toHaveLength(1);
+
+      // And the data does not cross over, which is the consequence a user would actually notice.
+      pushA!({ type: 'demo.fx.quote', pair: 'AAA', mid: 1 });
+      pushB!({ type: 'demo.fx.quote', pair: 'BBB', mid: 2 });
+      await until('each holder to receive its own quote', () => quotesA.length > 0 && quotesB.length > 0);
+      expect(quotesA.map((q) => q.pair)).toEqual(['AAA']);
+      expect(quotesB.map((q) => q.pair)).toEqual(['BBB']);
+    } finally {
+      providerA.close();
+      providerB.close();
+      holderA.close();
+      holderB.close();
+    }
+  }, 30000);
+
   it('finds the peer\'s intents by context type', async () => {
     const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
     const viewChart = appIntents.find((a) => a.intent.name === 'ViewChart');

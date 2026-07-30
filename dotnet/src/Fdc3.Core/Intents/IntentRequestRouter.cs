@@ -580,8 +580,10 @@ public sealed class IntentRequestRouter(
             // would otherwise race the bookkeeping.
             if (router._resultChannels is { } channels && ChannelIdOf(payload) is { } channelId)
             {
-                channels.RecordAgentCreated(channelId, source.DesktopAgent);
-                channels.BindHolder(channelId, origin, originApp);
+                // The key rather than the id: two agents may mint the same id, and binding the holder
+                // by id alone is what used to attach it to whichever channel answered to that id last.
+                var key = channels.RecordAgentCreated(channelId, source.DesktopAgent);
+                channels.BindHolder(key, origin, originApp);
             }
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
         }
@@ -640,7 +642,11 @@ public sealed class IntentRequestRouter(
                         // resolve it back to the container app that created it.
                         if (result.Result.Channel is { } minted)
                         {
-                            _resultChannels?.BindHolder(minted.Id, session, originApp);
+                            // This branch is the CONTAINER's own raise, so the channel `IntentCatalog`
+                            // just minted is the container's by construction — which is what makes the
+                            // key reconstructible here rather than carried on the spec-shaped result.
+                            _resultChannels?.BindHolder(
+                                new ResultChannelKey(options.ContainerAgentName, minted.Id), session, originApp);
                         }
                         SendResult(session, requestUuid, result.Result);
                     }

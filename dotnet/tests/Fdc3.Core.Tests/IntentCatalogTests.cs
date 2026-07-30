@@ -80,15 +80,17 @@ public sealed class IntentCatalogTests
     {
         public readonly List<(string AppId, string InstanceId, string BusChannelId, string? ContextType)> Minted = [];
 
-        public Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType)
+        public MintedResultChannel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType)
         {
             Minted.Add((appId, instanceId, busChannelId, contextType));
-            return Fdc3Channel.PrivateChannel("pc-test");
+            return new MintedResultChannel(
+                Fdc3Channel.PrivateChannel("pc-test"),
+                new ResultChannelKey(TestOptions.Default.ContainerAgentName, "pc-test"));
         }
 
-        public void RecordAgentCreated(string channelId, string creatorAgent) { }
-        public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp) { }
-        public void BindContainerHolder(string channelId, AppIdentifier? holderApp) { }
+        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent) => new(creatorAgent, channelId);
+        public void BindHolder(ResultChannelKey key, AgentSession holder, AppIdentifier? holderApp) { }
+        public void BindContainerHolder(ResultChannelKey key, AppIdentifier? holderApp) { }
         public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request) => RemoteChannelEventAck.Ok();
         public bool Route(AgentSession from, BridgingFrame frame) => false;
         public void DropSession(AgentSession session) { }

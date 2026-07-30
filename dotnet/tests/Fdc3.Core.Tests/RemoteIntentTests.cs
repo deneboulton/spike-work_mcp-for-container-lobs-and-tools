@@ -30,13 +30,20 @@ public sealed class RemoteIntentTests
     private sealed class RecordingResultChannels : IResultChannelRegistry
     {
         public readonly List<(string ChannelId, string Creator)> Created = [];
-        public readonly List<(string ChannelId, string? HolderApp)> ContainerHolders = [];
+        public readonly List<(string ChannelId, string Creator, string? HolderApp)> ContainerHolders = [];
 
-        public Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType) =>
-            Fdc3Channel.PrivateChannel("pc-unused");
-        public void RecordAgentCreated(string channelId, string creatorAgent) => Created.Add((channelId, creatorAgent));
-        public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp) { }
-        public void BindContainerHolder(string channelId, AppIdentifier? holderApp) => ContainerHolders.Add((channelId, holderApp?.AppId));
+        public MintedResultChannel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType) =>
+            new(Fdc3Channel.PrivateChannel("pc-unused"), new ResultChannelKey(TestOptions.Default.ContainerAgentName, "pc-unused"));
+        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent)
+        {
+            Created.Add((channelId, creatorAgent));
+            return new ResultChannelKey(creatorAgent, channelId);
+        }
+        public void BindHolder(ResultChannelKey key, AgentSession holder, AppIdentifier? holderApp) { }
+        // Recorded as the PAIR: the gateway binding the container against the creator the response
+        // named is the fact this fake exists to pin, and an id-only record could not see it change.
+        public void BindContainerHolder(ResultChannelKey key, AppIdentifier? holderApp) =>
+            ContainerHolders.Add((key.ChannelId, key.CreatorAgent, holderApp?.AppId));
         public bool Route(AgentSession from, BridgingFrame frame) => false;
         public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request) => RemoteChannelEventAck.Ok();
         public void DropSession(AgentSession session) { }
@@ -480,7 +487,7 @@ public sealed class RemoteIntentTests
         var response = await pending;
         Assert.Equal("pc-remote-1", response.Result!.Channel!.Id);
         Assert.Equal(("pc-remote-1", "zenith"), Assert.Single(h.Channels.Created));
-        Assert.Equal(("pc-remote-1", "fx-trader"), Assert.Single(h.Channels.ContainerHolders));
+        Assert.Equal(("pc-remote-1", "zenith", "fx-trader"), Assert.Single(h.Channels.ContainerHolders));
     }
 
     [Fact]
