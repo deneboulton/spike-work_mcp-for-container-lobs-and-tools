@@ -716,14 +716,42 @@ depends on a bridging message shape. The spec is vendored at `spec/fdc3/v2.2.3/`
   lifecycle working rather than a stream that merely carried data.
   *(Deliberately not modelled: `eventListenerAdded`/`Removed`, which only let a DA suppress events
   nobody listens for — this bridge always forwards. Reversible without a wire change.)*
-- [ ] **A remote agent's result channel is not consumable by a container app.** The last of the
-  four directions. The `channel` arm crosses `platform/fdc3/remote` with golden parity and the
-  bridge records the creating agent, but settling a desk's `getResult()` with a real
-  `PrivateChannel` needs the kernel's interop broker to **front it with a proxy channel** — the
-  same shape of work its proxy *intent listener* already does for the Context arm (Stage 5 batch
-  3d). Left undone rather than half-done because it is OpenFin-only and unprovable headlessly, so
-  it needs a live container run to mean anything. The other three directions (container→remote,
-  remote→remote, container→container) work.
+- [x] **A remote agent's result channel is consumable by a container app** (done 2026-07-30,
+  live-verified — **all four directions now work**). The kernel fronts the remote channel with a
+  PrivateChannel it mints on its own broker, which is the same trick its proxy *intent listener*
+  plays for the Context arm: OpenFin settles a desk's `getResult()` from something local, so give
+  it something local.
+  The missing piece was not the arm but the **traffic**. `platform/fdc3/remote` carried only the
+  three intent messages, so the bridge had no way to deliver a remote channel's broadcasts inward
+  or carry the holder's lifecycle outward. That leg is ours to shape — the socket side must use the
+  spec's frames because channel messaging is fully specified, whereas this link has no counterpart
+  to conform to — so it is a new message set on our own link with golden parity both ways. It also
+  **answers**, which the socket side cannot: a "Request only" exchange has nowhere to put a
+  refusal, and the kernel needs to learn the bridge has stopped tracking a channel so it can
+  retire the proxy.
+  Correlation is keyed on **(creating desktopAgent, channelId)**, not the id alone: FDC3 requires
+  ids unique only within the minting agent, while agent names are minted by the bridge and unique
+  desktop-wide, so the pair is unique where the id is not. The delimiter is safe rather than merely
+  unlikely — `AgentNames.Sanitize` cannot admit a colon.
+  **Two pre-existing defects had to be fixed for this to work at all.** The bridge relayed every
+  broadcast "to the creator" *including one arriving from the creator*, so a remote creator's
+  stream was echoed at itself and reached no holder — which the spec explicitly forbids, and which
+  means the remote→remote direction had been ✅ on unit evidence that never exercised a creator
+  broadcast. And the container-origin relay never recorded the creating agent, so even the id was
+  unroutable.
+  404 xunit + 1 skipped / 250 vitest + 18 skipped, 0 warnings, typecheck clean.
+  **Live under a real container** (kernel topology, bridge on the IAB, `fx-trader` over CDP, a real
+  external agent fronting the stream): discovery returned `zenith-charts@zenith`, the resolution
+  carried the real remote instance, and `getResult()` returned **a real PrivateChannel of type
+  `private`** where it previously returned nothing — six `demo.fx.quote` contexts arrived, and
+  unsubscribing stopped the producer. The remote producer logged *LISTENER ARRIVED* and *PRODUCER
+  STOPPED*, so the demand contract round-tripped across both dialects rather than the stream merely
+  existing. Teardown was proven by **killing the agent mid-stream**: the bridge dropped to zero
+  agents and the desk's own `onDisconnect` fired. Note the desk sees the **proxy's** id, not the
+  remote channel's — the mapping is bridge-side, exactly as the spec's retention rule requires.
+  *(Known residual: the bridge's own channel table is keyed on the id alone, because an inbound
+  socket frame carries nothing else, so two agents minting the same id collide there. The container
+  leg is immune. No spec field exists to carry the agent without breaking conformance.)*
 
 ### Conformance defects found by batch 4b (both fixed)
 
