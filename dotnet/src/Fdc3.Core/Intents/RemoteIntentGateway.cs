@@ -253,8 +253,8 @@ public sealed class RemoteIntentGateway(
         // holder that takes the channel and listens immediately would otherwise race the bookkeeping.
         if (response.Result?.Channel is { } channel && resultChannels is not null)
         {
-            resultChannels.RecordAgentCreated(channel.Id, response.Source?.DesktopAgent ?? targetAgent);
-            resultChannels.BindContainerHolder(channel.Id, request.Source);
+            var key = resultChannels.RecordAgentCreated(channel.Id, response.Source?.DesktopAgent ?? targetAgent);
+            resultChannels.BindContainerHolder(key, request.Source);
         }
         return response;
     }

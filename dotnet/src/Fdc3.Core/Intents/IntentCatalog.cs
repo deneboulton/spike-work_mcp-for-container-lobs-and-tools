@@ -295,8 +295,12 @@ public sealed class IntentCatalog(
     {
         if (channel is not null && resultChannels is not null)
         {
+            // Only the Channel travels back: the key is reconstructible by the one caller that needs
+            // it (the raise's holder binding) as (ContainerAgentName, id), because a channel this
+            // branch minted is by construction the container's. Threading it through IntentResult
+            // would put bridge bookkeeping on a spec-shaped wire type.
             return IntentResult.FromChannel(
-                resultChannels.MintForContainerApp(appId, instanceId, channel.BusChannelId, channel.ContextType));
+                resultChannels.MintForContainerApp(appId, instanceId, channel.BusChannelId, channel.ContextType).Channel);
         }
         if (channel is not null)
         {

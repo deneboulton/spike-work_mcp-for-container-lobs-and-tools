@@ -966,6 +966,29 @@ deterministically — the last driven off the registry's *level* rather than a l
 missed notification cannot strand a channel on a dead instance. The table is in
 docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
 
+**A channel is identified by its creator and its id, and the sender supplies the half the frame
+cannot.** `Channel` is `{ id, type }` with no owner field, so the obvious table key is the id — and
+it is wrong, because FDC3 scopes id uniqueness to the *minting agent*. Two agents choosing
+`quotes-1` are both conforming, and an id-keyed table let the second silently destroy the first:
+no misbehaviour by anyone, and the first creator's holders left addressing a channel the bridge
+believed belonged to somebody else. Agent names are the bridge's own and unique desktop-wide, so
+the pair is unique exactly where the id is not.
+
+The interesting part is where the missing half comes from, since a socket frame carries only the
+id: **the sender's own identity**, and the two entitled parties supply it in different ways. A
+creator names its channel exactly, because its assigned name *is* the first half of the key. A
+holder cannot — it knows an id another agent minted — but it can only have been handed channels it
+holds, so the search is over its own holdings and an id it does not hold is simply not found. Which
+means "which channel is this?" and "may you touch it?" are answered by the same lookup, and that is
+deliberate: a standing check that is a separate step is one some path can skip, as the bug below
+shows.
+
+What this cannot fix is a holder handed the same id by two creators: it has one id and no field to
+say whose, so it could not express the distinction even if the bridge tracked it perfectly. That
+ambiguity is the standard's, and it is refused rather than guessed — picking one would drive a
+stranger's producer half the time. The container leg does not have the problem at all, because
+`fdc3.remote.channelEvent` is our own shape and carries `desktopAgent`: the field bridging lacks.
+
 **Standing is checked once, for every frame, before any of them has an effect.** The per-raise
 `pc-<32 hex>` id exists so that knowing an id is not being given the channel, and exactly two
 parties may send on one: its creator, streaming outward, and a holder it was handed to. That check

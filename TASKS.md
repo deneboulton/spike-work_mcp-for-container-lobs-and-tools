@@ -818,6 +818,37 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **The result-channel table is keyed on the (creating agent, id) pair** (done 2026-07-30,
+  live-verified). `Channel` is `{id, type}` with no owner field, so the obvious table key is the id
+  — and it is wrong, because FDC3 scopes id uniqueness to the *minting agent*. Two agents choosing
+  `quotes-1` are both conforming, and the id-keyed table let the second **silently destroy the
+  first**: no misbehaviour by anyone, and the first creator's holders left addressing a channel the
+  bridge believed belonged to somebody else.
+  The interesting half is where the missing key half comes from, since a socket frame carries only
+  the id: **the sender's own identity**, supplied differently by the two entitled parties. A creator
+  names its channel exactly, its assigned name being the first half of the key. A holder cannot — it
+  knows an id another agent minted — but it can only have been handed channels it holds, so the
+  search is over its own holdings. Which makes "which channel is this?" and "may you touch it?" the
+  same lookup, subsuming the standing gate added the day before; a check that is a separate step is
+  one some path can skip, which is exactly how that bug happened.
+  The API change is the part that makes it stick: `MintForContainerApp` and `RecordAgentCreated`
+  return a `ResultChannelKey`, and the `BindHolder`/`BindContainerHolder` overloads take it, so
+  binding a holder "to whichever channel currently answers to that id" is no longer expressible.
+  The compiler found all five call sites.
+  **Residual, and it is the standard's rather than ours:** a holder handed the same id by two
+  creators can address neither — one id, no field to say whose, and it could not express the
+  distinction even if the bridge tracked it perfectly. Refused rather than guessed, since picking
+  one would drive a stranger's producer half the time. The container leg is immune throughout:
+  `fdc3.remote.channelEvent` is our own shape and carries `desktopAgent`, the field bridging lacks.
+  424 xunit + 0 skipped (was 422) / 252 vitest, 0 warnings. **Mutation-checked at both levels:**
+  reintroducing last-writer-wins turns exactly the two new unit tests red, and — rebuilt and re-run
+  against a real bridge — the new live test too, which is what stops it being decoration.
+  **Live:** four agents, two creators minting the identical id and two separate holders; each
+  creator sees exactly its own holder's demand edge and each holder receives only its own quotes.
+  Stable across four consecutive runs. 31 `fdc3-agent` + 103 `kernel` green.
+  Docs: FDC3-WIRE-SPEC §3.4 (providers told they need not coordinate ids, holders told the one case
+  to avoid), FDC3-COVERAGE, CAPABILITIES (the "keyed on the id alone" gap is now the design),
+  ARCHITECTURE.
 - [x] **A stranger could inject channel traffic into someone else's result channel** (done
   2026-07-30, live-verified). Found by auditing the open items against `docs/FDC3-WIRE-SPEC.md`,
   which is the useful part of the story: the doc **already promised** the correct behaviour —
@@ -976,13 +1007,17 @@ first item is the largest genuinely-decided piece of work. Note the standing dis
 about the container is not proven by unit tests, so anything touching intent delivery, `getResult()`
 or channels needs the live OpenFin run.*
 
-- [ ] **The bridge's result-channel table is keyed on channel id alone.** Two agents that mint the
-  same PrivateChannel id collide, last writer winning. FDC3 requires ids unique only *within* the
-  minting agent, so this is reachable without anyone misbehaving. The container leg is immune (it
-  keys on the `(desktopAgent, channelId)` pair), but an inbound **socket** frame carries no agent
-  field, and there is none to add without breaking conformance — so the fix is bridge-side: resolve
-  the sending session to its assigned name and key on the pair everywhere, rather than trusting the
-  frame to say.
+- [ ] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
+  agent.** Noticed while live-verifying the result-channel keying, and recorded rather than fixed
+  because it is a different test's design. The bridge answers `NoAppsFound` only when there are **no
+  candidates AND no failed peers**; any other connected agent that does not answer a fan-out becomes
+  an `errorSource`, which turns the same request into a success-with-empty-apps. The reference agent
+  in **client mode ignores forwarded requests entirely** (`agent.ts`, the `else if (type &&
+  this.opts.provides)` branch), so every client-mode agent connected by a concurrently running test
+  file is exactly such a peer. It passes today — verified stable across four consecutive runs with
+  the new four-agent test present — but it passes because of timing, not because of a barrier. Fix
+  by asserting on what makes the claim (no candidates for that intent) rather than on a literal that
+  encodes an assumption about the rest of the desktop.
 - [ ] **Two claims in `docs/FDC3-WIRE-SPEC.md` are inferred, not observed.** Both were flagged
   rather than smuggled in, and both would be settled by one live frame capture: the **timestamp
   serialisation format** (stated as ISO 8601 extended with an explicit `+00:00` offset — that

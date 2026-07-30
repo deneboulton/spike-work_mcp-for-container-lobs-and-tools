@@ -1217,6 +1217,16 @@ Facts about the channels this bridge hands you:
   before it has any effect, and in particular is **never relayed to the creator**, so an id you
   learned by other means buys you nothing. The drop is silent: these are "Request only"
   exchanges, so there is no frame to refuse on. It is logged bridge-side.
+- **Two agents may safely mint the same id.** The bridge tracks a channel by *(creating agent,
+  id)*, not by id alone, which matches the standard's own scope — a channel id need only be
+  unique within the agent that mints it. So if you front apps and mint your own ids, you do not
+  need to coordinate with other agents, and another agent's `quotes-1` will never displace yours.
+  **The one case you must avoid** is on the *receiving* side: if you hold two channels with the
+  same id from two different agents, your `PrivateChannel.*` frames for that id are **refused**,
+  because a frame carries the id and nothing else and neither you nor the bridge can say which one
+  you meant. It is a limitation of `Channel` being `{id, type}` with no owner field. If you hold
+  channels from multiple agents, key your own bookkeeping on *(desktopAgent of the resolution's
+  source, channel id)* and disconnect one before accepting a second of the same id.
 
 ### 3.5 The channel arm: the four `PrivateChannel.*` frames
 

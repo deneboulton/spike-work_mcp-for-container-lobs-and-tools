@@ -72,6 +72,33 @@ namespace Fdc3.Core.Intents;
 // including the resource cache. Recorded in docs/FDC3-COVERAGE.md.
 // ============================================================================
 
+/// <summary>
+/// What identifies one result channel: the agent that created it, plus the id that agent minted.
+///
+/// **The id alone is not enough, and the standard says so.** FDC3 requires a channel id to be
+/// unique only *within* the agent that mints it — `Channel` is `{ id, type }` with
+/// `additionalProperties: false`, so there is nowhere on the wire to carry an owner, and nothing
+/// stops two agents choosing `quotes-1`. Keying the bridge's table on the id alone therefore let the
+/// second agent's channel **silently destroy the first's**, with no misbehaviour by anyone: the
+/// entry was overwritten, and the first creator's holders were left addressing a channel the bridge
+/// now believed belonged to somebody else.
+///
+/// Agent names, by contrast, are minted by the bridge and unique desktop-wide, so the pair is unique
+/// exactly where the id is not. A record struct rather than a delimited string because the
+/// dictionary is ours: there is no delimiter to get wrong and no name that could smuggle one in.
+/// </summary>
+/// <param name="CreatorAgent">The bridge-assigned name of the creating agent — or
+/// <see cref="Fdc3BridgeOptions.ContainerAgentName"/> for a channel the container minted, that name
+/// being permanently reserved.</param>
+public readonly record struct ResultChannelKey(string CreatorAgent, string ChannelId);
+
+/// <summary>
+/// A freshly minted container result channel: the <see cref="Fdc3Channel"/> to answer a raise with,
+/// and the key to bind its holder against. Returned as a pair so a caller cannot bind by id — the
+/// mistake that made same-id channels collide in the first place.
+/// </summary>
+public readonly record struct MintedResultChannel(Fdc3Channel Channel, ResultChannelKey Key);
+
 /// <summary>Who created a result channel, and therefore where its traffic is addressed.</summary>
 public abstract record ResultChannelCreator
 {
@@ -102,22 +129,26 @@ public interface IResultChannelRegistry : IDisposable
     /// of the same stream are genuinely private to each other — one holder's <c>disconnect</c> can
     /// never tear down another's, which a shared id would make unavoidable.
     /// </summary>
-    Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType);
+    MintedResultChannel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType);
 
     /// <summary>
     /// Record a channel that a REMOTE agent's handler created, seen on a result this bridge is
     /// relaying. Called before the result reaches the holder, so the first frame the holder sends
-    /// back already resolves.
+    /// back already resolves. Returns the key to bind that holder against.
     /// </summary>
-    void RecordAgentCreated(string channelId, string creatorAgent);
+    ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent);
 
     /// <summary>
     /// Note that <paramref name="holder"/> has been handed this channel as an intent result — the
     /// spec's "MUST be tracked against the private channel's id". <paramref name="holderApp"/> is
     /// the receiving app when the raise disclosed one (<c>meta.source</c>), used as the
     /// <c>destination</c> on repeated messages.
+    ///
+    /// Takes the <see cref="ResultChannelKey"/> the mint or record returned rather than a bare id,
+    /// so a holder cannot be bound to "whichever channel currently answers to that id" — the shape
+    /// of the collision this key exists to end.
     /// </summary>
-    void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp);
+    void BindHolder(ResultChannelKey key, AgentSession holder, AppIdentifier? holderApp);
 
     /// <summary>
     /// The same, for the CONTAINER as holder — a container app that raised at a remote agent and
@@ -125,7 +156,7 @@ public interface IResultChannelRegistry : IDisposable
     /// container holder per channel; <paramref name="holderApp"/> is the raising app, used as the
     /// <c>destination</c> on frames repeated to the creating agent.
     /// </summary>
-    void BindContainerHolder(string channelId, AppIdentifier? holderApp);
+    void BindContainerHolder(ResultChannelKey key, AppIdentifier? holderApp);
 
     /// <summary>
     /// Route one PrivateChannel frame that arrived on <paramref name="from"/>'s socket. Returns
@@ -165,10 +196,13 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
 
     private sealed class Entry
     {
-        public required string ChannelId { get; init; }
+        public required ResultChannelKey Key { get; init; }
         public required ResultChannelCreator Creator { get; init; }
         public readonly Dictionary<string, Holder> Holders = new(StringComparer.Ordinal);
         public readonly Lock Gate = new();
+
+        /// <summary>The id as it travels on the wire — the half of the key a frame can carry.</summary>
+        public string ChannelId => Key.ChannelId;
     }
 
     /// <summary>
@@ -185,7 +219,7 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
     private readonly TimeProvider _time;
     private readonly ILogger _log;
 
-    private readonly ConcurrentDictionary<string, Entry> _channels = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ResultChannelKey, Entry> _channels = new();
     /// <summary>One bus subscription per app channel, shared by every result channel minted over it.</summary>
     private readonly ConcurrentDictionary<string, IDisposable> _busSubscriptions = new(StringComparer.Ordinal);
     // Named delegate: an inline lambda could never be detached, leaving this object rooted by the
@@ -210,50 +244,55 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
 
     // --- minting and binding -------------------------------------------------
 
-    public Fdc3Channel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType)
+    public MintedResultChannel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType)
     {
         // `pc-` + a GUID: opaque to the holder by design. The app's own channel id is internal
         // addressing, and handing it out would let one consumer guess (and disconnect) another's.
-        var channelId = $"pc-{Guid.NewGuid():n}";
-        _channels[channelId] = new Entry
+        var key = new ResultChannelKey(_options.ContainerAgentName, $"pc-{Guid.NewGuid():n}");
+        _channels[key] = new Entry
         {
-            ChannelId = channelId,
+            Key = key,
             Creator = new ResultChannelCreator.ContainerApp(appId, instanceId, busChannelId, contextType),
         };
         EnsureBusSubscription(busChannelId);
         _log.LogInformation("fdc3 minted result channel {Channel} for {App} over channel `{BusChannel}`",
-            channelId, appId, busChannelId);
-        return Fdc3Channel.PrivateChannel(channelId);
+            key.ChannelId, appId, busChannelId);
+        return new MintedResultChannel(Fdc3Channel.PrivateChannel(key.ChannelId), key);
     }
 
-    public void RecordAgentCreated(string channelId, string creatorAgent)
+    public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent)
     {
-        _channels[channelId] = new Entry
+        // Two agents may legitimately mint the same id, so this is an add against the PAIR: a second
+        // creator gets its own entry rather than overwriting the first's. Same creator, same id is
+        // still a replacement — that is one agent reusing its own id, which only it can resolve.
+        var key = new ResultChannelKey(creatorAgent, channelId);
+        _channels[key] = new Entry
         {
-            ChannelId = channelId,
+            Key = key,
             Creator = new ResultChannelCreator.Agent(creatorAgent),
         };
         _log.LogInformation("fdc3 tracking result channel {Channel} created by agent `{Agent}`", channelId, creatorAgent);
+        return key;
     }
 
-    public void BindHolder(string channelId, AgentSession holder, AppIdentifier? holderApp)
+    public void BindHolder(ResultChannelKey key, AgentSession holder, AppIdentifier? holderApp)
     {
-        if (!_channels.TryGetValue(channelId, out var entry)) return;
+        if (!_channels.TryGetValue(key, out var entry)) return;
         lock (entry.Gate)
         {
             entry.Holders[holder.SessionId] = new Holder { Session = holder, App = holderApp };
         }
     }
 
-    public void BindContainerHolder(string channelId, AppIdentifier? holderApp)
+    public void BindContainerHolder(ResultChannelKey key, AppIdentifier? holderApp)
     {
-        if (!_channels.TryGetValue(channelId, out var entry)) return;
+        if (!_channels.TryGetValue(key, out var entry)) return;
         lock (entry.Gate)
         {
             entry.Holders[ContainerHolderKey] = new Holder { Session = null, App = holderApp };
         }
         _log.LogInformation("fdc3 result channel {Channel} is now held by the container ({App})",
-            channelId, holderApp?.AppId ?? "unattributed");
+            key.ChannelId, holderApp?.AppId ?? "unattributed");
     }
 
     // --- routing -------------------------------------------------------------
@@ -263,38 +302,9 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         // Everything is read out of the frame synchronously: its JsonDocument dies when the
         // delivering method returns, and a context we repeat outlives that.
         var channelId = ChannelIdOf(frame);
-        if (channelId is null || !_channels.TryGetValue(channelId, out var entry))
-        {
-            _log.LogDebug("fdc3 dropping `{Type}` for unknown result channel `{Channel}` from session {Session}",
-                frame.Type, channelId ?? "<none>", from.SessionId);
-            return false;
-        }
-
-        // STANDING, checked once for every frame type and BEFORE any of them has an effect.
-        //
-        // Exactly two parties have standing on a result channel: its CREATOR (streaming outward) and
-        // a HOLDER (listening, unsubscribing, disconnecting, or broadcasting inward). Anyone else
-        // knows an id and nothing more, and knowing an id is not being given the channel — which is
-        // the entire privacy property a per-raise `pc-<32 hex>` exists to provide.
-        //
-        // This gate used to live inside SetDemand only, which refused the DEMAND but left the frame
-        // to be relayed to the creator on the very next line — so any connected agent that learned
-        // an id could inject lifecycle events into someone else's channel, correctly stamped by the
-        // bridge with its own identity. The demand half was refused and the visible half was not,
-        // which is the worst of both: no effect on the stream, full effect on the creator's handlers.
-        //
-        // Refusing is also what makes the two planes agree. The container leg
-        // (RouteFromContainer) has always refused an event naming an agent that did not create the
-        // channel, because our own link has somewhere to put a refusal; this one has nowhere — every
-        // PrivateChannel exchange is "Request only" — so the refusal is a log line and a dropped
-        // frame. Silent to the sender by necessity, not by choice.
-        if (!IsCreator(entry, from) && !Holds(entry, from.SessionId))
-        {
-            _log.LogWarning(
-                "fdc3 agent `{Agent}` sent `{Type}` for result channel {Channel} it neither created nor holds; dropped",
-                AgentLabel(from), frame.Type, channelId);
-            return false;
-        }
+        if (channelId is null) return false;
+        var entry = Resolve(from, channelId, frame.Type);
+        if (entry is null) return false;
 
         switch (frame.Type)
         {
@@ -356,21 +366,30 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         {
             return RemoteChannelEventAck.Refused($"'{request.Event}' is not a PrivateChannel holder event");
         }
-        if (!_channels.TryGetValue(request.ChannelId, out var entry))
+        // The pair lookup the spec's own frames cannot make. `fdc3.remote.channelEvent` is OUR shape,
+        // so it carries `desktopAgent` — precisely the field bridging lacks — and this leg addresses
+        // a channel exactly rather than searching for it.
+        if (!_channels.TryGetValue(new ResultChannelKey(request.DesktopAgent, request.ChannelId), out var entry))
         {
             // Answering rather than dropping is the whole point of owning this leg's shape: the
             // kernel retires its proxy channel instead of feeding a desk a stream nobody produces.
+            // The two misses are told apart for the operator's sake — an id nobody minted is a stale
+            // proxy, while an id minted by somebody ELSE is a routing mistake worth a warning.
+            if (_channels.Values.Any(e => e.ChannelId == request.ChannelId))
+            {
+                _log.LogWarning("fdc3 container `{Event}` named agent `{Agent}` for result channel {Channel}, which it did not create",
+                    request.Event, request.DesktopAgent, request.ChannelId);
+                return RemoteChannelEventAck.Refused($"agent '{request.DesktopAgent}' did not create '{request.ChannelId}'");
+            }
             _log.LogDebug("fdc3 container `{Event}` for unknown result channel `{Channel}`", request.Event, request.ChannelId);
             return RemoteChannelEventAck.Refused($"no result channel '{request.ChannelId}' is tracked");
         }
-        // The pair check the spec's own frames cannot make. A channel id is minted by the creating
-        // agent, so it is unique only within that agent; naming the agent lets a frame for someone
-        // else's channel of the same id be refused rather than routed to the wrong producer.
-        if (entry.Creator is not ResultChannelCreator.Agent creator
-            || !string.Equals(creator.DesktopAgent, request.DesktopAgent, StringComparison.Ordinal))
+        if (entry.Creator is not ResultChannelCreator.Agent)
         {
-            _log.LogWarning("fdc3 container `{Event}` named agent `{Agent}` for result channel {Channel}, which it did not create",
-                request.Event, request.DesktopAgent, request.ChannelId);
+            // A container-created channel reached by the container leg: the kernel's own broker owns
+            // that handover natively and the bridge is not in the path at all.
+            _log.LogWarning("fdc3 container `{Event}` for result channel {Channel}, which the container itself created",
+                request.Event, request.ChannelId);
             return RemoteChannelEventAck.Refused($"agent '{request.DesktopAgent}' did not create '{request.ChannelId}'");
         }
         lock (entry.Gate)
@@ -444,6 +463,67 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
                 Source = SourceOf(entry, holderKey, holderAgent),
             },
         });
+    }
+
+    // ------------------------------------------------------------------------
+    // RESOLUTION IS THE STANDING CHECK, not a step before it.
+    //
+    // A socket frame carries a channel ID and nothing else — `Channel` is `{ id, type }` with
+    // `additionalProperties: false`, and there is no spec field to add without breaking
+    // conformance. So the sender's own identity is the only other fact available, and it turns out
+    // to be sufficient, because the two parties entitled to send are addressable in two different
+    // ways:
+    //
+    //   THE CREATOR names the channel exactly. Its assigned agent name is the first half of the
+    //   key, so (name, id) is a direct lookup and no scan is needed.
+    //
+    //   A HOLDER cannot name it — it knows an id a DIFFERENT agent minted. But it can only have
+    //   been handed channels it holds, so the search is over its own holdings, and an id it does
+    //   not hold simply is not found.
+    //
+    // Which means "which channel is this?" and "may you touch it?" are answered by the SAME
+    // lookup. That is deliberate: the previous shape resolved first and checked standing second,
+    // and a check that is a separate step is a check some path can skip — as one did.
+    //
+    // THE RESIDUAL, AND WHY IT IS NOT FIXABLE HERE. A holder that has been handed the same id by
+    // two different creators cannot address either: it has one id and no field to say whose. The
+    // ambiguity is the STANDARD's, not ours — the holder could not express the distinction even if
+    // this bridge tracked it perfectly. It is refused rather than guessed, because picking one at
+    // random would drive a stranger's producer half the time. The container leg does not have this
+    // problem: `fdc3.remote.channelEvent` is our own shape and carries `desktopAgent` explicitly,
+    // which is exactly the field bridging lacks.
+    // ------------------------------------------------------------------------
+
+    /// <summary>
+    /// The channel one socket frame refers to, or null when the sender has no standing on any such
+    /// channel. Refusals are logged rather than answered: every PrivateChannel exchange is
+    /// "Request only", so there is no frame to refuse on.
+    /// </summary>
+    private Entry? Resolve(AgentSession from, string channelId, string type)
+    {
+        if (from.AssignedName is { } name && _channels.TryGetValue(new ResultChannelKey(name, channelId), out var own))
+        {
+            return own;
+        }
+
+        var held = _channels.Values
+            .Where(e => e.ChannelId == channelId && Holds(e, from.SessionId))
+            .ToList();
+        switch (held.Count)
+        {
+            case 1:
+                return held[0];
+            case 0:
+                _log.LogWarning(
+                    "fdc3 agent `{Agent}` sent `{Type}` for result channel {Channel} it neither created nor holds; dropped",
+                    AgentLabel(from), type, channelId);
+                return null;
+            default:
+                _log.LogWarning(
+                    "fdc3 agent `{Agent}` holds {Count} channels called {Channel}, minted by different agents, so `{Type}` cannot be attributed; dropped",
+                    AgentLabel(from), held.Count, channelId, type);
+                return null;
+        }
     }
 
     /// <summary>
@@ -733,7 +813,7 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
     /// </summary>
     private void CloseChannel(Entry entry, string reason, bool notifyHolders)
     {
-        if (!_channels.TryRemove(entry.ChannelId, out _)) return;
+        if (!_channels.TryRemove(entry.Key, out _)) return;
         List<Holder> holders;
         bool hadDemand;
         lock (entry.Gate)
