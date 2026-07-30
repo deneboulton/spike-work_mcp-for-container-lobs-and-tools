@@ -634,6 +634,40 @@ is a **bridge-side cache invalidated on `connectedAgentsUpdate`, behind the same
 protocol extension**. That seam is deliberately swappable; the reasoning is loud in
 `IntentRequestRouter`'s header and in [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md).
 
+### The routing key is `meta.destination`, and the fan-out is only the `else` arm
+
+The fan-out above is one of **two** branches the spec gives the bridge, and for a long while it was
+the only one implemented. `agent-bridging/spec.md:887` decides between them on a single field: *"if
+the message includes a `meta.destination` field, forward it to the specified destination agent,
+annotate the request as requiring only a response from the specified agent"*, **else** *"forward it
+to all other Desktop Agents"*. We routed a raise from `payload.app.desktopAgent` and never read
+`destination` at all.
+
+That went unnoticed because the two agree for a conformant raise — `:531` makes the sending agent
+copy its `app` argument into `meta.destination`, so either field lands on the same agent — and
+because our own reference agent omitted the field entirely, which made it unable to detect a bridge
+that ignored it. (Fixing the reference agent to send it is the same move as making its payload
+schemas `.strict()`: an implementation that only ever sends the redundant copy is not evidence about
+the field that matters.) **Discovery** is where the branches genuinely part company:
+`findIntent`/`findIntentsByContext` have no `payload.app` at all, so `meta.destination` is the only
+way to express "ask just this agent", and fanning such a request out returns candidates from agents
+the caller deliberately excluded — while spending the caller's budget on them.
+
+Three calls worth recording. **Read `destination` first, fall back to `payload.app`** rather than
+requiring the spec's field: the fallback costs nothing and a client that sends only the payload
+target still routes correctly. **The container is an addressable agent**, so a destination naming
+`ContainerAgentName` means its registry and no peer — the exact mirror of naming a peer, which means
+that peer and not the registry. And an unconnected destination is **refused**
+(`ResolveError.DesktopAgentNotFound`, the same literal a pre-targeted raise already answers) rather
+than widened back to a fan-out, because silently answering a broader question than the one asked is
+the failure mode this whole item exists to remove.
+
+The one place the letter of the spec looks odd and is followed anyway: the single-destination branch
+carries **no source exclusion** — that clause lives only in the `else` arm — so an agent naming
+itself as its own destination is asked and answers about its own apps. It is useless but harmless,
+and refusing it would need an error member the closed 24-member vocabulary does not have. Inventing
+one is exactly what breaks agents that validate.
+
 ### A result type is a declaration, and absence is one too
 
 FDC3 lets a caller narrow discovery by what an intent hands BACK:

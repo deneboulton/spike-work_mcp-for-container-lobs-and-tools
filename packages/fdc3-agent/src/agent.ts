@@ -235,15 +235,31 @@ export class Fdc3Agent {
     });
   }
 
-  /** findIntent: the apps that can resolve one intent (optionally narrowed by a context). */
-  async findIntent(intent: string, context?: Context, resultType?: string): Promise<AppIntent> {
-    const payload = await this.request(IntentMessageTypes.findIntentRequest, { intent, context, resultType });
+  /**
+   * findIntent: the apps that can resolve one intent (optionally narrowed by a context).
+   *
+   * `desktopAgent` asks ONE agent instead of every connected one. Discovery has no `payload.app`, so
+   * `meta.destination` is the only place a target can be expressed — which makes this the exchange
+   * where the spec's single-destination branch (:887) is the whole difference between "who has this
+   * intent?" and "does THAT agent have it?". A bridge that fans a targeted request out answers a
+   * question the caller did not ask, and spends the caller's budget on agents it excluded.
+   */
+  async findIntent(intent: string, context?: Context, resultType?: string, desktopAgent?: string): Promise<AppIntent> {
+    const payload = await this.request(
+      IntentMessageTypes.findIntentRequest,
+      { intent, context, resultType },
+      desktopAgent ? { desktopAgent } : undefined,
+    );
     return FindIntentSuccessResponsePayloadSchema.parse(payload).appIntent;
   }
 
-  /** findIntentsByContext: every intent some app can resolve for the given context. */
-  async findIntentsByContext(context: Context, resultType?: string): Promise<AppIntent[]> {
-    const payload = await this.request(IntentMessageTypes.findIntentsByContextRequest, { context, resultType });
+  /** findIntentsByContext: every intent some app can resolve for the given context. `desktopAgent` narrows it to one agent, as in {@link findIntent}. */
+  async findIntentsByContext(context: Context, resultType?: string, desktopAgent?: string): Promise<AppIntent[]> {
+    const payload = await this.request(
+      IntentMessageTypes.findIntentsByContextRequest,
+      { context, resultType },
+      desktopAgent ? { desktopAgent } : undefined,
+    );
     return FindIntentsByContextSuccessResponsePayloadSchema.parse(payload).appIntents;
   }
 
@@ -289,7 +305,14 @@ export class Fdc3Agent {
         },
       });
 
-      this.send(IntentMessageTypes.raiseIntentRequest, { intent, context, app }, requestUuid);
+      // The target is copied into `meta.destination` per :531 — omitted when `app` names no agent,
+      // because the spec reads that as a local call and the bridge's fallback then agrees.
+      this.send(
+        IntentMessageTypes.raiseIntentRequest,
+        { intent, context, app },
+        requestUuid,
+        app.desktopAgent ? app : undefined,
+      );
     });
   }
 
@@ -409,7 +432,11 @@ export class Fdc3Agent {
     if (parsed.success) this.channelListeners.delete(parsed.data.channelId);
   }
 
-  private request(type: string, payload: Record<string, unknown>): Promise<unknown> {
+  private request(
+    type: string,
+    payload: Record<string, unknown>,
+    destination?: { desktopAgent: string },
+  ): Promise<unknown> {
     const requestUuid = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -428,7 +455,7 @@ export class Fdc3Agent {
           reject(new Fdc3BridgeError(fdc3Error, errorDetails));
         },
       });
-      this.send(type, payload, requestUuid);
+      this.send(type, payload, requestUuid, destination);
     });
   }
 
@@ -591,7 +618,25 @@ export class Fdc3Agent {
     );
   }
 
-  private send(type: string, payload: Record<string, unknown>, requestUuid: string): void {
+  /**
+   * `destination` is the bridge's ROUTING KEY, and setting it is the sending agent's job rather
+   * than the bridge's inference: *"If the FDC3 API call underlying the request message includes a
+   * target … it is the responsibility of the Desktop Agent to copy that argument into the
+   * `meta.destination` field of the message and to ensure that it includes a
+   * `meta.destination.desktopAgent` value"* (agent-bridging/spec.md:531).
+   *
+   * This agent used to omit it always, which is why it could not tell whether a bridge honoured it:
+   * a raise's `payload.app.desktopAgent` happens to carry the same name, so a bridge routing off the
+   * payload alone looked correct against us. An agent that only ever sends the redundant copy is not
+   * evidence about the field that matters — the same reason this package's payload schemas are
+   * `.strict()`.
+   */
+  private send(
+    type: string,
+    payload: Record<string, unknown>,
+    requestUuid: string,
+    destination?: AppIdentifier | { desktopAgent: string },
+  ): void {
     this.socket!.send(
       JSON.stringify({
         type,
@@ -601,6 +646,7 @@ export class Fdc3Agent {
           requestUuid,
           timestamp: new Date().toISOString(),
           source: AppIdentifierSchema.parse({ appId: this.opts.requestedName }),
+          ...(destination ? { destination: JSON.parse(JSON.stringify(destination)) as unknown } : {}),
         },
       }),
     );

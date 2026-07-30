@@ -637,7 +637,7 @@ peers that failed while others succeeded (see [5.4](#54-partial-fan-out-results)
 | `timestamp` | ISO 8601 | **required** | **required** | **required** | **required** | **required** |
 | `responseUuid` | string | — | — | **required** | **required** (bridge-minted) | **required** |
 | `source` | `AppIdentifier` \| `DesktopAgentIdentifier` | optional | **required**, bridge-stamped | — (do not send) | — (replaced by `sources`) | — |
-| `destination` | `BridgeParticipantIdentifier` | optional (**and ignored — see below**) | optional (set on repeated `PrivateChannel.broadcast`) | — | — | — |
+| `destination` | `BridgeParticipantIdentifier` | optional (**the routing key — see below**) | optional (set on repeated `PrivateChannel.broadcast`) | — | — | — |
 | `sources` | `DesktopAgentIdentifier[]` | — | — | — | optional | **absent by schema** |
 | `errorSources` | `DesktopAgentIdentifier[]` | — | — | — | optional | **required** |
 | `errorDetails` | error-literal[] | — | — | optional | optional | **required** |
@@ -661,21 +661,35 @@ raise returns, and becomes the `meta.destination` on frames repeated to you on t
 (`bridging/common.schema.json`), so an agent-only source is legitimate and not a malformation —
 it just means the bridge addresses you by agent alone.
 
-**`meta.destination` on your requests is currently ignored.** The standard asks a Desktop
-Agent to copy an API call's target into `meta.destination`:
+**`meta.destination` is the routing key — set it.** The standard asks a Desktop Agent to copy
+an API call's target into `meta.destination`:
 
 > "If the FDC3 API call underlying the request message includes a target … it is the
 > responsibility of the Desktop Agent to copy that argument into the `meta.destination` field
 > of the message and to ensure that it includes a `meta.destination.desktopAgent` value."
 > — `agent-bridging/spec.md`
 
-This bridge routes a `raiseIntentRequest` from **`payload.app.desktopAgent`**, not from
-`meta.destination`. Setting `meta.destination` is harmless and correct practice (it will
-matter if routing ever changes), but **it will not route your raise**: if
-`payload.app.desktopAgent` is absent or equals `openfin-container`, the raise goes to the
-container regardless of what `meta.destination` says. `findIntent` and
-`findIntentsByContext` are always fanned out to every other agent and never honour a
-destination.
+This bridge reads `meta.destination.desktopAgent` **first**, and falls back to
+`payload.app.desktopAgent` when the frame carries no destination. For a conformant
+`raiseIntentRequest` the two agree, so either spelling routes it; the fallback exists for
+clients that send only the payload target.
+
+Three consequences worth knowing:
+
+- **A destination naming a connected agent scopes the request to that agent alone.**
+  `findIntent` and `findIntentsByContext` are otherwise fanned out to every connected agent and
+  collated. With a destination, only the named agent is asked and `meta.sources` names only it.
+  Since discovery has no `payload.app`, this is the **only** way to target a discovery request.
+- **A destination naming `openfin-container` means the container's own apps and no peer** — the
+  container is an addressable agent like any other.
+- **A destination naming an agent that is not connected is refused**, with
+  `ResolveError.DesktopAgentNotFound`, rather than silently widened to everyone. Same literal as
+  a pre-targeted raise at an unknown agent.
+
+A `destination` that names an app but carries no `desktopAgent` reads as **absent**, and the
+request is answered locally. That is the standard's own reading of such a target — *"the Desktop
+Agent should assume that the call relates to a local application and does not need to send it to
+the bridge"* — applied to a frame that reached us anyway.
 
 **`meta.errorDetails` items are error *literals*, not messages.** See
 [5.1](#51-the-closed-24-member-error-union). The schema types them
@@ -753,9 +767,10 @@ Three request types, four response types. That is the whole of it.
 Exchange types are quoted from each `agent-bridging/ref/*.md` page's *"Message Exchange
 Type"* line.
 
-The bridge answers a request from two sources at once: the **container's own apps** (a live
-registry query) and **every other connected agent** (fanned out in parallel). Your one
-response is the collation of both.
+The bridge answers a discovery request from two sources at once: the **container's own apps** (a
+live registry query) and **every other connected agent** (fanned out in parallel). Your one
+response is the collation of both — unless you set `meta.destination`, which scopes the request to
+the one agent you name. See [2.2](#22-meta-fields-by-direction).
 
 ### 3.1 `findIntent`
 
@@ -893,6 +908,30 @@ sequenceDiagram
 Note what the diagram shows about the fan-out: **the bridge mints its own `requestUuid` for
 each peer leg.** Yours is never reused outbound, and the peers never see it.
 
+**Asking one agent instead of all of them.** Set `meta.destination.desktopAgent` and the request
+is put to that agent alone — the standard's single-destination branch (*"forward it to the
+specified destination agent, annotate the request as requiring only a response from the specified
+agent, await the response or the specified timeout"*). Discovery payloads have no `app` member, so
+this is the only way to scope a discovery request at all:
+
+```json
+{
+  "type": "findIntentRequest",
+  "payload": { "intent": "ViewChart" },
+  "meta": {
+    "requestUuid": "3f5a0f60-0a4b-4f6a-8f8a-2c2b6b1f9a10",
+    "timestamp": "2026-07-30T09:16:10.9820000+00:00",
+    "destination": { "desktopAgent": "zenith" }
+  }
+}
+```
+
+What changes: `meta.sources` names only that agent; no other agent is asked, so no other agent
+can contribute candidates or spend your budget. Naming `openfin-container` scopes it to the
+container's own apps. Naming an agent that is not connected is refused with
+`ResolveError.DesktopAgentNotFound` — it is **not** widened back to a fan-out, so a stale agent
+name gives you an answer rather than a silently broader one.
+
 ### 3.2 `findIntentsByContext`
 
 Payload schema `api/findIntentsByContextRequest.schema.json#/$defs/FindIntentsByContextRequestPayload`,
@@ -953,6 +992,10 @@ Differences from `findIntent` that will surprise you:
   returned with an empty `apps` array — the array form agrees with `findIntent`'s
   "no candidates ⇒ not an answer".
 
+`meta.destination` works exactly as it does on `findIntent` — see
+[3.1](#31-findintent) — including the `DesktopAgentNotFound` refusal for an agent that is not
+connected.
+
 ### 3.3 `raiseIntent`: the two-phase exchange
 
 This is the only exchange where **one request produces two responses**.
@@ -999,12 +1042,13 @@ instance of the target application'"*.
 |---|---|---|---|
 | `payload.intent` | string | ✔ | |
 | `payload.context` | `Context` | ✔ | Must be an object with a string `type`. Validated — see below. |
-| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. `desktopAgent` decides where it goes. |
+| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. |
 | `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | ✕ | Advisory, except that its `appId`/`instanceId` become your identity as a result-channel holder. |
 
-**Where your raise goes**, decided from `payload.app.desktopAgent`:
+**Where your raise goes**, decided from `meta.destination.desktopAgent` when you set one and from
+`payload.app.desktopAgent` otherwise. The table reads on whichever applied:
 
-| `payload.app.desktopAgent` | Destination |
+| The deciding `desktopAgent` | Destination |
 |---|---|
 | absent, or `openfin-container` | The **container's** apps — the same handler an MCP `tools/call` reaches |
 | the name of another connected agent | **Forwarded** down that agent's socket; its two phases are relayed straight back to you |
@@ -1490,7 +1534,7 @@ does not). It **emits** twelve. Everything the bridge sends you is in this table
 | `NoAppsFound` | `findIntentResponse`; `raiseIntentResponse` | Discovery found **no candidates and no failed peers**. On a raise: the intent is registered by no container app at all. |
 | `TargetAppUnavailable` | `raiseIntentResponse` | The named app does not resolve that intent, is neither running nor launchable, **or** you targeted **your own** agent name (an agent cannot raise at itself through the bridge). |
 | `TargetInstanceUnavailable` | `raiseIntentResponse` | The target instance vanished mid-flight, **before** resolution could be answered. |
-| `DesktopAgentNotFound` | `raiseIntentResponse` | `payload.app.desktopAgent` names no currently connected agent. Includes the case where that agent disconnected between your `findIntent` and your raise. |
+| `DesktopAgentNotFound` | `raiseIntentResponse`; `findIntentResponse` / `findIntentsByContextResponse` | The deciding `desktopAgent` (`meta.destination` first, then `payload.app` on a raise) names no currently connected agent. Includes the case where that agent disconnected between your `findIntent` and your raise, and a discovery request targeted with `meta.destination` at an agent that has gone. |
 | `MalformedContext` | `raiseIntentResponse` | Either context gate failed — the standard context schema its `type` names, or the target app's registered input schema. **The two are wire-indistinguishable.** |
 | `IntentDeliveryFailed` | `raiseIntentResponse` | Delivery began and did not complete: no handler took it; a timeout **before** resolution; the target agent's outbound queue was full so the forward never left; a **post-connection policy refusal**; or a peer sent an error literal that is not a union member (this is the sanitising fallback). |
 | `ResolverUnavailable` | matching your request's type | **A per-agent quota refusal** (in-flight or rate), **or** an unexpected internal error in the bridge. **Wire-indistinguishable** — see below. |
@@ -2036,7 +2080,6 @@ reach you through a collated response): `NotConnectedToBridge`, `ResolverTimeout
 |---|---|
 | **Port range 4475–4575 and discovery by scanning** | Configure `ws://localhost:7346/fdc3`. Scanning will not find us. |
 | **A bridging `addIntentListener`** — there is no such message in the standard | You cannot declare your apps. You are discovered only by answering fan-out. Remote apps are consequently never registered into the container's own registry, and never appear on its MCP surface. |
-| **Honouring `meta.destination` for routing** | A raise is routed from `payload.app.desktopAgent`. Set `meta.destination` for correctness; do not rely on it. |
 | **JWT verification** | The seam exists; no verifier ships. `authRequired: false` admits any local process. |
 | **Deduplicating `requestUuid`** | See [5.9](#59-duplicate-requestuuid-a-hazard-you-own). Idempotency is yours. |
 | **A `MalformedMessage` response to a *frame-level* malformation** | You get a close instead. See [5.3](#53-malformed-frames-two-different-treatments). |

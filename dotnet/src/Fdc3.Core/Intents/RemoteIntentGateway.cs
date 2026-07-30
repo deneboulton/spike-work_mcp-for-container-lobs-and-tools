@@ -77,7 +77,11 @@ public sealed class RemoteIntentGateway(
             if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
             if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
             return true;
-        }, ct).ConfigureAwait(false);
+            // Always every peer: `fdc3.remote.findIntent` is OUR shape, and it carries no
+            // single-agent target — a container app narrows its discovery by asking the kernel, which
+            // merges this fan-out with its own registry. The socket-origin path is where a caller can
+            // name one agent, because that is where the spec's `meta.destination` exists.
+        }, destination: null, ct).ConfigureAwait(false);
 
         return new RemoteFindIntentResponse
         {
@@ -106,7 +110,7 @@ public sealed class RemoteIntentGateway(
                 list.AddRange(PeerIntentBroker.Stamp(ai.Apps, agent));
             }
             return true;
-        }, ct).ConfigureAwait(false);
+        }, destination: null, ct).ConfigureAwait(false);
 
         return new RemoteFindIntentsByContextResponse
         {

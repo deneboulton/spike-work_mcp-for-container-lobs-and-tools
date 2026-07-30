@@ -79,6 +79,7 @@ public sealed class IntentRequestRouter(
         // JsonDocument dies when DeliverAsync returns, and every handler below runs on a
         // background task that outlives it.
         var requestUuid = RequestUuidOf(frame);
+        var destination = DestinationAgentOf(frame);
 
         // ADMISSION, before any work is scheduled. See the note on Admit for why both per-agent
         // quotas are drawn here rather than at frame delivery.
@@ -108,7 +109,7 @@ public sealed class IntentRequestRouter(
                     var intent = payload.Intent;
                     var context = payload.Context?.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, ctk), lease!, ct);
+                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, destination, ctk), lease!, ct);
                     handedOff = true;
                     break;
                 }
@@ -122,14 +123,14 @@ public sealed class IntentRequestRouter(
                     }
                     var context = payload.Context.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, ctk), lease!, ct);
+                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, destination, ctk), lease!, ct);
                     handedOff = true;
                     break;
                 }
                 case IntentMessageTypes.RaiseIntentRequest:
                     // RunRaiseIntent owns the lease from here, including its own early returns:
                     // its two spawning branches and its three refusals are all inside it.
-                    RunRaiseIntent(session, frame, requestUuid, peers, lease!, ct);
+                    RunRaiseIntent(session, frame, requestUuid, peers, destination, lease!, ct);
                     handedOff = true;
                     break;
             }
@@ -255,25 +256,88 @@ public sealed class IntentRequestRouter(
 
     // --- discovery: local + fan-out ------------------------------------------
 
-    private async Task RunFindIntentAsync(AgentSession session, string requestUuid, string intent, JsonElement? context, string? resultType, IAgentPeers peers, CancellationToken ct)
+    // ------------------------------------------------------------------------
+    // WHO ANSWERS A DISCOVERY REQUEST — the bridge's forwarding rule, both branches.
+    //
+    // agent-bridging/spec.md:887 gives the bridge two branches for a request, and which one runs
+    // is decided by ONE field:
+    //
+    //   - if the message includes a `meta.destination` field,
+    //     - forward it to the specified destination agent,
+    //     - annotate the request as requiring only a response from the specified agent,
+    //     - await the response or the specified timeout.
+    //   - else
+    //     - forward it to all other Desktop Agents (not including the source), ...
+    //
+    // For a raise the two branches usually agree, because :531 makes the sending agent copy its
+    // `app` argument into `meta.destination` — so reading either field lands on the same agent.
+    // Discovery has no `payload.app` at ALL, which makes `meta.destination` the ONLY way to express
+    // "ask just this one agent". Fanning such a request out is not a smaller conformance point than
+    // it looks: the caller asked one agent and gets an answer collated from every agent, so the
+    // apps it must choose between are not the ones it scoped its question to.
+    //
+    // The container is an agent like any other here (it holds `Fdc3BridgeOptions.ContainerAgentName`),
+    // so a destination naming it means "the container's own registry, and no peer" — the mirror of a
+    // destination naming a peer, which means that peer and NOT the local registry.
+    // ------------------------------------------------------------------------
+
+    /// <summary>
+    /// Which agents answer one discovery request. <paramref name="AskContainer"/> consults the
+    /// container's own registry; <paramref name="Peer"/> is the single destination agent, or null
+    /// for "every peer" when <paramref name="AskPeers"/> is set.
+    /// </summary>
+    private readonly record struct DiscoveryRoute(bool AskContainer, bool AskPeers, AgentSession? Peer);
+
+    /// <summary>
+    /// Resolve <c>meta.destination</c> into a route, or answer the request and return null.
+    ///
+    /// The one refusal here is a destination naming an agent that is not connected, which is
+    /// <c>ResolveError.DesktopAgentNotFound</c> — "Returned if a specified target Desktop Agent is
+    /// not currently connected to the Desktop Agent Bridge" (<c>api/ref/Errors.md</c>) — the same
+    /// literal the pre-targeted raise path already answers for the same condition, so a client sees
+    /// one verdict for one fact rather than two shapes of "who?".
+    /// </summary>
+    private DiscoveryRoute? RouteDiscovery(AgentSession session, string responseType, string requestUuid, string? destination, IAgentPeers peers)
     {
+        if (destination is null) return new DiscoveryRoute(AskContainer: true, AskPeers: true, Peer: null);
+        if (string.Equals(destination, options.ContainerAgentName, StringComparison.Ordinal))
+        {
+            return new DiscoveryRoute(AskContainer: true, AskPeers: false, Peer: null);
+        }
+        var peer = peers.ByAssignedName(destination);
+        if (peer is null)
+        {
+            SendError(session, responseType, ResolveError.DesktopAgentNotFound, requestUuid, $"no connected agent '{destination}'");
+            return null;
+        }
+        return new DiscoveryRoute(AskContainer: false, AskPeers: true, Peer: peer);
+    }
+
+    private async Task RunFindIntentAsync(AgentSession session, string requestUuid, string intent, JsonElement? context, string? resultType, IAgentPeers peers, string? destination, CancellationToken ct)
+    {
+        if (RouteDiscovery(session, IntentMessageTypes.FindIntentResponse, requestUuid, destination, peers) is not { } route) return;
+
         // Local: the container's own apps.
-        var local = catalog.FindIntent(intent, context, resultType);
+        var local = route.AskContainer ? catalog.FindIntent(intent, context, resultType) : null;
         var apps = new List<AppMetadata>(local?.Apps ?? []);
         var collation = new IntentCollation();
         if (local is not null) collation.Sources.Add(Agent(options.ContainerAgentName));
 
-        // Fan out to every OTHER agent, in parallel, each on its own deadline.
+        // Fan out to every OTHER agent — or to the single destination agent — in parallel, each on
+        // its own deadline.
         var find = new FindIntentRequestPayload { Intent = intent, Context = context, ResultType = resultType };
-        await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers), collation, (resp, agent) =>
+        if (route.AskPeers)
         {
-            // A peer whose answer does not bind is not consumed (false), so it collates as an
-            // errorSource like any other unusable reply — one malformed peer never costs the
-            // others their contribution.
-            if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
-            if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
-            return true;
-        }, ct).ConfigureAwait(false);
+            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers), collation, (resp, agent) =>
+            {
+                // A peer whose answer does not bind is not consumed (false), so it collates as an
+                // errorSource like any other unusable reply — one malformed peer never costs the
+                // others their contribution.
+                if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
+                if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
+                return true;
+            }, route.Peer, ct).ConfigureAwait(false);
+        }
 
         if (apps.Count == 0 && collation.ErrorSources.Count == 0)
         {
@@ -285,8 +349,10 @@ public sealed class IntentRequestRouter(
             requestUuid, collation);
     }
 
-    private async Task RunFindIntentsByContextAsync(AgentSession session, string requestUuid, JsonElement context, string? resultType, IAgentPeers peers, CancellationToken ct)
+    private async Task RunFindIntentsByContextAsync(AgentSession session, string requestUuid, JsonElement context, string? resultType, IAgentPeers peers, string? destination, CancellationToken ct)
     {
+        if (RouteDiscovery(session, IntentMessageTypes.FindIntentsByContextResponse, requestUuid, destination, peers) is not { } route) return;
+
         // Merge AppIntents by intent name across container + every peer.
         var byIntent = new Dictionary<string, List<AppMetadata>>(StringComparer.Ordinal);
         // `agent` is null for the container's own answer (IntentCatalog already stamps it) and the
@@ -300,20 +366,23 @@ public sealed class IntentRequestRouter(
             }
         }
 
-        var local = catalog.FindIntentsByContext(context, resultType);
+        var local = route.AskContainer ? catalog.FindIntentsByContext(context, resultType) : [];
         Merge(local, agent: null);
         var collation = new IntentCollation();
         if (local.Count > 0) collation.Sources.Add(Agent(options.ContainerAgentName));
 
         var find = new FindIntentsByContextRequestPayload { Context = context, ResultType = resultType };
-        await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers), collation, (resp, agent) =>
+        if (route.AskPeers)
         {
-            // Same contract as findIntent's collation above: an unbindable peer answer is not
-            // consumed, so it becomes an errorSource rather than an exception out of the fan-out.
-            if (!Fdc3Json.TryBind<FindIntentsByContextSuccessResponsePayload>(resp.Payload, out var body)) return false;
-            Merge(body.AppIntents, agent);
-            return true;
-        }, ct).ConfigureAwait(false);
+            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers), collation, (resp, agent) =>
+            {
+                // Same contract as findIntent's collation above: an unbindable peer answer is not
+                // consumed, so it becomes an errorSource rather than an exception out of the fan-out.
+                if (!Fdc3Json.TryBind<FindIntentsByContextSuccessResponsePayload>(resp.Payload, out var body)) return false;
+                Merge(body.AppIntents, agent);
+                return true;
+            }, route.Peer, ct).ConfigureAwait(false);
+        }
 
         var appIntents = byIntent
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
@@ -329,7 +398,7 @@ public sealed class IntentRequestRouter(
 
     // --- raiseIntent: local or forwarded -------------------------------------
 
-    private void RunRaiseIntent(AgentSession session, BridgingFrame frame, string? requestUuid, IAgentPeers peers, IDisposable lease, CancellationToken ct)
+    private void RunRaiseIntent(AgentSession session, BridgingFrame frame, string? requestUuid, IAgentPeers peers, string? destination, IDisposable lease, CancellationToken ct)
     {
         // The lease is released by whichever exit this method takes: each refusal disposes it
         // before returning, and each spawning branch hands it to MeasureRaiseAsync's finally.
@@ -345,7 +414,15 @@ public sealed class IntentRequestRouter(
 
         var context = payload.Context.Clone();
         var app = payload.App;
-        var targetAgent = app.DesktopAgent;
+        // `meta.destination` FIRST, `payload.app.desktopAgent` as the fallback — the spec's routing
+        // key, then the value a conformant agent copies it FROM. For a conformant raise the two
+        // agree (:531 makes the sending agent copy its `app` argument into `meta.destination`), which
+        // is exactly why reading only the fallback looked correct for so long. It comes apart when
+        // an agent sets the routing key and leaves `desktopAgent` off the app identifier, which is
+        // legal — `desktopAgent` is optional on `AppIdentifier` — and which we would otherwise
+        // resolve against the CONTAINER's registry, silently raising at a local app of the same
+        // appId rather than at the agent the caller addressed.
+        var targetAgent = destination ?? app.DesktopAgent;
         // Who ASKED, as the origin agent disclosed it. `meta.source` is optional on an agentRequest
         // and only the bridge's stamp of the agent name is trusted, so this is used for one thing:
         // a result channel's holder identity, which the spec wants as a full AppIdentifier on every
@@ -642,6 +719,31 @@ public sealed class IntentRequestRouter(
                     ? inst.GetString()
                     : null,
             }
+            : null;
+
+    /// <summary>
+    /// The agent named by <c>meta.destination</c>, or null when the frame carries none.
+    ///
+    /// <c>destination</c> is a <c>oneOf [AppIdentifier, DesktopAgentIdentifier]</c>
+    /// (<c>bridging/common.schema.json</c>), and only one member of it is a routing key — so a
+    /// destination that names an app but no agent reads as ABSENT here rather than as a malformation.
+    /// The spec says why: "If the target is provided in the FDC3 API call, but without a
+    /// `meta.destination.desktopAgent` value, the Desktop Agent should assume that the call relates
+    /// to a local application and does not need to send it to the bridge" (:531). A frame like that
+    /// reached us anyway, and the honest reading of it is the one the sender was told to take —
+    /// local — which is precisely what falling through to the container branch does.
+    ///
+    /// Read out of the raw meta rather than a bound record for the reason every read on this wire is:
+    /// binding it would drop members we do not model, and this one only ever needs one field.
+    /// </summary>
+    private static string? DestinationAgentOf(BridgingFrame frame) =>
+        frame.Meta.ValueKind == JsonValueKind.Object
+        && frame.Meta.TryGetProperty("destination", out var dest)
+        && dest.ValueKind == JsonValueKind.Object
+        && dest.TryGetProperty("desktopAgent", out var agent)
+        && agent.ValueKind == JsonValueKind.String
+        && agent.GetString() is { Length: > 0 } name
+            ? name
             : null;
 
     private static string? RequestUuidOf(BridgingFrame frame) =>

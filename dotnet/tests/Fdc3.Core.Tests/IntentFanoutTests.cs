@@ -319,6 +319,166 @@ public sealed class IntentFanoutTests
         Assert.Equal("DesktopAgentNotFound", response.GetProperty("payload").GetProperty("error").GetString());
     }
 
+    // ------------------------------------------------------------------------
+    // meta.destination — the spec's single-destination branch.
+    //
+    // agent-bridging/spec.md:887 routes a request on `meta.destination` and only falls back to a
+    // fan-out when the field is absent. For a raise the field usually agrees with
+    // `payload.app.desktopAgent` (:531 makes the sender copy one into the other), which is why the
+    // fallback alone passed every earlier test. Discovery has no `payload.app`, so a targeted
+    // findIntent had no way to be targeted at all.
+    // ------------------------------------------------------------------------
+
+    private static ReadOnlyMemory<byte> TargetedFindIntentReq(string intent, string uuid, string agent) => Frames.Utf8($$"""
+        { "type": "findIntentRequest", "payload": { "intent": "{{intent}}" },
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z",
+                    "source": { "appId": "acme-app" }, "destination": { "desktopAgent": "{{agent}}" } } }
+        """);
+
+    [Fact]
+    public async Task A_targeted_findIntent_is_asked_of_that_agent_alone()
+    {
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+        var (_, otherCh) = await Frames.ConnectAsync(registry, "orion", "req-c");
+
+        await registry.DeliverAsync(asker, TargetedFindIntentReq("ViewChart", "find-t1", "zenith"), CancellationToken.None);
+
+        var forwarded = await WaitForFrame(peerCh, "findIntentRequest");
+        await registry.DeliverAsync(peer, FindIntentResp(RequestUuid(forwarded), "blotter", "zenith", "ViewChart"), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        Assert.Equal("find-t1", RequestUuid(response));
+        // Only the destination answered, and only the destination was asked — the second half is the
+        // point: a fanned-out "targeted" request returns apps the caller never scoped its question
+        // to, and a slow third party can spend the caller's whole budget for nothing.
+        var sources = response.GetProperty("meta").GetProperty("sources");
+        Assert.Equal("zenith", Assert.Single(sources.EnumerateArray()).GetProperty("desktopAgent").GetString());
+        Assert.Empty(otherCh.SentOfType(IntentMessageTypes.FindIntentRequest));
+    }
+
+    /// <summary>
+    /// The mirror branch: the container is one of the addressable agents, so naming it means its own
+    /// registry and no peer. An empty container catalog then legitimately answers NoAppsFound —
+    /// which is only correct BECAUSE no peer was asked; a fan-out would have made the same request
+    /// wait on peers the caller excluded.
+    /// </summary>
+    [Fact]
+    public async Task A_findIntent_targeted_at_the_container_asks_no_peer()
+    {
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (_, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(asker, TargetedFindIntentReq("ViewChart", "find-t2", TestOptions.Default.ContainerAgentName), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        Assert.Equal("NoAppsFound", response.GetProperty("payload").GetProperty("error").GetString());
+        Assert.Empty(peerCh.SentOfType(IntentMessageTypes.FindIntentRequest));
+    }
+
+    [Fact]
+    public async Task A_findIntent_targeted_at_an_unconnected_agent_is_DesktopAgentNotFound()
+    {
+        // The same literal the pre-targeted raise answers for the same fact, so a client sees one
+        // verdict for "who?" rather than two shapes of it.
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+
+        await registry.DeliverAsync(asker, TargetedFindIntentReq("ViewChart", "find-t3", "ghost"), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentResponse");
+        Assert.Equal("DesktopAgentNotFound", response.GetProperty("payload").GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// The same branch on the other discovery exchange. Its own test for the reason the
+    /// missing-required-member Theory gives: the two collation methods are separate code, so a fix
+    /// applied to the one that was noticed can leave the other fanning out.
+    /// </summary>
+    [Fact]
+    public async Task A_targeted_findIntentsByContext_is_asked_of_that_agent_alone()
+    {
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+        var (_, otherCh) = await Frames.ConnectAsync(registry, "orion", "req-c");
+
+        await registry.DeliverAsync(asker, Frames.Utf8($$"""
+            { "type": "findIntentsByContextRequest",
+              "payload": { "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } } },
+              "meta": { "requestUuid": "fibc-t1", "timestamp": "2026-07-27T10:00:00.000Z",
+                        "source": { "appId": "acme-app" }, "destination": { "desktopAgent": "zenith" } } }
+            """), CancellationToken.None);
+
+        var forwarded = await WaitForFrame(peerCh, "findIntentsByContextRequest");
+        await registry.DeliverAsync(peer, Frames.Utf8($$"""
+            { "type": "findIntentsByContextResponse",
+              "payload": { "appIntents": [ { "intent": { "name": "ViewChart" }, "apps": [ { "appId": "blotter", "instanceId": "i-1" } ] } ] },
+              "meta": { "requestUuid": "{{RequestUuid(forwarded)}}", "responseUuid": "r-1", "timestamp": "2026-07-27T10:00:00.000Z" } }
+            """), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentsByContextResponse");
+        Assert.Equal("fibc-t1", RequestUuid(response));
+        var sources = response.GetProperty("meta").GetProperty("sources");
+        Assert.Equal("zenith", Assert.Single(sources.EnumerateArray()).GetProperty("desktopAgent").GetString());
+        Assert.Empty(otherCh.SentOfType(IntentMessageTypes.FindIntentsByContextRequest));
+    }
+
+    /// <summary>
+    /// The raise case where the two routing keys come apart, and it is legal on both counts:
+    /// <c>desktopAgent</c> is optional on <c>AppIdentifier</c>, and <c>meta.destination</c> is the
+    /// field the spec's pseudo-code actually reads. Before <c>meta.destination</c> was honoured this
+    /// raise resolved against the CONTAINER's registry — so a caller addressing a remote agent got
+    /// either NoAppsFound or, worse, a silent delivery to a local app of the same appId.
+    /// </summary>
+    [Fact]
+    public async Task A_raise_routed_by_meta_destination_alone_reaches_that_agent()
+    {
+        await using var registry = Build();
+        var (origin, _) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, Frames.Utf8("""
+            { "type": "raiseIntentRequest",
+              "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } },
+                           "app": { "appId": "blotter" } },
+              "meta": { "requestUuid": "raise-d1", "timestamp": "2026-07-27T10:00:00.000Z",
+                        "source": { "appId": "acme-app" }, "destination": { "appId": "blotter", "desktopAgent": "zenith" } } }
+            """), CancellationToken.None);
+
+        var forwarded = await WaitForFrame(targetCh, "raiseIntentRequest");
+        Assert.Equal("blotter", forwarded.GetProperty("payload").GetProperty("app").GetProperty("appId").GetString());
+    }
+
+    /// <summary>
+    /// A destination that names an app but no agent reads as ABSENT, not as a route. The spec tells
+    /// the SENDER that such a call "relates to a local application" (:531); a frame like that
+    /// arriving anyway is honoured the way its sender was told to read it, so the container answers.
+    /// </summary>
+    [Fact]
+    public async Task A_destination_without_a_desktopAgent_is_treated_as_local()
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, Frames.Utf8("""
+            { "type": "raiseIntentRequest",
+              "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } },
+                           "app": { "appId": "blotter" } },
+              "meta": { "requestUuid": "raise-d2", "timestamp": "2026-07-27T10:00:00.000Z",
+                        "source": { "appId": "acme-app" }, "destination": { "appId": "blotter" } } }
+            """), CancellationToken.None);
+
+        // EmptyCatalog is the container, so the local path refuses — the assertion that matters is
+        // that it was the local path at all.
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("NoAppsFound", response.GetProperty("payload").GetProperty("error").GetString());
+        Assert.Empty(targetCh.SentOfType(IntentMessageTypes.RaiseIntentRequest));
+    }
+
     [Fact]
     public async Task A_forwarded_raise_fails_fast_when_the_target_disconnects_mid_flight()
     {
