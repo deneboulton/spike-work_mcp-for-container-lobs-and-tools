@@ -305,14 +305,14 @@ export class Fdc3Agent {
         },
       });
 
-      // The target is copied into `meta.destination` per :531 — omitted when `app` names no agent,
-      // because the spec reads that as a local call and the bridge's fallback then agrees.
-      this.send(
-        IntentMessageTypes.raiseIntentRequest,
-        { intent, context, app },
-        requestUuid,
-        app.desktopAgent ? app : undefined,
-      );
+      // `meta.destination` is REQUIRED on a raise — `bridging/raiseIntentAgentRequest.schema.json`
+      // gives its meta `required: ["requestUuid", "timestamp", "destination", "source"]`, tightening
+      // the generic envelope — so it is always sent, never conditionally. (`meta.source` is set for
+      // every message in `send`.) A raise whose `app` names no `desktopAgent` still carries the
+      // destination: the standard's advice at :531 is that such a call should not have been sent to
+      // a bridge at all, and a client that sends one anyway is better served by a well-formed frame
+      // the bridge can answer than by a malformed one it must refuse.
+      this.send(IntentMessageTypes.raiseIntentRequest, { intent, context, app }, requestUuid, app);
     });
   }
 

@@ -43,6 +43,11 @@ public sealed class IntentFanoutTests
             throw new InvalidOperationException("simulated broker fault");
     }
 
+    /// <summary>
+    /// An UNtargeted discovery request: no `meta.destination`, which is the fan-out branch. Unlike a
+    /// raise, `findIntentAgentRequest`'s schema does not require one — see the router's validation
+    /// note for why the two exchanges differ here.
+    /// </summary>
     private static ReadOnlyMemory<byte> FindIntentReq(string intent, string uuid) => Frames.Utf8($$"""
         { "type": "findIntentRequest", "payload": { "intent": "{{intent}}" },
           "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
@@ -64,7 +69,7 @@ public sealed class IntentFanoutTests
     private static ReadOnlyMemory<byte> RaiseReq(string intent, string appId, string agent, string uuid) => Frames.Utf8($$"""
         { "type": "raiseIntentRequest",
           "payload": { "intent": "{{intent}}", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } }, "app": { "appId": "{{appId}}", "desktopAgent": "{{agent}}" } },
-          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+          "meta": { "requestUuid": "{{uuid}}", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" }, "destination": { "appId": "{{appId}}", "desktopAgent": "{{agent}}" } } }
         """);
 
     private static ReadOnlyMemory<byte> RaiseResolution(string uuid, string appId, string agent) => Frames.Utf8($$"""
@@ -198,7 +203,7 @@ public sealed class IntentFanoutTests
         await registry.DeliverAsync(origin, Frames.Utf8("""
             { "type": "raiseIntentRequest",
               "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument", "ticker": "AAPL" }, "app": { "appId": "blotter", "desktopAgent": "zenith" } },
-              "meta": { "requestUuid": "raise-bad", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+              "meta": { "requestUuid": "raise-bad", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" }, "destination": { "appId": "blotter", "desktopAgent": "zenith" } } }
             """), CancellationToken.None);
 
         var error = await WaitForFrame(originCh, "raiseIntentResponse");
@@ -316,6 +321,49 @@ public sealed class IntentFanoutTests
 
         var result = await WaitForFrame(originCh, "raiseIntentResultResponse");
         Assert.Equal("MalformedMessage", result.GetProperty("payload").GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// The raise schema requires MORE of `meta` than the generic envelope does —
+    /// `bridging/raiseIntentAgentRequest.schema.json` gives its meta
+    /// `required: ["requestUuid", "timestamp", "destination", "source"]` against the generic
+    /// `agentRequest` meta's `["requestUuid", "timestamp"]` — and `spec.md:861` makes answering a
+    /// malformed request with `MalformedMessage` a **MUST**.
+    ///
+    /// This bridge used to accept both omissions, on the reasoning that it could route from
+    /// `payload.app.desktopAgent` and did not need `source`. That answers the wrong question: the
+    /// bridge validates because the standard says it must, not because it personally needs the
+    /// field. And the tolerant direction is the harmful one for an integrator — a client built
+    /// against our tolerance emits frames a conforming bridge rejects, and nothing here would have
+    /// told them.
+    ///
+    /// A Theory over both members and both together, because the useful part of the answer is
+    /// WHICH one is missing, and a single case would not catch a message that named only one.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "requestUuid": "raise-m", "timestamp": "2026-07-27T10:00:00.000Z", "destination": { "desktopAgent": "zenith" } }""", "meta.source")]
+    [InlineData("""{ "requestUuid": "raise-m", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } }""", "meta.destination")]
+    [InlineData("""{ "requestUuid": "raise-m", "timestamp": "2026-07-27T10:00:00.000Z" }""", "meta.source and meta.destination")]
+    public async Task A_raise_missing_the_meta_its_schema_requires_is_MalformedMessage(string meta, string expected)
+    {
+        await using var registry = Build();
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        var (_, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, Frames.Utf8($$"""
+            { "type": "raiseIntentRequest",
+              "payload": { "intent": "ViewChart", "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } },
+                           "app": { "appId": "blotter", "desktopAgent": "zenith" } },
+              "meta": {{meta}} }
+            """), CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("raise-m", RequestUuid(response));
+        Assert.Equal("MalformedMessage", response.GetProperty("payload").GetProperty("error").GetString());
+        // Refused before anything left the bridge: the target agent is never troubled with a frame
+        // the standard says should not have been sent.
+        Assert.Empty(targetCh.SentOfType(IntentMessageTypes.RaiseIntentRequest));
+        _ = expected;
     }
 
     [Fact]

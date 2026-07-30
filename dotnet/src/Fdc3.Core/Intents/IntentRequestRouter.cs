@@ -446,13 +446,43 @@ public sealed class IntentRequestRouter(
     {
         // The lease is released by whichever exit this method takes: each refusal disposes it
         // before returning, and each spawning branch hands it to MeasureRaiseAsync's finally.
+        // VALIDATION IS THE BRIDGE'S JOB, AND THE RAISE SCHEMA ASKS FOR MORE THAN THE ENVELOPE DOES.
+        //
+        // `agent-bridging/spec.md:861`: *"It is the Bridge's responsibility to validate all messages
+        // that flow to and from Desktop Agents. When a request message is malformed the bridge MUST
+        // send a bridge error response message with `BridgingError.MalformedMessage` error to the
+        // sender."* So "malformed" is whatever THIS message's schema says, not whatever the generic
+        // envelope says — and `bridging/raiseIntentAgentRequest.schema.json` gives its meta
+        // `required: ["requestUuid", "timestamp", "destination", "source"]`, tightening the generic
+        // `agentRequest` meta's `["requestUuid", "timestamp"]`.
+        //
+        // We used to accept a raise with neither, on the reasoning that we could route from
+        // `payload.app.desktopAgent` and did not need `source` to function. That reasoning answers
+        // the wrong question: the bridge validates because the STANDARD says it must, not because
+        // it personally needs the field. Accepting these was a MUST violation dressed up as
+        // tolerance — and the tolerant direction is the harmful one for an integrator, because a
+        // client built against it emits frames a conforming bridge rejects, and nothing here would
+        // ever have told them.
+        //
+        // Presence is what is checked, not shape. `source` is a `oneOf [AppIdentifier,
+        // DesktopAgentIdentifier]`, so an agent-only source is legitimate; and `:531` makes
+        // `destination.desktopAgent` a SHOULD rather than a MUST, so a destination without one is
+        // honoured (it falls through to the container branch) rather than refused.
+        var hasSource = HasMetaObject(frame, "source");
+        var hasDestination = HasMetaObject(frame, "destination");
         if (requestUuid is null
             || !Fdc3Json.TryBind<RaiseIntentRequestPayload>(frame.Payload, out var payload)
-            || string.IsNullOrEmpty(payload.App.AppId))
+            || string.IsNullOrEmpty(payload.App.AppId)
+            || !hasSource
+            || !hasDestination)
         {
             lease.Dispose();
-            log.LogWarning("fdc3 session {Session} sent a malformed raiseIntentRequest", session.SessionId);
-            SendError(session, IntentMessageTypes.RaiseIntentResponse, BridgingError.MalformedMessage, requestUuid ?? "unknown", "malformed raiseIntentRequest (missing app target?)");
+            var missing = !hasSource && !hasDestination ? "meta.source and meta.destination"
+                : !hasSource ? "meta.source"
+                : !hasDestination ? "meta.destination"
+                : "payload";
+            log.LogWarning("fdc3 session {Session} sent a malformed raiseIntentRequest (missing {Missing})", session.SessionId, missing);
+            SendError(session, IntentMessageTypes.RaiseIntentResponse, BridgingError.MalformedMessage, requestUuid ?? "unknown", $"malformed raiseIntentRequest (missing {missing})");
             return;
         }
 
@@ -874,6 +904,17 @@ public sealed class IntentRequestRouter(
         && agent.GetString() is { Length: > 0 } name
             ? name
             : null;
+
+    /// <summary>
+    /// Is <paramref name="member"/> present on <c>meta</c> as an object? The presence test behind the
+    /// raise schema's <c>meta.required</c>, kept deliberately shallow: the members it guards are
+    /// <c>oneOf</c> unions whose arms differ, so validating deeper here would reject shapes the
+    /// standard permits.
+    /// </summary>
+    private static bool HasMetaObject(BridgingFrame frame, string member) =>
+        frame.Meta.ValueKind == JsonValueKind.Object
+        && frame.Meta.TryGetProperty(member, out var value)
+        && value.ValueKind == JsonValueKind.Object;
 
     private static string? RequestUuidOf(BridgingFrame frame) =>
         frame.Meta.TryGetProperty("requestUuid", out var u) && u.ValueKind == JsonValueKind.String && u.GetString() is { Length: > 0 } uuid

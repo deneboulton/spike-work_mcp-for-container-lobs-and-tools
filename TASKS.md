@@ -837,19 +837,45 @@ Items that were opened and closed without a batch of their own. Recorded here ra
   models "agents = allAgents" and looks candidates up in it is broken. Also measured: asking to be
   called `openfin-container` gets you **`openfin-container-2`**, which is close enough to mislead,
   so the doc now says not to pattern-match agent names.
-  **A real conformance divergence, in the permissive direction.** The generic `agentRequest` meta
-  requires `["requestUuid","timestamp"]` — which is what the doc said — but three exchange schemas
-  tighten it, and `raiseIntentAgentRequest` requires **`source` AND `destination`**. We accept a
-  raise with neither. That is leniency, so nothing breaks against us, which is exactly why it is
-  dangerous: a client built against our tolerance emits frames a stricter bridge rejects. Documented
-  in §2.2, §3.3 and §7 with "send both regardless"; enforcing it would break existing callers, so it
-  is recorded as a decision rather than silently fixed.
+  **A real conformance violation — since fixed.** The generic `agentRequest` meta requires
+  `["requestUuid","timestamp"]`, which is what the doc said, but `raiseIntentAgentRequest` tightens
+  its meta to `["requestUuid","timestamp","destination","source"]` and we accepted a raise with
+  neither. I first recorded that as "leniency, a decision". **That was wrong**, and Dene pushed on
+  it: `spec.md:861` makes validating *"all messages that flow to and from Desktop Agents"* a **MUST**
+  with `MalformedMessage` as the required answer, so accepting a frame its own schema rejects is a
+  MUST violation, not tolerance. The old reasoning — the bridge can route from
+  `payload.app.desktopAgent` and does not need `source` — answers the wrong question: the bridge
+  validates because the standard says it must, not because it personally needs the field. Now
+  enforced, and it cost nothing to enforce: the reference agent already sent `source` on every
+  message, and its raise now always sends `destination` too rather than only when `app` named an
+  agent. Only in-repo test fixtures were non-conformant, which is itself the finding — nothing was
+  checking. Presence is checked, not shape, so the `oneOf` arms and the SHOULD on
+  `destination.desktopAgent` are all still honoured.
   **A near-miss worth the checking.** `findIntentAgentRequest`'s meta carries
   `unevaluatedProperties: false` while listing only `requestUuid`/`timestamp`/`source`, which reads
   as forbidding the `meta.destination` that targeted discovery depends on. It does not: the file
   declares draft-07, where the keyword does not exist, and under later drafts the `allOf` against
   `agentRequest.schema.json` evaluates it anyway. The reasoning is in the doc so the next reader
   does not have to redo it.
+  **The response side is now verified too** (second Dene push, and correct: the doc exists for
+  client *implementors*, and responses are what they parse — verifying only requests audited the
+  half they never write). Every response envelope checked against its schema: `bridgeResponse` and
+  `bridgeErrorResponse` are closed on both frame and `meta`, the latter additionally requiring
+  `errorSources`/`errorDetails` and having **no `sources` member at all**; `bridgeRequest` — what we
+  send *you* — requires `source`, always bridge-stamped. All match what the doc said; the doc now
+  states the closedness explicitly, because "you may parse strictly" is a fact an implementor should
+  be given rather than left to infer. One schema subtlety documented because a reader would hit it:
+  `connectionStep4AuthenticationFailed`'s own base declares `required: ["type","meta"]`, reading as
+  though `payload` were optional — it is not, because the file `allOf`s `connectionStep.schema.json`
+  whose list includes `payload`, and the intersection binds. (The code had already reasoned that out
+  correctly in a comment; my first audit script had not.)
+  **The framing was too container-centric** (third Dene push). The bridge serves all agents
+  symmetrically and an external implementor needs to be told *that* first; the co-hosted agent is one
+  exception to one list, not the subject. Section rewritten to lead with "every agent is served
+  identically", state the single consequence (`allAgents` reports socket-connected agents, so a
+  co-hosted one is absent from it while appearing everywhere else), and give two rules that are good
+  practice against **any** bridge — trust the `desktopAgent` on a candidate, use `findIntent` for
+  liveness — rather than describing our container at length.
   **The intents-only scope was only stated in §7**, 2100 lines in, after a reader has formed their
   model. It now opens the document as a nine-row inventory of all twelve exchanges — served, refused
   (⛔, fails you fast), dropped (🔇, silent because the standard defines no response frame) — with

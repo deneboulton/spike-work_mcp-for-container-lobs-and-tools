@@ -30,47 +30,46 @@ The only HTTP this server exposes is:
 | `POST/GET/DELETE /mcp` | An unrelated surface: Model Context Protocol over streamable HTTP, for AI clients. Nothing in this document applies to it. |
 | `GET /fdc3` **without** an `Upgrade: websocket` header | `400 Bad Request`, body `expected a websocket upgrade`. This is the whole of `/fdc3`'s HTTP behaviour. |
 
-## This bridge is not the standalone bridge the standard assumes
+## Every agent is served identically. One agent is not connected.
 
-Worth knowing before anything else, because it changes what you can infer from the protocol.
-The standard's model is explicit:
+**You are a peer here, not a guest.** This bridge routes between all connected Desktop Agents
+symmetrically: your apps are discovered the same way any other agent's are, your raises are
+forwarded the same way, and no agent is privileged in resolution, ordering or collation. Nothing
+in this document is specific to who you are.
+
+There is exactly one thing about this deployment you cannot infer from the standard, and it is
+worth a paragraph up front because it is easy to build the wrong model around. The standard says:
 
 > "This Standard assumes that Desktop Agent Bridging is implemented via a **standalone**
 > 'bridge' which each agent connects to and will use to route messages to or from other
 > agents."
 > — `agent-bridging/spec.md`
 
-This one is **co-hosted**: the same process is the bridge *and* the front door of one particular
-Desktop Agent — the OpenFin container, whose apps you will see under the agent name
-**`openfin-container`**. That agent reaches the bridge in-process rather than over a socket, and
-the bridge answers on its behalf.
+This bridge is **co-hosted** rather than standalone: the same process also fronts one Desktop
+Agent — an OpenFin container, which you will see as the agent name `openfin-container` — that
+reaches it in-process instead of over a socket.
 
-Everything on the wire is unchanged by this. What changes is what you may **infer**, and there is
-one consequence that will bite a client written against the standard's model:
+**The only consequence for you is that one agent is absent from the agent list while still
+appearing everywhere else.** `allAgents` reports **socket-connected** agents, so a co-hosted agent
+is not in it, is never announced joining or leaving, and cannot be watched for liveness that way —
+yet it is a normal `desktopAgent` value on candidates and a normal raise target. Measured, with one
+other agent connected: `allAgents: ["probe-one"]`, while `findIntent` returned apps stamped
+`openfin-container`.
 
-- **`openfin-container` is never in `allAgents`.** It has no socket, so it never handshakes, and
-  no `connectedAgentsUpdate` ever announces it joining or leaving — yet it is the `desktopAgent`
-  stamped on most candidates you will receive, and a legal target for a raise. **Do not build your
-  agent list from `allAgents` and then look candidates up in it**; treat the `desktopAgent` on a
-  candidate as authoritative on its own. Measured, with one other agent connected:
-  `allAgents: ["probe-one"]`, while `findIntent` returns apps stamped `openfin-container`.
-- **You cannot observe the container's liveness through the connected-agents mechanism.** There is
-  no join or leave frame for it. If you need to know whether container apps are there, run
-  `findIntent` — that is the only signal, and [4](#4-discovery-semantics-you-will-otherwise-get-wrong)
-  explains what an empty answer does and does not mean.
-- **The name is permanently reserved.** The standard's naming rules only contemplate collisions
-  with *connected* agents; this one is taken whether or not anything is connected. Ask for it and
-  you get a derived name — measured: requesting `openfin-container` was assigned
-  **`openfin-container-2`**. Note how close that looks: do not pattern-match agent names to decide
-  who you are talking to, use the exact assigned string.
-- **`meta.source.desktopAgent` on container-originated traffic is stamped from configuration,**
-  not — as the standard puts it — "based on the connection that the message was received from",
-  because there is no connection. The anti-spoofing guarantee still holds for you: `openfin-container`
-  is unassignable, so no connected agent can send under that name.
+So, two rules that are good practice against *any* bridge and required against this one:
 
-None of this is a wire deviation you can detect by validating frames. It is a deviation in the
-*deployment shape*, and it is written down here because the standard's own text would otherwise
-lead you to a wrong model of who is on the other end.
+- **Treat the `desktopAgent` on a candidate as authoritative on its own.** Never resolve it against
+  `allAgents` and discard what is missing.
+- **Use `findIntent` to answer "are those apps there?"**, not the connected-agents list.
+
+Two smaller notes. A co-hosted agent's name is **permanently reserved** — ask for `openfin-container`
+and you are assigned something else (measured: `openfin-container-2`, close enough to mislead, so
+compare assigned names exactly rather than by pattern). And its `meta.source.desktopAgent` is
+stamped from configuration rather than, as the standard puts it, "based on the connection that the
+message was received from" — there being no connection. The anti-spoofing guarantee is unaffected:
+the name is unassignable, so no connected agent can send under it.
+
+None of this is detectable by validating frames — it is a property of the deployment, not the wire.
 
 ## The scope is intent workflows, and here is the whole inventory
 
@@ -134,7 +133,7 @@ the implementation.
 
 ## Contents
 
-- [This bridge is not the standalone bridge the standard assumes](#this-bridge-is-not-the-standalone-bridge-the-standard-assumes)
+- [Every agent is served identically. One agent is not connected.](#every-agent-is-served-identically-one-agent-is-not-connected)
 - [The scope is intent workflows, and here is the whole inventory](#the-scope-is-intent-workflows-and-here-is-the-whole-inventory)
 - [1. Connecting](#1-connecting)
   - [1.1 The endpoint and its binding](#11-the-endpoint-and-its-binding)
@@ -411,6 +410,12 @@ So: **this frame is always immediately followed by a close.** There is no retry 
 same socket. The close status is `1008` (policy violation), and the close reason carries the
 same message truncated to fit RFC 6455's 123-byte limit.
 
+*A schema subtlety, since you may read the file and conclude otherwise:*
+`connectionStep4AuthenticationFailed.schema.json`'s own base declares `required: ["type","meta"]`,
+which reads as making `payload` optional. It is not — the file `allOf`s
+`connectionStep.schema.json`, whose `required` is `["type","payload","meta"]`, and the intersection
+of an `allOf` is the binding constraint. This bridge always sends `payload.message`.
+
 `payload.message` is **for your log, not your control flow.** It deliberately does not
 disclose *which* check failed — unknown key, bad signature, or a name that could not be
 granted all produce the same class of message. On a socket any local process can probe, a
@@ -495,7 +500,7 @@ Your join, as you receive it:
 |---|---|---|---|
 | `payload.addAgent` | string | ✕ | Set on a join. *"Should be set when an agent first connects to the bridge and provide its assigned name."* **This is where you learn your own name.** |
 | `payload.removeAgent` | string | ✕ | Set on a leave. |
-| `payload.allAgents` | `DesktopAgentImplementationMetadata[]` | ✔ | Every currently-**socket-connected** agent's handshake metadata **plus a required `desktopAgent`** carrying the bridge-assigned name. Ordered by name. **`openfin-container` is never in this array** — it has no socket, and yet its apps are the ones most of your candidates will name. See [This bridge is not the standalone bridge the standard assumes](#this-bridge-is-not-the-standalone-bridge-the-standard-assumes); this is the single place that framing is most likely to break a client. |
+| `payload.allAgents` | `DesktopAgentImplementationMetadata[]` | ✔ | Every currently-**socket-connected** agent's handshake metadata **plus a required `desktopAgent`** carrying the bridge-assigned name. Ordered by name. **`openfin-container` is never in this array** — it has no socket, and yet its apps are the ones most of your candidates will name. See [Every agent is served identically](#every-agent-is-served-identically-one-agent-is-not-connected); this is the single place that framing is most likely to break a client. |
 | `payload.channelsState` | `Record<string, Context[]>` | ✕ | The merged state, *"SHOULD only be set when an agent is connecting to the bridge"*. This bridge sets it on joins when the merged state is non-empty, and **omits it on leaves** — *"If any agents remain connected, then the `channelState` does not change and can be omitted."* |
 | `meta.requestUuid` | string | ✔ | On a join, **the same value as your `handshake`'s `requestUuid`** — *"For a new connection, should be the same as the handshake requestUuid."* This is your correlation. |
 | `meta.responseUuid` | string | ✔ | Fresh per message. |
@@ -749,11 +754,20 @@ bridge does not enforce the difference.** The table above is the *generic* `agen
 | `bridging/openAgentRequest.schema.json` | `["source"]` |
 | `bridging/broadcastAgentRequest.schema.json` | `["source"]` |
 
-So **a conforming `raiseIntentRequest` carries both `meta.source` and `meta.destination`.** This
-bridge accepts one without either — a deliberate leniency, since it can route from
-`payload.app.desktopAgent` and does not need your `source` to function. **Do not build on that
-leniency:** it is ours, not the standard's, and a strictly-validating bridge or agent will reject
-frames this one accepts. Send both on a raise.
+So **a `raiseIntentRequest` must carry both `meta.source` and `meta.destination`, and this bridge
+enforces it**: omit either and you get `BridgingError.MalformedMessage` on `raiseIntentResponse`,
+quoting your `requestUuid`, before anything is forwarded. That follows from the standard making
+validation a MUST — *"It is the Bridge's responsibility to validate all messages that flow to and
+from Desktop Agents. When a request message is malformed the bridge MUST send a bridge error
+response message with `BridgingError.MalformedMessage` error to the sender."*
+
+Presence is what is checked, not shape: `source` is a `oneOf [AppIdentifier,
+DesktopAgentIdentifier]`, so an agent-only source is fine; and a `destination` without a
+`desktopAgent` is accepted, because `:531` makes that member a SHOULD (such a request is then
+answered locally — see [2.2](#22-meta-fields-by-direction)).
+
+The other two tightened exchanges are ones this bridge does not serve at all, so their `source`
+requirement never bites you here.
 
 (For the record, since a client author reading the schemas may wonder: `findIntentAgentRequest`'s
 `meta` node carries `unevaluatedProperties: false` while listing only `requestUuid`, `timestamp`
@@ -808,6 +822,20 @@ A `destination` that names an app but carries no `desktopAgent` reads as **absen
 request is answered locally. That is the standard's own reading of such a target — *"the Desktop
 Agent should assume that the call relates to a local application and does not need to send it to
 the bridge"* — applied to a frame that reached us anyway.
+
+**Every response envelope is closed (`additionalProperties: false`), on both the frame and its
+`meta`.** Verified against the schemas rather than assumed, because it decides how you should
+parse: `bridgeResponse` is `required: ["type","payload","meta"]` with `meta`
+`required: ["requestUuid","responseUuid","timestamp"]` and only `sources`/`errorSources`/
+`errorDetails` beyond that; `bridgeErrorResponse` additionally makes **`errorSources` and
+`errorDetails` required** and has **no `sources` member at all**. So you may parse strictly — no
+frame this bridge emits carries an undeclared member — and you should, because the closed shape is
+what makes a drift on our side your test failure rather than your silent misreading.
+
+The one asymmetry worth knowing on the **inbound** side: `bridgeRequest` (what the bridge sends
+*you* when it fans out or forwards) has `meta` `required: ["requestUuid","timestamp","source"]` —
+`source` is **always** present and is the bridge's own stamp of who asked. `destination` is present
+only when the original request carried one.
 
 **`meta.errorDetails` items are error *literals*, not messages.** See
 [5.1](#51-the-closed-24-member-error-union). The schema types them
@@ -1176,8 +1204,8 @@ instance of the target application'"*.
 | `payload.intent` | string | ✔ | |
 | `payload.context` | `Context` | ✔ | Must be an object with a string `type`. Validated — see below. |
 | `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. |
-| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | ✕ *here*, **✔ per the standard** | `raiseIntentAgentRequest.schema.json` makes it `required`; this bridge does not enforce that. Advisory to us, except that its `appId`/`instanceId` become your identity as a result-channel holder — **send it.** |
-| `meta.destination` | `AppIdentifier` \| `DesktopAgentIdentifier` | ✕ *here*, **✔ per the standard** | Same: `required` in the raise schema, unenforced here. It is also the routing key we read first — see [2.2](#22-meta-fields-by-direction). |
+| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. Its `appId`/`instanceId` also become your identity as a result-channel holder. |
+| `meta.destination` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | Same: required by the raise schema and **enforced**. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
 
 **Where your raise goes**, decided from `meta.destination.desktopAgent` when you set one and from
 `payload.app.desktopAgent` otherwise. The table reads on whichever applied:
@@ -1678,7 +1706,7 @@ does not). It **emits** twelve. Everything the bridge sends you is in this table
 
 | Literal | On which message | Exactly what provokes it |
 |---|---|---|
-| `MalformedMessage` | `findIntentResponse` / `findIntentsByContextResponse` / `raiseIntentResponse`, matching your request's type | Your request payload did not bind: a **required member missing**, a wrong type, `app.appId` empty on a raise. Also emitted as your per-source `errorDetails` item on a fan-out when **you** answered unbindably; and to a raise's origin when the **target agent's** `intentResolution` or `intentResult` did not bind. |
+| `MalformedMessage` | `findIntentResponse` / `findIntentsByContextResponse` / `raiseIntentResponse`, matching your request's type | Your request did not satisfy **that exchange's** schema: a **required member missing**, a wrong type, `app.appId` empty on a raise, or — raise only — a missing `meta.source` or `meta.destination`, both of which its schema requires. Also emitted as your per-source `errorDetails` item on a fan-out when **you** answered unbindably; and to a raise's origin when the **target agent's** `intentResolution` or `intentResult` did not bind. |
 | `NoAppsFound` | `findIntentResponse`; `raiseIntentResponse` | Discovery found **no candidates and no failed peers**. On a raise: the intent is registered by no container app at all. |
 | `TargetAppUnavailable` | `raiseIntentResponse` | The named app does not resolve that intent, is neither running nor launchable, **or** you targeted **your own** agent name (an agent cannot raise at itself through the bridge). |
 | `TargetInstanceUnavailable` | `raiseIntentResponse` | The target instance vanished mid-flight, **before** resolution could be answered. |
@@ -2248,8 +2276,7 @@ reach you through a collated response): `NotConnectedToBridge`, `ResolverTimeout
 
 | Not implemented | Consequence for you |
 |---|---|
-| **A standalone bridge** | The standard assumes one; this process is the bridge *and* the front door of the `openfin-container` Desktop Agent. No wire difference — but see [the framing section](#this-bridge-is-not-the-standalone-bridge-the-standard-assumes) for what you must not infer, chiefly that `openfin-container` never appears in `allAgents`. |
-| **Enforcing the per-exchange `meta` requirements** | `raiseIntentAgentRequest` makes `meta.source` and `meta.destination` **required**; `open` and `broadcast` require `source`. This bridge accepts frames without them. **Leniency in our favour is a trap for you** — send what the schemas require, or your client will fail against a stricter bridge. See [2.2](#22-meta-fields-by-direction). |
+| **A standalone bridge** | The standard assumes one; this process is the bridge *and* the front door of the `openfin-container` Desktop Agent. No wire difference — but see [the framing section](#every-agent-is-served-identically-one-agent-is-not-connected) for what you must not infer, chiefly that `openfin-container` never appears in `allAgents`. |
 | **Port range 4475–4575 and discovery by scanning** | Configure `ws://localhost:7346/fdc3`. Scanning will not find us. |
 | **A bridging `addIntentListener`** — there is no such message in the standard | You cannot declare your apps. You are discovered only by answering fan-out. Remote apps are consequently never registered into the container's own registry, and never appear on its MCP surface. |
 | **JWT verification** | The seam exists; no verifier ships. `authRequired: false` admits any local process. |

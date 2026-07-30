@@ -159,7 +159,7 @@ internal sealed class FakeAgent : IAsyncDisposable
               "payload": { "intent": "{{intent}}",
                            "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } },
                            "app": { "appId": "{{appId}}", "desktopAgent": "{{desktopAgent}}" } },
-              "meta": { "requestUuid": "{{uuid}}", "timestamp": "{{Now}}", "source": { "appId": "{{RequestedName}}-app" } } }
+              "meta": { "requestUuid": "{{uuid}}", "timestamp": "{{Now}}", "source": { "appId": "{{RequestedName}}-app" }, "destination": { "appId": "{{appId}}", "desktopAgent": "{{desktopAgent}}" } } }
             """, ct).ConfigureAwait(false);
         return uuid;
     }
