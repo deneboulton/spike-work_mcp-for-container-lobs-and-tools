@@ -297,6 +297,43 @@ suite('two agents: one raises at an app the other fronts', () => {
     }
   }, 30000);
 
+  it('narrows a peer\'s answer by resultType, including the channel widening rule', async () => {
+    // The peer's half of the standard's MUST — *"an optional input context object and/or
+    // `resultType` argument ... which the resolver MUST use to filter the returned applications"*.
+    // The bridge relays what a peer sends and deliberately does not re-filter it, so an unfiltered
+    // peer is visible to the caller as candidates that do not match its query.
+    //
+    // `zenith` fronts one app declaring two intents: ViewChart with NO result type, and QuoteStream
+    // declaring `channel<demo.fx.quote>`. That is enough to exercise all three clauses.
+    const unfiltered = await consumer.findIntent('QuoteStream', undefined, undefined, 'zenith');
+    expect(unfiltered.apps.map((a) => a.appId)).toContain('zenith-charts');
+
+    // Exact match, and the widened `channel` query — both must find it.
+    for (const rt of ['channel<demo.fx.quote>', 'channel']) {
+      const hit = await consumer.findIntent('QuoteStream', undefined, rt, 'zenith');
+      expect(hit.apps.map((a) => a.appId)).toContain('zenith-charts');
+    }
+
+    // Widening is ONE-WAY: a narrower query does not match a broader declaration, and a result type
+    // the app never declared matches nothing. The last clause is the one with the least obvious
+    // source — an app declaring NO result type is excluded from any result-typed query — and the
+    // conformance table is what settles it.
+    //
+    // Note the SHAPE of "no match", which is not what you would first guess: an empty `apps` array
+    // on a SUCCESS, not `NoAppsFound`. The peer answers the bridge with its own `NoAppsFound`, which
+    // makes it an `errorSource`, and the bridge's rule is that `NoAppsFound` is returned only when
+    // there were no candidates AND no failed peers. That holds for a single-destination request too:
+    // the one agent asked is still "a peer that failed".
+    for (const [intent, rt] of [
+      ['QuoteStream', 'channel<something.else>'],
+      ['QuoteStream', 'demo.fx.quote'],
+      ['ViewChart', 'fdc3.chart'],
+    ] as const) {
+      const none = await consumer.findIntent(intent, undefined, rt, 'zenith');
+      expect(none.apps).toEqual([]);
+    }
+  }, 20000);
+
   it('finds the peer\'s intents by context type', async () => {
     const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
     const viewChart = appIntents.find((a) => a.intent.name === 'ViewChart');

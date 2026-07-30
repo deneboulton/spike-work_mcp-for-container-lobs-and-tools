@@ -490,7 +490,7 @@ export class Fdc3Agent {
     if (type === IntentMessageTypes.findIntentRequest) {
       const req = FindIntentRequestPayloadSchema.safeParse(payload);
       if (!req.success) return;
-      const apps = this.appsFor(req.data.intent, req.data.context?.type);
+      const apps = this.appsFor(req.data.intent, req.data.context?.type, req.data.resultType);
       if (apps.length === 0) {
         this.respondError(IntentMessageTypes.findIntentResponse, requestUuid, ResolveError.NoAppsFound, `no app handles '${req.data.intent}'`);
         return;
@@ -508,6 +508,10 @@ export class Fdc3Agent {
       for (const app of provides.apps) {
         for (const decl of app.intents) {
           if (decl.contextType && decl.contextType !== req.data.context.type) continue;
+          // The same MUST as findIntent's: the resultType filter applies to both discovery
+          // exchanges, and applying it to only the one that was noticed is how a filter comes to be
+          // half-implemented.
+          if (!matchesResultType(decl.resultType, req.data.resultType)) continue;
           const list = byIntent.get(decl.intent) ?? [];
           list.push(this.metadataOf(app, decl.resultType));
           byIntent.set(decl.intent, list);
@@ -563,11 +567,23 @@ export class Fdc3Agent {
   }
 
   /** Our apps that handle `intent`, optionally narrowed to a context type. */
-  private appsFor(intent: string, contextType?: string): AppMetadata[] {
+  /**
+   * The apps this agent fronts that can resolve one intent, narrowed the way the standard requires:
+   * *"An optional input context object and/or `resultType` argument may be specified, which the
+   * resolver MUST use to filter the returned applications such that each supports the specified
+   * input and result types"* (`api/ref/DesktopAgent.md`).
+   *
+   * The `resultType` half was missing, which made this agent answer a result-typed `findIntent` with
+   * apps that do not match it. That is the PEER's conformance rather than the bridge's — the bridge
+   * relays what a peer sends and does not re-filter it, deliberately, since a peer knows its own
+   * apps and the bridge does not — but it meant a two-agent run showed the remote half unfiltered,
+   * and this package exists to be the honest second implementation.
+   */
+  private appsFor(intent: string, contextType?: string, resultType?: string): AppMetadata[] {
     const out: AppMetadata[] = [];
     for (const app of this.opts.provides!.apps) {
       const decl = app.intents.find((i) => i.intent === intent && (!contextType || !i.contextType || i.contextType === contextType));
-      if (decl) out.push(this.metadataOf(app, decl.resultType));
+      if (decl && matchesResultType(decl.resultType, resultType)) out.push(this.metadataOf(app, decl.resultType));
     }
     return out;
   }
@@ -673,4 +689,25 @@ export class Fdc3Agent {
       meta: { requestUuid, timestamp: new Date().toISOString() },
     };
   }
+}
+
+/**
+ * Does a declared result type satisfy a query's? The rule the bridge applies to container apps
+ * (`IntentCatalog.MatchesResultType`), restated here rather than imported — this package shares no
+ * code with the bridge on purpose, so that agreeing is evidence rather than a tautology.
+ *
+ * Three clauses, and each is sourced rather than assumed:
+ *
+ * - **No query type matches everything.** `resultType` is optional on the request.
+ * - **Otherwise the match is exact, ordinal.** The prose never says "exact"; the rule comes from the
+ *   standard's own conformance table (`api/conformance/Intents-Tests.md`), where a result-typed query
+ *   returns only the app declaring that type — and, in the same table, an app that declares NO result
+ *   type is never returned by one, so "undeclared is excluded" has a source too.
+ * - **`channel` widens, one way.** A bare `channel` query matches both `channel` and `channel<X>`;
+ *   `channel<X>` matches only itself. Also from the conformance table.
+ */
+function matchesResultType(declared: string | undefined, requested: string | undefined): boolean {
+  if (!requested) return true;
+  if (declared === requested) return true;
+  return requested === 'channel' && (declared === 'channel' || (declared?.startsWith('channel<') ?? false));
 }

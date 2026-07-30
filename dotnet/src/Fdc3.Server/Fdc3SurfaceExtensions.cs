@@ -165,6 +165,12 @@ internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessi
             ["handshakeTimeoutMs"] = options.HandshakeTimeoutMs,
             ["agentTtlMs"] = options.AgentTtlMs,
             ["degradedGraceMs"] = options.DegradedGraceMs,
+            // The sweep interval belongs here with the three deadlines above rather than being
+            // treated as an internal detail: it is the granularity at which all of them actually
+            // fire, so it is the difference between "my TTL is 60s" and "I was closed at 63s". Its
+            // absence was found by checking docs/FDC3-WIRE-SPEC.md against this body — the doc
+            // promised every bound in its limits table, and this was the one missing.
+            ["sweepIntervalMs"] = options.SweepIntervalMs,
             ["peerRequestTimeoutMs"] = options.PeerRequestTimeoutMs,
             ["forwardRaiseTimeoutMs"] = options.ForwardRaiseTimeoutMs,
             ["drainTimeoutMs"] = options.DrainTimeoutMs,

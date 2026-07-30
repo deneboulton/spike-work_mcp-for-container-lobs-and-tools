@@ -540,8 +540,23 @@ public sealed class IntentRequestRouter(
         {
             await run().ConfigureAwait(false);
         }
+        catch (Exception ex)
+        {
+            // The uniform failure backstop this method used to lack. `Background` has had one since
+            // 4a; a raise did not, because its two branches each answer on their own paths and it
+            // LOOKED as though every exit was covered. An exception escaping the broker slipped
+            // between them and cost the origin agent its response entirely — the one outcome a
+            // request/response protocol must never produce — while the exception itself went
+            // unobserved on a fire-and-forget task.
+            log.LogError(ex, "fdc3 raise at `{Agent}` failed unexpectedly", agent);
+        }
         finally
         {
+            // Answered here rather than in the catch, because a raise can also finish WITHOUT
+            // throwing and without answering: a cancelled run returns quietly on shutdown. Both are
+            // the same fact to the agent waiting on the socket, so both are answered in one place.
+            // The latch inside makes this a no-op on every ordinary path.
+            relay.EnsureAnswered();
             var outcome = relay.Outcome;
             activity?.SetTag(DiagnosticTags.Outcome, outcome);
             activity?.SetStatus(outcome == DiagnosticOutcomes.Ok ? ActivityStatusCode.Ok : ActivityStatusCode.Error);
@@ -557,6 +572,8 @@ public sealed class IntentRequestRouter(
     private sealed class SocketRelay(IntentRequestRouter router, AgentSession origin, string originUuid, AppIdentifier? originApp) : IRaiseRelay
     {
         private int _failed;
+        private int _resolved;
+        private int _settled;
 
         /// <summary>
         /// What the origin was ultimately told, for the raise-duration tag. Read after the raise
@@ -568,8 +585,46 @@ public sealed class IntentRequestRouter(
         /// <summary>Record a failure the LOCAL path sent itself, which never routes through <see cref="Failed"/>.</summary>
         public void MarkFailed() => Interlocked.Exchange(ref _failed, 1);
 
-        public void Resolution(JsonElement payload, DesktopAgentIdentifier source) =>
+        /// <summary>
+        /// Claim the right to send this raise's ONE terminal frame. Every path that answers the
+        /// origin — both relayed arms, both local arms, and the backstop — goes through this latch,
+        /// which is what lets the backstop be unconditional: it cannot double-answer a raise that
+        /// already settled, so it needs no knowledge of which path ran.
+        /// </summary>
+        public bool TrySettle() => Interlocked.Exchange(ref _settled, 1) == 0;
+
+        /// <summary>Phase 1 has gone out, so a later failure belongs to phase 2's error space.</summary>
+        public void MarkResolved() => Volatile.Write(ref _resolved, 1);
+
+        /// <summary>
+        /// The backstop. If this raise never produced a terminal frame — an exception escaped, or a
+        /// shutdown cancelled it — answer one now, so the agent fails fast instead of waiting out its
+        /// own timeout on a request nobody will ever settle. A no-op when the raise answered
+        /// normally, which is every ordinary path.
+        ///
+        /// <c>ResolverUnavailable</c> for the same reason the quota refusal uses it: it is the only
+        /// member of the closed union meaning "not currently able to handle the request", and this IS
+        /// that, from the caller's side. The phase follows <see cref="MarkResolved"/>, because an
+        /// origin told who took its intent is waiting on a <c>raiseIntentResultResponse</c> and would
+        /// not correlate a second phase-1 frame.
+        /// </summary>
+        public void EnsureAnswered()
+        {
+            if (!TrySettle()) return;
+            MarkFailed();
+            router.SendError(
+                origin,
+                Volatile.Read(ref _resolved) != 0
+                    ? IntentMessageTypes.RaiseIntentResultResponse
+                    : IntentMessageTypes.RaiseIntentResponse,
+                ResolveError.ResolverUnavailable, originUuid, "the raise ended without an answer");
+        }
+
+        public void Resolution(JsonElement payload, DesktopAgentIdentifier source)
+        {
+            MarkResolved();
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, payload, originUuid, source);
+        }
 
         public void Result(JsonElement payload, DesktopAgentIdentifier source)
         {
@@ -585,6 +640,7 @@ public sealed class IntentRequestRouter(
                 var key = channels.RecordAgentCreated(channelId, source.DesktopAgent);
                 channels.BindHolder(key, origin, originApp);
             }
+            TrySettle();
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResultResponse, payload, originUuid, source);
         }
 
@@ -609,6 +665,7 @@ public sealed class IntentRequestRouter(
         public void Failed(ResponseErrorDetail fdc3Error, string detail, bool afterResolution, DesktopAgentIdentifier source)
         {
             MarkFailed();
+            TrySettle();
             router.SendError(
                 origin,
                 afterResolution ? IntentMessageTypes.RaiseIntentResultResponse : IntentMessageTypes.RaiseIntentResponse,
@@ -629,14 +686,26 @@ public sealed class IntentRequestRouter(
             {
                 case RaiseOutcome.Failed failed:
                     relay.MarkFailed();
+                    relay.TrySettle();
                     SendError(session, IntentMessageTypes.RaiseIntentResponse, failed.Fdc3Error, requestUuid, failed.Detail);
                     return;
                 case RaiseOutcome.Accepted accepted:
-                    if (accepted.EarlyResolution is not null) SendResolution(session, requestUuid, accepted.EarlyResolution);
+                    // The local path sends its own frames rather than going through the relay, so it
+                    // must claim the same latch the relay's arms do — otherwise the backstop in
+                    // MeasureRaiseAsync could not tell an answered raise from an abandoned one.
+                    if (accepted.EarlyResolution is not null)
+                    {
+                        relay.MarkResolved();
+                        SendResolution(session, requestUuid, accepted.EarlyResolution);
+                    }
                     try
                     {
                         var result = await accepted.Result.ConfigureAwait(false);
-                        if (accepted.EarlyResolution is null) SendResolution(session, requestUuid, result.Resolution);
+                        if (accepted.EarlyResolution is null)
+                        {
+                            relay.MarkResolved();
+                            SendResolution(session, requestUuid, result.Resolution);
+                        }
                         // Bind the holder before the frame leaves, for the same reason the forwarded
                         // relay does: the channel id is only useful to this agent once the bridge can
                         // resolve it back to the container app that created it.
@@ -648,22 +717,32 @@ public sealed class IntentRequestRouter(
                             _resultChannels?.BindHolder(
                                 new ResultChannelKey(options.ContainerAgentName, minted.Id), session, originApp);
                         }
+                        relay.TrySettle();
                         SendResult(session, requestUuid, result.Result);
                     }
                     catch (Fdc3IntentException ex)
                     {
                         relay.MarkFailed();
+                        relay.TrySettle();
                         var type = accepted.EarlyResolution is null ? IntentMessageTypes.RaiseIntentResponse : IntentMessageTypes.RaiseIntentResultResponse;
                         SendError(session, type, ex.Fdc3Error, requestUuid, ex.Message);
                     }
                     return;
             }
         }
-        catch (OperationCanceledException) { /* shutdown */ }
+        catch (OperationCanceledException)
+        {
+            // Shutdown. Deliberately NOT swallowed silently any more: the raise is over and nobody
+            // was told, so leaving `Outcome` at "ok" would record a success for a raise that never
+            // answered and make the error rate quietly wrong. The frame itself is the backstop's job
+            // — MeasureRaiseAsync's finally answers whatever this leaves unsettled.
+            relay.MarkFailed();
+        }
         catch (Exception ex)
         {
             log.LogError(ex, "fdc3 local raise of '{Intent}' on session {Session} failed", intent, session.SessionId);
             relay.MarkFailed();
+            relay.TrySettle();
             SendError(session, IntentMessageTypes.RaiseIntentResponse, ResolveError.IntentDeliveryFailed, requestUuid, "internal error");
         }
     }
