@@ -46,10 +46,14 @@ public sealed record Fdc3BridgeOptions
     public bool AuthRequired { get; init; }
 
     /// <summary>
-    /// The name reserved for the OpenFin container's own Desktop Agent. No connecting agent
-    /// may be assigned it — see <see cref="AgentNames"/>. Our process plays both spec roles
-    /// (the Bridge and one connected Desktop Agent), so this name is claimed before anyone
-    /// dials in.
+    /// The name reserved for the OpenFin container's own Desktop Agent. No connecting agent may be
+    /// assigned it — see <see cref="AgentNames"/>.
+    ///
+    /// <para>Note what this bridge is and is not. The container's Desktop Agent is the kernel's
+    /// interop broker, running INSIDE the container; it has no socket here and is reached over the
+    /// platform bus as this process's local twin. This process is the Bridge, and it answers on that
+    /// agent's behalf under this name. The name is therefore claimed before anyone dials in so that
+    /// a connecting agent cannot be assigned it and speak as the container.</para>
     /// </summary>
     [Required]
     public string ContainerAgentName { get; init; } = "openfin-container";

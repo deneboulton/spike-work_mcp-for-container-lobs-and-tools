@@ -96,9 +96,9 @@ public class AgentSessionRegistryTests
 
         var (session, _) = await Frames.ConnectAsync(registry, "openfin-container");
 
-        // Our process co-hosts the Bridge role and one Desktop Agent role, so the container's
-        // name is claimed before anyone dials in. A remote agent asking for it gets a
-        // derivative, never the container's identity.
+        // The container's Desktop Agent is the kernel's interop broker, inside the container, and
+        // this process answers on its behalf under that name — so the name is claimed before anyone
+        // dials in. A remote agent asking for it gets a derivative, never the container's identity.
         Assert.Equal("openfin-container-2", session.AssignedName);
     }
 
