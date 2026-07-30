@@ -966,6 +966,22 @@ deterministically — the last driven off the registry's *level* rather than a l
 missed notification cannot strand a channel on a dead instance. The table is in
 docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
 
+**Standing is checked once, for every frame, before any of them has an effect.** The per-raise
+`pc-<32 hex>` id exists so that knowing an id is not being given the channel, and exactly two
+parties may send on one: its creator, streaming outward, and a holder it was handed to. That check
+originally lived inside the demand bookkeeping, which was the natural place for it and the wrong
+one — it refused a stranger's effect on the *stream* and then relayed the same frame to the creating
+agent on the next line, correctly stamped by the bridge with the stranger's own identity. The half
+that was refused was invisible and the half that was not was the one a creator's handlers could see.
+The lesson generalises past this bug: **an authorisation check belongs at the boundary the frame
+crosses, not inside whichever effect happened to be written first**, because the effects will
+multiply and only the first will be guarded. It now sits at the top of `Route`, covering all four
+frame types including `broadcast`, which brings the socket plane into line with the container leg —
+that one has always refused an event naming an agent that did not create the channel, because our
+own link has somewhere to put a refusal. This one has nowhere: every PrivateChannel exchange is
+"Request only", so the refusal is a log line and a dropped frame, silent to the sender by necessity
+rather than by choice.
+
 **A channel cannot be relayed the way a value can, so the kernel fronts it.** The fourth direction —
 a remote agent creates the channel and a container desk holds it — is the one where "relay the arm"
 is not enough. The arm crosses as an id and nothing else, and an id is not something a desk can

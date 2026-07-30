@@ -1211,8 +1211,12 @@ Facts about the channels this bridge hands you:
 - **Nothing streams until you listen.** Demand begins at `onAddContextListener`, not at
   handover. A channel you receive and never subscribe to starts no producer and delivers
   nothing.
-- **Knowing an id is not holding the channel.** The bridge tracks who a channel was handed to,
-  and frames for a channel you do not hold are dropped with a log line.
+- **Knowing an id is not holding the channel.** Exactly two parties may send on a result
+  channel: its **creator** (streaming outward) and a **holder** it was handed to. A
+  `PrivateChannel.*` frame from anyone else — all four types, including `broadcast` — is dropped
+  before it has any effect, and in particular is **never relayed to the creator**, so an id you
+  learned by other means buys you nothing. The drop is silent: these are "Request only"
+  exchanges, so there is no frame to refuse on. It is logged bridge-side.
 
 ### 3.5 The channel arm: the four `PrivateChannel.*` frames
 

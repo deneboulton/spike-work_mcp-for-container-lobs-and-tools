@@ -182,6 +182,53 @@ suite('two agents: one raises at an app the other fronts', () => {
     sub.disconnect();
   }, 20000);
 
+  it('refuses channel traffic from an agent that neither created nor holds the channel', async () => {
+    // The privacy property the per-raise channel id exists for, over real sockets: knowing an id is
+    // not being given the channel. A THIRD agent is what makes this a test — it learns the id the
+    // only way an attacker plausibly would (here, handed to it) and tries to use it.
+    //
+    // The assertion is on what the CREATOR saw, not on what the stranger was told, and that is
+    // forced by the protocol rather than chosen: every `PrivateChannel.*` exchange is "Request
+    // only", so a refusal has no frame to travel on and the stranger observes nothing either way.
+    // What must not happen is the creator's own handlers being driven by a party with no standing.
+    streamDemand.length = 0;
+    const { result } = await consumer.raiseIntent(
+      'QuoteStream',
+      { type: 'fdc3.instrument', id: { ticker: 'GBPUSD' } },
+      { appId: 'zenith-charts', desktopAgent: 'zenith' },
+    );
+    const stolen = result.channel!;
+
+    const stranger = new Fdc3Agent({ url: FDC3_URL, requestedName: 'interloper', requestTimeoutMs: 15000 });
+    await stranger.connect();
+    try {
+      const strangerQuotes: Array<Record<string, unknown>> = [];
+      stranger.subscribeResultChannel(stolen, 'demo.fx.quote', (q) => strangerQuotes.push(q));
+
+      // A barrier rather than a sleep: the genuine holder subscribing afterwards must reach the
+      // creator, and the bridge handles one agent's frames in order — so the creator seeing THIS
+      // listener proves the stranger's frame ahead of it produced nothing, rather than merely being
+      // slower than the assertion.
+      const holderQuotes: Array<Record<string, unknown>> = [];
+      const sub = consumer.subscribeResultChannel(stolen, 'demo.fx.quote', (q) => holderQuotes.push(q));
+      await until('the creator to see the genuine listener', () => streamDemand.includes('listen'));
+
+      // Exactly one demand edge reached the producer: the holder's. The stranger's did not.
+      expect(streamDemand.filter((d) => d === 'listen')).toHaveLength(1);
+
+      // And the stranger receives no data off a stream it does not hold. The holder's copy is the
+      // barrier: once the datum has demonstrably been repeated to everyone entitled to it, an empty
+      // stranger list is a fact rather than a race.
+      pushQuote!({ type: 'demo.fx.quote', pair: 'GBPUSD', mid: 1.2711 });
+      await until('the broadcast to reach the real holder', () => holderQuotes.length > 0);
+      expect(strangerQuotes).toEqual([]);
+
+      sub.disconnect();
+    } finally {
+      stranger.close();
+    }
+  }, 20000);
+
   it('finds the peer\'s intents by context type', async () => {
     const appIntents = await consumer.findIntentsByContext({ type: 'fdc3.instrument', id: { ticker: 'AAPL' } });
     const viewChart = appIntents.find((a) => a.intent.name === 'ViewChart');
