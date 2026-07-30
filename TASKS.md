@@ -818,6 +818,41 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **Everything the wire doc still owed a client** (done 2026-07-30, live-verified). Three open
+  items closed together because they were all "FDC3-WIRE-SPEC says X; is X true?", and answering that
+  question properly is what found a fourth.
+  **The raise backstop.** `MeasureRaiseAsync` had no catch, so an exception escaping the broker cost
+  the origin its response *entirely* — the one outcome a request/response protocol must never
+  produce. It looked covered because both branches answer on their own paths; the gap was *between*
+  them. Now a `SocketRelay.EnsureAnswered()` in the `finally`, deliberately not in the catch: a raise
+  can also finish without throwing **and** without answering (a cancelled run on shutdown), and both
+  are the same fact to the agent waiting on the socket. A settle latch, claimed by every terminal
+  path including the local one, is what lets the backstop be unconditional. The related metric bug
+  went with it — `RunLocalRaiseAsync` no longer swallows cancellation silently, so
+  `raise.duration` stops recording `outcome=ok` for a raise nobody answered.
+  **The reference agent's result-type filter.** `appsFor` ignored the query's `resultType`, so a peer
+  answered result-typed discovery with apps that do not match. Fixed in both discovery exchanges,
+  with the widening rule restated rather than imported — this package shares no code with the bridge
+  on purpose, so agreeing is evidence rather than a tautology.
+  **The two inferred claims, now captured.** Timestamps: ISO 8601 with an explicit `+00:00` (never
+  `Z`) and **seven** fractional digits — the doc's inference was right, and the seven digits are a
+  real hazard the doc now names, because a milliseconds-only parser breaks on them. Close codes: all
+  five confirmed with their exact reason texts (1002 from junk bytes *and* a pre-handshake frame,
+  1009 from an oversized frame, 1008 from a refused duplicate name — preceded by an
+  `authenticationFailed` frame — 1001 from silence past TTL + grace, and 1000 from the drain, which
+  `ShutdownTests` drives through the real shutdown path). A **sixth** turned up that was not in the
+  doc: a *killed* bridge gives a client `1006` with an empty reason, which is a different operational
+  fact from `1000` and now documented as such.
+  **The fourth thing, found by checking rather than by a test.** The doc promised `fdc3Limits`
+  reports every bound in its limits table, and `sweepIntervalMs` was missing — the one that explains
+  why a 60s TTL closes you at 63s. Added to the readiness body, and the promise is now asserted as a
+  *set* by `ReadinessTests`, so a future bound that is added without being surfaced fails a test
+  rather than quietly making the published spec wrong.
+  424 xunit + 0 skipped / 253 vitest, 0 warnings, typecheck clean. The backstop is mutation-checked
+  (removing `EnsureAnswered` turns exactly the new test red). Live: 32 `fdc3-agent` + 103 `kernel`.
+  *A live run also corrected one of my own assumptions, which is recorded in the doc rather than
+  quietly fixed: a **targeted** discovery whose sole agent has no match returns a success with an
+  empty `apps` array, not `NoAppsFound` — the collation rule does not special-case one destination.*
 - [x] **The result-channel table is keyed on the (creating agent, id) pair** (done 2026-07-30,
   live-verified). `Channel` is `{id, type}` with no owner field, so the obvious table key is the id
   — and it is wrong, because FDC3 scopes id uniqueness to the *minting agent*. Two agents choosing
@@ -1018,27 +1053,6 @@ or channels needs the live OpenFin run.*
   the new four-agent test present — but it passes because of timing, not because of a barrier. Fix
   by asserting on what makes the claim (no candidates for that intent) rather than on a literal that
   encodes an assumption about the rest of the desktop.
-- [ ] **Two claims in `docs/FDC3-WIRE-SPEC.md` are inferred, not observed.** Both were flagged
-  rather than smuggled in, and both would be settled by one live frame capture: the **timestamp
-  serialisation format** (stated as ISO 8601 extended with an explicit `+00:00` offset — that
-  follows from `DateTimeOffset` under `System.Text.Json` with no converter, but no live frame was
-  read; the doc hedges by telling clients to parse rather than pattern-match), and the **WebSocket
-  close-code numerals** (1000/1001/1002/1008/1009, taken from `WebSocketCloseStatus` member
-  semantics rather than a captured close frame). Capture a real session with the reference agent and
-  either confirm or correct both.
-- [ ] **The reference agent's provider mode over-answers a result-typed fan-out.**
-  `packages/fdc3-agent` models `resultType` per provided app and stamps it, but its provider-mode
-  `appsFor` ignores the *query's* `resultType`, so a peer answering a result-typed `findIntent`
-  returns apps that do not match. That is the peer's conformance rather than the container's, and
-  the bridge correctly relays what a peer sends — but it means a two-agent run shows the remote half
-  unfiltered, and the package is meant to be the honest second implementation.
-- [ ] **`MeasureRaiseAsync` has no uniform failure backstop.** `IntentRequestRouter.Background`
-  logs and answers `ResolverUnavailable` when a handler throws; `MeasureRaiseAsync` releases its
-  quota lease in a `finally` but has no equivalent catch, so an exception escaping the broker leaves
-  the origin agent with **no response at all** plus an unobserved task exception. Pre-existing in
-  shape; surfaced by the 4c review. Related: a raise scheduled with an already-cancelled token now
-  always runs its body and `RunLocalRaiseAsync` swallows the cancellation without `MarkFailed()`, so
-  `raise.duration` records `outcome=ok` for a raise nobody answered.
 - [ ] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** `DemoteOnRefusal`'s
   `<summary>` sits immediately above `TryRecoverDrainedQueue`'s, so one member carries two summaries
   and the other none. Harmless today; emits CS1571 if XML doc generation is ever turned on.

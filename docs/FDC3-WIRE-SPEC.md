@@ -222,11 +222,23 @@ line):
 > a Desktop Agent Bridge (i.e by checking `msg.type === "hello" && msg.payload.desktopAgentBridgeVersion`)"
 > — `agent-bridging/spec.md`
 
-**Timestamps.** The bridge serialises every `timestamp` as ISO 8601 extended format with an
-explicit UTC offset (`+00:00`) and sub-second precision, e.g.
-`2026-07-30T09:14:02.1174820+00:00`. Parse it as a date-time; never pattern-match it. Inbound,
-the bridge accepts any value your JSON date-time parser would produce, including the `Z`
-form (`2026-07-30T09:14:02.000Z`).
+**Timestamps** — *captured from a live session, not inferred.* The bridge serialises every
+`timestamp` as ISO 8601 extended format with an explicit UTC offset (**`+00:00`**, never `Z`)
+and **seven** fractional-second digits, e.g. `2026-07-30T17:51:35.1711526+00:00`. Observed
+identical on `hello`, `connectedAgentsUpdate` and a `bridgeErrorResponse`, so treat it as
+uniform across every frame the bridge emits.
+
+Two things follow, and the second catches people out:
+
+- **Parse it as a date-time; never pattern-match it.** The offset form and the fractional
+  precision are consequences of the server's serialiser, not guarantees of this protocol.
+- **Seven fractional digits is more than a milliseconds-only parser expects.** Anything
+  RFC 3339-conformant handles it (JavaScript's `Date.parse`, `java.time.OffsetDateTime`,
+  Python's `datetime.fromisoformat` on 3.11+); a hand-rolled `%Y-%m-%dT%H:%M:%S.%f` or a
+  strict `SSS` millisecond pattern will not.
+
+Inbound, the bridge accepts any value your JSON date-time parser would produce, including the
+`Z` form (`2026-07-30T09:14:02.000Z`).
 
 ### 1.4 Step 3, `handshake` (you to bridge)
 
@@ -556,15 +568,23 @@ out-of-order frame closes the socket instead of producing an error frame.** Afte
 `Active`, a malformed *intent request* is answered with an error frame and your socket
 survives. See [5.3](#53-malformed-frames-two-different-treatments).
 
-Close codes you may observe:
+Close codes you may observe. **The numerals and reason texts below were captured from real close
+frames**, not derived from the server's status enum:
 
-| Code | Meaning here | Reason text (examples) |
-|---|---|---|
-| `1000` Normal | Orderly: drain complete, or bridge shutting down | `bye`, `bridge shutting down` |
-| `1002` Protocol error | Bad frame, wrong step, junk bytes, handshake deadline | `MalformedMessage`, `expected handshake`, `handshake timeout`, `frame received in a terminal state` |
-| `1008` Policy violation | Authentication failed, or name refused | the authenticator's message |
-| `1009` Message too big | Frame exceeded `MaxFrameBytes` | `frame too large` |
-| `1001` Endpoint unavailable | You stopped reading, or went silent past TTL + grace | `unresponsive`, `socket closed`, `socket error` |
+| Code | Meaning here | Reason text (examples) | Provoked by, as captured |
+|---|---|---|---|
+| `1000` Normal | Orderly: drain complete, or bridge shutting down | `bye`, `bridge shutting down` | Host shutdown, with the drain running |
+| `1001` Endpoint unavailable | You stopped reading, or went silent past TTL + grace | `unresponsive`, `socket closed`, `socket error` | Connected, then sent nothing past `AgentTtlMs` + `DegradedGraceMs` |
+| `1002` Protocol error | Bad frame, wrong step, junk bytes, handshake deadline | `MalformedMessage`, `expected handshake`, `handshake timeout`, `frame received in a terminal state` | Sent `not json at all`; sent a `findIntentRequest` before handshaking |
+| `1008` Policy violation | Authentication failed, or name refused | the authenticator's message, e.g. `the requested agent name is unavailable` | Second agent requesting a taken name under `DuplicateNamePolicy=reject`. **Preceded by an `authenticationFailed` frame** carrying the same message — read that before the socket goes |
+| `1009` Message too big | Frame exceeded `MaxFrameBytes` | `frame too large` | Sent a ~1.1 MB frame |
+
+**And one that is not the bridge's to send: `1006`.** If the bridge process is *killed* rather
+than asked to stop, there is no close handshake and your client synthesises `1006` (abnormal
+closure) with an **empty reason**. Captured, and worth branching on: `1000` means it left on
+purpose and will be back when restarted, `1006` means it vanished. Treat `1006` and `1001` as
+reconnect-with-backoff; treat `1002`, `1008` and `1009` as *fix your client first*, since
+reconnecting unchanged reproduces them immediately.
 
 Close reasons are truncated to 120 UTF-8 bytes. Log them; do not parse them.
 
@@ -931,6 +951,21 @@ can contribute candidates or spend your budget. Naming `openfin-container` scope
 container's own apps. Naming an agent that is not connected is refused with
 `ResolveError.DesktopAgentNotFound` — it is **not** widened back to a fan-out, so a stale agent
 name gives you an answer rather than a silently broader one.
+
+**What "no match" looks like on a targeted query, which is not what you would guess.** You get a
+**success with an empty `apps` array**, not `NoAppsFound` — because the agent you targeted answers
+the bridge with its own `NoAppsFound`, which makes it an `errorSource`, and `NoAppsFound` is
+returned only when there were no candidates **and** no failed peers ([3.1](#31-findintent)). That
+rule does not special-case a single destination: the one agent you asked is still "a peer that
+failed". So handle the empty array; `meta.errorDetails` will carry `NoAppsFound` if you want the
+distinction.
+
+**The bridge does not re-filter what a peer sends.** `resultType` and context filtering are applied
+to *container* apps by the bridge and to a remote agent's apps by **that agent**, which is the only
+party that knows them. A peer that filters sloppily therefore returns candidates that do not match
+your query, and they reach you unaltered. This is deliberate — a bridge second-guessing a peer's own
+declarations would be inventing facts — so **re-check `resultType` on candidates before you rely on
+it**, exactly as you would validate any other remote claim.
 
 ### 3.2 `findIntentsByContext`
 
@@ -1551,7 +1586,7 @@ does not). It **emits** twelve. Everything the bridge sends you is in this table
 | `DesktopAgentNotFound` | `raiseIntentResponse`; `findIntentResponse` / `findIntentsByContextResponse` | The deciding `desktopAgent` (`meta.destination` first, then `payload.app` on a raise) names no currently connected agent. Includes the case where that agent disconnected between your `findIntent` and your raise, and a discovery request targeted with `meta.destination` at an agent that has gone. |
 | `MalformedContext` | `raiseIntentResponse` | Either context gate failed — the standard context schema its `type` names, or the target app's registered input schema. **The two are wire-indistinguishable.** |
 | `IntentDeliveryFailed` | `raiseIntentResponse` | Delivery began and did not complete: no handler took it; a timeout **before** resolution; the target agent's outbound queue was full so the forward never left; a **post-connection policy refusal**; or a peer sent an error literal that is not a union member (this is the sanitising fallback). |
-| `ResolverUnavailable` | matching your request's type | **A per-agent quota refusal** (in-flight or rate), **an unexpected internal error** in the bridge, **or an exchange this bridge does not implement** (`open`, `findInstances`, `getAppMetadata` — see [§7](#7-what-we-do-not-send-and-do-not-implement)). **Wire-indistinguishable** — see below. |
+| `ResolverUnavailable` | matching your request's type | **A per-agent quota refusal** (in-flight or rate), **an unexpected internal error** in the bridge, **an exchange this bridge does not implement** (`open`, `findInstances`, `getAppMetadata` — see [§7](#7-what-we-do-not-send-and-do-not-implement)), **or a raise that ended without producing an answer** (an internal fault, or a shutdown that cancelled it mid-flight — the bridge answers rather than leaving you waiting). **Wire-indistinguishable** — see below. |
 | `IntentHandlerRejected` | `raiseIntentResultResponse` | The handler ran and threw. Delivery succeeded; the work failed. |
 | `NoResultReturned` | `raiseIntentResultResponse` | The handler was reached but produced nothing in time, or the instance vanished **after** resolution. Also: a channel-typed intent on a host that cannot serve the channel arm. |
 | `ResponseToBridgeTimedOut` | `errorDetails` item; `raiseIntentResponse`/`…ResultResponse` on a forwarded raise | A peer held the whole budget and said nothing — `PeerRequestTimeoutMs` for a fan-out leg, `ForwardRaiseTimeoutMs` for a forwarded raise. **A peer whose send queue was full lands here too**: your experience is identical (nobody answered), and the difference is the operator's fact, not yours. |

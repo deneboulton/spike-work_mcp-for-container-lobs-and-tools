@@ -78,6 +78,23 @@ public sealed class ReadinessTests
         Assert.Equal(11, body.GetProperty("fdc3Limits").GetProperty("maxRequestsPerSecondPerAgent").GetInt32());
         Assert.Equal(512, body.GetProperty("mcpLimits").GetProperty("defaultSamplingMaxTokens").GetInt32());
         Assert.Equal(100, body.GetProperty("mcpLimits").GetProperty("maxCompletionValues (spec-fixed)").GetInt32());
+
+        // docs/FDC3-WIRE-SPEC.md tells a client that `fdc3Limits` reports EVERY bound and timeout
+        // in its limits table. That is a promise about a set, so it is asserted as one: a bound
+        // added to the options without being surfaced here makes the published spec wrong, and
+        // nothing else in this suite would notice. (`sweepIntervalMs` was exactly that, found by
+        // checking the doc against a live body rather than by any test.)
+        var limits = body.GetProperty("fdc3Limits");
+        foreach (var bound in new[]
+        {
+            "maxFrameBytes", "outboundQueueDepth", "maxInFlightRequestsPerAgent",
+            "maxRequestsPerSecondPerAgent", "maxRemoteHops", "handshakeTimeoutMs", "agentTtlMs",
+            "degradedGraceMs", "sweepIntervalMs", "peerRequestTimeoutMs", "forwardRaiseTimeoutMs",
+            "drainTimeoutMs",
+        })
+        {
+            Assert.True(limits.TryGetProperty(bound, out _), $"`fdc3Limits` is missing `{bound}`, which FDC3-WIRE-SPEC §6 documents");
+        }
     }
 
     [Fact]

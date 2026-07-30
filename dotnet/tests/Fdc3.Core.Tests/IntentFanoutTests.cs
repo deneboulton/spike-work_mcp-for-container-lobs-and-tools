@@ -24,12 +24,23 @@ public sealed class IntentFanoutTests
             Task.FromResult<RaiseOutcome>(new RaiseOutcome.Failed(ResolveError.NoAppsFound, "no local apps"));
     }
 
-    private static AgentSessionRegistry Build(int peerTimeoutMs = 5000)
+    private static AgentSessionRegistry Build(int peerTimeoutMs = 5000, IPeerIntentBroker? peerBroker = null)
     {
         var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs };
-        var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
+        var broker = peerBroker ?? new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
         var router = new IntentRequestRouter(new EmptyCatalog(), broker, new RaiseLoopGuard(), Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
         return new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router);
+    }
+
+    /// <summary>A broker whose forwarded raise throws — the fault the backstop exists to absorb.</summary>
+    private sealed class ThrowingBroker : IPeerIntentBroker
+    {
+        public Task FanOutAsync<TPayload>(string requestType, TPayload payload, PeerAsk ask, IntentCollation collation,
+            Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess, AgentSession? destination, CancellationToken ct) =>
+            Task.CompletedTask;
+
+        public Task ForwardRaiseAsync(AgentSession target, RaiseIntentRequestPayload payload, PeerAsk ask, IRaiseRelay relay, CancellationToken ct) =>
+            throw new InvalidOperationException("simulated broker fault");
     }
 
     private static ReadOnlyMemory<byte> FindIntentReq(string intent, string uuid) => Frames.Utf8($$"""
@@ -477,6 +488,38 @@ public sealed class IntentFanoutTests
         var response = await WaitForFrame(originCh, "raiseIntentResponse");
         Assert.Equal("NoAppsFound", response.GetProperty("payload").GetProperty("error").GetString());
         Assert.Empty(targetCh.SentOfType(IntentMessageTypes.RaiseIntentRequest));
+    }
+
+    /// <summary>
+    /// The uniform failure backstop. Every ordinary path answers a raise on one of its own exits,
+    /// which is exactly why the gap was invisible: it looked as though every exit was covered, and
+    /// an exception escaping between them cost the origin its response ENTIRELY — the one outcome a
+    /// request/response protocol must never produce, since the agent then waits out its own timeout
+    /// learning nothing, and the exception goes unobserved on a fire-and-forget task.
+    ///
+    /// Asserted through the wire rather than through a log: what matters is that the socket gets a
+    /// terminal frame on the request's own correlation, which is the only thing that unblocks a
+    /// waiting client.
+    /// </summary>
+    [Fact]
+    public async Task A_raise_whose_broker_throws_still_answers_the_origin()
+    {
+        await using var registry = Build(peerBroker: new ThrowingBroker());
+        var (origin, originCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+        await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        await registry.DeliverAsync(origin, RaiseReq("ViewChart", "blotter", "zenith", "raise-boom"), CancellationToken.None);
+
+        var response = await WaitForFrame(originCh, "raiseIntentResponse");
+        Assert.Equal("raise-boom", RequestUuid(response));
+        // ResolverUnavailable, not IntentDeliveryFailed: from the caller's side this IS "not
+        // currently able to handle the request", and it is the literal the other capacity-shaped
+        // refusals already use, so a client's backoff branch covers it without a new case.
+        Assert.Equal("ResolverUnavailable", response.GetProperty("payload").GetProperty("error").GetString());
+
+        // And exactly one terminal frame: the backstop must never double-answer a raise, which is
+        // what the settle latch is for.
+        Assert.Single(originCh.SentOfType(IntentMessageTypes.RaiseIntentResponse));
     }
 
     [Fact]
