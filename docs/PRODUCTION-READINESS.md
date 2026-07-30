@@ -38,7 +38,7 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   `authRequired`/`authenticationFailed` path are complete; only the verifier is missing (and it
   **fails closed** if auth is switched on without one, by design).
 
-### Cross-agent isolation: asserted, with two named gaps
+### Cross-agent isolation: asserted, and the two named gaps are now closed
 
 The isolation claim — one hostile or broken agent must not degrade a healthy one — is proven by
 `dotnet/tests/Platform.Server.Tests`, which runs the assembled host on `TestServer` and drives it
@@ -53,13 +53,26 @@ oversized frame closes only the socket that sent it; and shutdown closes every a
 `NormalClosure` and a reason inside a bounded drain. See ARCHITECTURE.md, "What one agent is
 guaranteed against another".
 
-- **Demo-grade — a repeated agent-supplied `requestUuid` is dispatched twice.** The bridge treats
-  an agent's `requestUuid` as an opaque value to echo, so a duplicate produces two responses on one
-  correlation id. Nothing about it corrupts the bridge — its own waiters are keyed on uuids it
-  minted, and a peer replaying a *response* finds no waiter and is dropped — so this is a
-  caller-facing idempotency gap, not a security hole. Closing it needs a decision the spec does not
-  make for us: there is no FDC3 error member meaning "duplicate request". Skipped assertion:
-  `ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice`.
+**A repeated agent-supplied `requestUuid` is no longer dispatched twice** (2026-07-30). The
+`AgentRequestLedger` refuses to dispatch a second time while the first request is in flight, and the
+window is exactly that — *"until the request is fully resolved"* is where the spec ends the bridge's
+retention obligation, so remembering longer would be policy the standard does not ask for. The
+caller is told nothing extra, which is what let this be fixed at all: the vocabulary has no
+"duplicate request" member, and none is needed, because the first request is still running under
+that very id and answers on it. **One id, one answer.** A repeat arriving *after* resolution is a
+fresh request and is dispatched — the spec's own model, since uniqueness is the sender's SHOULD.
+`ProtocolAbuseTests.A_repeated_agent_requestUuid_is_not_dispatched_twice` is un-skipped, and its
+sibling pins the after-resolution case so a later widening cannot happen quietly.
+
+**Exchanges this bridge does not implement now answer rather than hang** (2026-07-30). `open`,
+`findInstances` and `getAppMetadata` are Request/Response exchanges the standard defines and this
+bridge deliberately does not serve — each is a second route to something an intent workflow already
+holds (`findIntent` candidates *are* `AppMetadata`, and carry `instanceId` when running), and `open`
+launches without an intent, which is outside the remit. Dropping them silently cost a conforming
+client its entire timeout to learn a fact the bridge knew instantly. They now answer
+`ResolveError.ResolverUnavailable`. The **"Request only"** exchanges (`broadcast`, the two
+`PrivateChannel` event messages) are still dropped, and that stays correct: the spec defines no
+response frame for them, so answering would be the invention.
 
 ### Post-connection policy refusal has no clean FDC3 mapping (open)
 
@@ -136,10 +149,43 @@ guaranteed against another".
   `NormalClosure` and a stated reason inside `Fdc3:DrainTimeoutMs`, so a connected agent learns the
   bridge is going rather than inferring it — which is what makes a deliberate reconnect possible.
 
+### Request-id correlation is per-process — the thing a hosted bridge would have to move first
+
+Not a shortcut so much as an assumption worth naming before anyone puts this behind a load
+balancer. **Bridging is correlation-based end to end**: every exchange is matched by
+`meta.requestUuid`, and the spec makes retaining that correlation a bridge obligation rather than a
+convenience —
+
+> "a Desktop Agent Bridge implementation MUST retain a record of `requestUuid` fields for request
+> message, until the request is fully resolved, allowing them to determine the destination for the
+> collated responses and effectively enforcing the routing policy for interactions."
+> — `agent-bridging/spec.md`
+
+Four pieces of state implement that today and **all four are in-process, keyed to one socket**:
+the fan-out/forward waiter table (`AgentSession.AwaitResponses`, keyed on bridge-minted uuids), the
+per-session `AgentRequestLedger` of in-flight ids, `ResultChannelRegistry`'s channel→holder mapping,
+and the `AgentSessionRegistry` itself.
+
+- **Demo-grade:** single process, single instance. A bridge that owns every socket can answer "whose
+  request was this" from local memory, which is why none of the above is durable or shared.
+- **Production, if the bridge is ever hosted or scaled out:** correlation must move with the
+  request, not with the process. Two agents in one exchange can land on different instances — the
+  asker on A, the answering peer on B — and B's response frame carries a `requestUuid` A minted and
+  nothing else, so B has no way to route it. Sticky sessions per socket are necessary but *not*
+  sufficient: a fan-out spans several sockets by definition. Options, in the order they get
+  expensive: pin all sockets of one desktop to one instance (simplest, and matches bridging's
+  one-bridge-per-desktop model); or externalise the correlation tables to a shared store, at which
+  point the per-second latency budgets (`PeerRequestTimeoutMs` 1500ms) become a distributed
+  deadline. Note also that WebSockets are long-lived and stateful, so an instance restart is an
+  agent disconnect — the drain behaviour above is what makes that survivable rather than silent.
+- **The related bound to keep:** `AgentRequestLedger` remembers an id only while its request is in
+  flight, which is exactly where the spec ends the obligation. Anything that widens it (a replay
+  cache, an idempotency window) turns a bounded per-session set into retained *responses*, and that
+  is the point at which a shared store stops being optional.
+
 ### Per-agent quotas: memory, capacity and rate are all bounded
 
-Every control in the design's limits table is enforced except one (duplicate `requestUuid`, above),
-and each bounds a different resource:
+Every control in the design's limits table is now enforced, and each bounds a different resource:
 
 | Resource | Control | What a breach costs the offender |
 |---|---|---|

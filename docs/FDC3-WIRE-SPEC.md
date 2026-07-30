@@ -1537,7 +1537,7 @@ does not). It **emits** twelve. Everything the bridge sends you is in this table
 | `DesktopAgentNotFound` | `raiseIntentResponse`; `findIntentResponse` / `findIntentsByContextResponse` | The deciding `desktopAgent` (`meta.destination` first, then `payload.app` on a raise) names no currently connected agent. Includes the case where that agent disconnected between your `findIntent` and your raise, and a discovery request targeted with `meta.destination` at an agent that has gone. |
 | `MalformedContext` | `raiseIntentResponse` | Either context gate failed — the standard context schema its `type` names, or the target app's registered input schema. **The two are wire-indistinguishable.** |
 | `IntentDeliveryFailed` | `raiseIntentResponse` | Delivery began and did not complete: no handler took it; a timeout **before** resolution; the target agent's outbound queue was full so the forward never left; a **post-connection policy refusal**; or a peer sent an error literal that is not a union member (this is the sanitising fallback). |
-| `ResolverUnavailable` | matching your request's type | **A per-agent quota refusal** (in-flight or rate), **or** an unexpected internal error in the bridge. **Wire-indistinguishable** — see below. |
+| `ResolverUnavailable` | matching your request's type | **A per-agent quota refusal** (in-flight or rate), **an unexpected internal error** in the bridge, **or an exchange this bridge does not implement** (`open`, `findInstances`, `getAppMetadata` — see [§7](#7-what-we-do-not-send-and-do-not-implement)). **Wire-indistinguishable** — see below. |
 | `IntentHandlerRejected` | `raiseIntentResultResponse` | The handler ran and threw. Delivery succeeded; the work failed. |
 | `NoResultReturned` | `raiseIntentResultResponse` | The handler was reached but produced nothing in time, or the instance vanished **after** resolution. Also: a channel-typed intent on a host that cannot serve the channel arm. |
 | `ResponseToBridgeTimedOut` | `errorDetails` item; `raiseIntentResponse`/`…ResultResponse` on a forwarded raise | A peer held the whole budget and said nothing — `PeerRequestTimeoutMs` for a fan-out leg, `ForwardRaiseTimeoutMs` for a forwarded raise. **A peer whose send queue was full lands here too**: your experience is identical (nobody answered), and the difference is the operator's fact, not yours. |
@@ -1548,7 +1548,7 @@ does not). It **emits** twelve. Everything the bridge sends you is in this table
 `InvalidArguments`, `IntentListenerConflict`, and every `ChannelError`/`OpenError` member other
 than the two shared literals above.
 
-**Three places where you cannot branch on the literal, and must not try.** These are honest
+**Four places where you cannot branch on the literal, and must not try.** These are honest
 consequences of a closed vocabulary that has no member for the situation, and closing them
 would mean inventing a literal or adding a field — which breaks every agent that validates its
 frames:
@@ -1556,6 +1556,7 @@ frames:
 | Ambiguity | What you receive | What to do instead |
 |---|---|---|
 | A **quota refusal** vs the bridge's **internal-error** path | Both: `ResolverUnavailable` | Treat `ResolverUnavailable` as *retryable after a backoff*. That is right for a quota and harmless for an internal error. |
+| An **unimplemented exchange** vs either of the above | All: `ResolverUnavailable` | The exception to the backoff advice, and the one case worth hard-coding: `open`, `findInstances` and `getAppMetadata` are **permanently** unavailable here, so retrying them only burns your quota. Do not call them; take instance and metadata from `findIntent` candidates, which carry both. |
 | A **policy refusal** (a post-connection authorisation denial) vs a genuine **delivery failure** | Both: `IntentDeliveryFailed` | Do not retry aggressively. Surface it to the user as "could not be delivered". The reason reaches the container's own log and activity feed, not you. |
 | **Standard-context** malformation vs the **target app's** input-schema rejection | Both: `MalformedContext` | Validate against the standard schemas yourself before sending — that eliminates the first cause, so what remains is the target's own contract. |
 
@@ -1850,20 +1851,25 @@ Governed by `Fdc3:DuplicateNamePolicy`, default **`derive`**.
 
 ### 5.9 Duplicate `requestUuid`: a hazard you own
 
-**A repeated agent-supplied `requestUuid` is dispatched twice.** The bridge treats your uuid as
-an opaque value to correlate and echo; it does not deduplicate. Send the same
-`findIntentRequest` uuid twice and the fan-out runs twice, the target work happens twice, and
-**two responses arrive quoting the same `requestUuid`**.
+**Reuse a `requestUuid` and the outcome depends on timing** — which is why it stays a hazard you
+own even though the bridge now defends the case that matters.
 
-Stated plainly because it is a caller-facing gap and not an accident:
+- **While the first request is still in flight**, a repeat is **not dispatched again**. You get
+  **one answer on that id**: the original's. Nothing extra is sent — FDC3's closed union has no
+  member meaning "duplicate request", and none is needed, because the request you duplicated is
+  still running under that very id. A second frame would put two responses on one correlation,
+  which is the confusion the id exists to prevent.
+- **Once the first has resolved**, the same id is an **ordinary new request** and is dispatched.
+  The bridge has forgotten it by then, deliberately: the standard ends the obligation exactly
+  there — *"a Desktop Agent Bridge implementation MUST retain a record of `requestUuid` fields for
+  request message, until the request is fully resolved"* — so a longer memory would be policy the
+  standard does not define, and you must not build on one.
 
-- **Nothing on the bridge is corrupted.** Its own waiters are keyed on uuids *it* minted, so
-  its internal correlation is unaffected.
-- **The design intends to reject duplicates** rather than double-dispatch. It does not yet,
-  because FDC3's closed union has **no member meaning "duplicate request"**, and inventing one
-  is a standards-track decision rather than a private one. The behaviour may change; a future
-  revision may refuse duplicates with some literal on the request's own response type.
-- **Today, idempotency is entirely your problem.**
+**So do not treat this as idempotency.** It is a double-dispatch guard with a window you cannot
+observe. Uniqueness remains **your** obligation and the standard says so: *"whenever a request
+message is generated by a Desktop Agent it should contain a unique `meta.requestUuid` value"*, a
+UUID per RFC 4122. Note also that the standard's only uuid-invalidity rule concerns *omission*, not
+repetition — which is precisely why a repeat is absorbed rather than refused.
 
 **What you must do:**
 
@@ -2043,17 +2049,33 @@ file?". Read them at startup if your behaviour depends on them.
 
 A client built against the standard rather than against *this* bridge will look for these.
 Every one of them is a `type` you may safely never handle, or a behaviour you must not wait
-for. **Well-formed frames for unimplemented types are silently dropped on an `Active` socket:
-no response, no error, no close.** Do not register a waiter for them.
+for. **Which of the two depends on whether the standard defines a response for the exchange**, and
+this bridge follows that line exactly:
 
-**Message types we never send, and silently drop from you:**
+- an unimplemented **Request/Response** exchange is **refused** with
+  `ResolveError.ResolverUnavailable` on its own response type, so you fail fast;
+- an unimplemented **Request only** exchange is **silently dropped** — there is no response frame
+  in the standard to send, and none is invented. Do not register a waiter for those.
+
+**Request/Response exchanges we refuse — you get an error frame, not silence:**
+
+| `type` | You receive | Notes |
+|---|---|---|
+| `openRequest` | `openResponse`, `payload.error: "ResolverUnavailable"` | `fdc3.open`. Out of scope: this bridge serves intent workflows, and launching an app *without* an intent is not one. Raising an intent at a candidate with no `instanceId` already launches it. |
+| `findInstancesRequest` | `findInstancesResponse`, same literal | Out of scope. You cannot enumerate instances of an app; `findIntent`'s candidates are the only instance information available — and they carry `instanceId` when the provider is running. |
+| `getAppMetadataRequest` | `getAppMetadataResponse`, same literal | Out of scope. `AppMetadata` reaches you only as a `findIntent` candidate — which *is* an `AppMetadata`, so nothing is withheld. |
+
+`ResolverUnavailable` is the closest member of the closed union (*"not currently able to handle the
+request"*) and is legal on all three, being a member of both `OpenError` and `ResolveError`. **You
+cannot distinguish it from a genuine refusal or from a quota rejection** — the union has no
+"unsupported exchange" member and we do not invent one. Treat these three as permanently
+unavailable rather than retrying them.
+
+**Request-only types we never send, and silently drop from you:**
 
 | `type` | Notes |
 |---|---|
-| `broadcastRequest` | Plain `broadcast` on a user or app channel. **Not implemented.** An agent that broadcasts will not reach container apps, and will get no error saying so. Note the distinction: channel **state** is synchronised at connect (step 5, required to connect at all), and `PrivateChannel.*` messaging **is** implemented — but only for a channel handed back as an intent result. |
-| `openRequest` | `fdc3.open`. Out of scope. |
-| `findInstancesRequest` | Out of scope. You cannot enumerate instances of an app; `findIntent`'s candidates are the only instance information available. |
-| `getAppMetadataRequest` | Out of scope. `AppMetadata` reaches you only as a `findIntent` candidate. |
+| `broadcastRequest` | Plain `broadcast` on a user or app channel. **Not implemented.** An agent that broadcasts will not reach container apps, and will get no error saying so — the exchange defines no response frame, so there is nothing to say it with. Note the distinction: channel **state** is synchronised at connect (step 5, required to connect at all), and `PrivateChannel.*` messaging **is** implemented — but only for a channel handed back as an intent result. |
 | `PrivateChannel.eventListenerAdded` | **Knowing omission.** These tell a bridge which lifecycle handlers a channel's *creator* has registered, so an agent may skip sending events nobody listens for. This bridge always forwards, so the optimisation has nothing to switch off; a message whose only effect is to suppress correct behaviour is better absent than half-honoured. |
 | `PrivateChannel.eventListenerRemoved` | Same. |
 
@@ -2081,9 +2103,9 @@ reach you through a collated response): `NotConnectedToBridge`, `ResolverTimeout
 | **Port range 4475–4575 and discovery by scanning** | Configure `ws://localhost:7346/fdc3`. Scanning will not find us. |
 | **A bridging `addIntentListener`** — there is no such message in the standard | You cannot declare your apps. You are discovered only by answering fan-out. Remote apps are consequently never registered into the container's own registry, and never appear on its MCP surface. |
 | **JWT verification** | The seam exists; no verifier ships. `authRequired: false` admits any local process. |
-| **Deduplicating `requestUuid`** | See [5.9](#59-duplicate-requestuuid-a-hazard-you-own). Idempotency is yours. |
+| **Idempotency on `requestUuid`** | A repeat is not dispatched twice *while the first is in flight*, and after it resolves the same id is a fresh request. See [5.9](#59-duplicate-requestuuid-a-hazard-you-own). Uniqueness is yours. |
 | **A `MalformedMessage` response to a *frame-level* malformation** | You get a close instead. See [5.3](#53-malformed-frames-two-different-treatments). |
-| **A `MalformedMessage` response to an unimplemented `type`** | You get silence instead. |
+| **A distinct literal for an unimplemented `type`** | The three Request/Response exchanges answer `ResolverUnavailable`, indistinguishable from a genuine refusal; the Request-only ones stay silent. See §7's two tables above. |
 | **Joining an existing bridge as an agent** | This process hosts the bridge; it does not dial into one. Bridging is a star topology with one bridge per desktop. |
 | **Two-way result channels** | A result channel is creator → holder. Broadcasting into a container-created channel is dropped. |
 | **Any heartbeat or keepalive frame** | None exists in bridging, and none is accepted. Rely on WebSocket ping/pong; `Degraded` is harmless. |

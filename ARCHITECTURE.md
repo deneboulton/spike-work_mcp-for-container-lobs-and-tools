@@ -668,6 +668,50 @@ itself as its own destination is asked and answers about its own apps. It is use
 and refusing it would need an error member the closed 24-member vocabulary does not have. Inventing
 one is exactly what breaks agents that validate.
 
+### Silence is only an answer where the spec defines no response
+
+Two of this bridge's conformance gaps turned out to be the same mistake wearing different clothes:
+treating "we do not do that" as a reason to say nothing. The distinction that resolves both is not
+*implemented vs not* but **what the exchange promises its caller**.
+
+Bridging defines twelve exchanges. For `broadcast` and the two `PrivateChannel` event messages there
+is no response frame in the schema at all — nobody is waiting, and dropping them is conformant.
+`open`, `findInstances` and `getAppMetadata` are Request/Response: the caller *is* waiting, and
+silence costs it a full client-side timeout to learn something the bridge knew on arrival. Worse
+than slow, it is **undiagnosable** — silence from a bridge that does not implement an exchange is
+byte-identical to silence from one that is merely overloaded. So the three now answer
+`ResolverUnavailable`, and the Request-only ones still do not.
+
+Not implementing them stays the right call, and it is a scope decision rather than a gap: a
+`findIntent` candidate **is** an `AppMetadata` and carries `instanceId` when the provider is
+running, so `findInstances` and `getAppMetadata` are second routes to what an intent caller already
+holds, and `open` launches without an intent, which is outside the remit that justifies this bridge.
+Only the silence was ever the defect.
+
+The literal is `ResolverUnavailable` for the same reason the quota refusal uses it — *"not currently
+able to handle the request"* is the only member of the closed union that describes the situation —
+and the choice is only available because that member sits in **both** `OpenError` and `ResolveError`,
+which is what lets one literal serve all three exchanges' error payloads. What a client cannot do is
+tell any of the three causes apart, and that is recorded rather than papered over.
+
+**The duplicate `requestUuid` control is the same lesson from the other end.** It sat open for two
+batches on the premise that refusing a duplicate needed an error member FDC3 does not have. The
+premise was wrong, and reading the spec is what showed it: the retention rule
+(`spec.md:788` — *"MUST retain a record of `requestUuid` fields for request message, until the
+request is fully resolved"*) says how long to remember, the uniqueness rule (`:743`) puts the
+obligation on the sender as a SHOULD, and the only invalidity rule (`:745`) is about **omission**,
+never repetition. Together they describe a bridge that suppresses a duplicate *while the first is in
+flight* and says nothing — because the first request is still running under that very id and will
+answer on it. One id, one answer. No literal needed, and no memory beyond what the spec already
+mandates: an id set bounded by the in-flight quota, rather than a cache of responses whose size
+nobody could name.
+
+A repeat arriving after resolution is therefore dispatched as a fresh request. That is not a
+residual gap but the spec's model, and it is pinned by a test so a future "helpful" widening into a
+replay cache cannot happen quietly — that widening is also the point at which a hosted, multi-instance
+bridge would need shared correlation state, which
+[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) now spells out.
+
 ### A result type is a declaration, and absence is one too
 
 FDC3 lets a caller narrow discovery by what an intent hands BACK:

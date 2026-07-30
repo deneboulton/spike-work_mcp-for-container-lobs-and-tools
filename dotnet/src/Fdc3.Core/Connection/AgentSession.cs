@@ -144,6 +144,13 @@ public sealed class AgentSession : IAsyncDisposable
     public AgentQuota Quota { get; }
 
     /// <summary>
+    /// The request ids this session currently has in flight, so a repeated one is not dispatched
+    /// twice. Session-scoped for the same reason <see cref="Quota"/> is, and bounded by it — see
+    /// <see cref="AgentRequestLedger"/> for the spec sentence that fixes the window at "in flight".
+    /// </summary>
+    public AgentRequestLedger Requests { get; } = new();
+
+    /// <summary>
     /// The name the BRIDGE assigned, available only from <see cref="AgentConnectionState.Active"/>
     /// onwards. Never the name the agent requested.
     /// </summary>
@@ -410,6 +417,7 @@ public sealed class AgentSession : IAsyncDisposable
         // ReleaseAll makes those late disposals no-ops (see AgentQuota's generation counter), so
         // the counter cannot be driven negative by a teardown racing a request's finally.
         Quota.ReleaseAll();
+        Requests.ReleaseAll();
         _outbound.Writer.TryComplete();
         await _cts.CancelAsync().ConfigureAwait(false);
         try

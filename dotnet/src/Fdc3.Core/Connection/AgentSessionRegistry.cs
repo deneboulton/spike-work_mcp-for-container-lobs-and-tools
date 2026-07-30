@@ -228,9 +228,34 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
                         ? AgentFrameOutcome.Accepted
                         : AgentFrameOutcome.Ignored;
                 }
-                // Anything else is well-formed but outside what we implement (broadcast, user and
-                // app channels). Dropping it silently is honest (docs/FDC3-COVERAGE.md advertises no
-                // such support) and is not a reason to kill an otherwise healthy agent.
+                // An exchange we do not implement but which the spec gives a RESPONSE — `open`,
+                // `findInstances`, `getAppMetadata`. The caller is waiting for a frame, so silence
+                // costs it a full timeout to learn something we knew immediately. See
+                // UnsupportedExchanges for why these are refused rather than built, and why one
+                // literal is legal across all three.
+                if (UnsupportedExchanges.TryResponseType(bridging.Type, out var responseType))
+                {
+                    // With no requestUuid there is no correlation to answer on — the same wall the
+                    // quota refusal hits, and the same honest outcome.
+                    var requestUuid = bridging.Meta.ValueKind == JsonValueKind.Object
+                        && bridging.Meta.TryGetProperty("requestUuid", out var u)
+                        && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
+                    if (requestUuid is not { Length: > 0 })
+                    {
+                        _log.LogDebug("fdc3 session {Session} sent `{Type}` with no requestUuid; dropped", session.SessionId, bridging.Type);
+                        return AgentFrameOutcome.Ignored;
+                    }
+                    _log.LogInformation(
+                        "fdc3 session {Session} sent `{Type}`; refusing with `ResolverUnavailable` — this bridge implements intent exchanges only",
+                        session.SessionId, bridging.Type);
+                    session.TrySend(UnsupportedExchanges.Refusal(responseType, requestUuid, _options.ContainerAgentName, _time.GetUtcNow()));
+                    return AgentFrameOutcome.Accepted;
+                }
+                // Anything else is well-formed but outside what we implement, AND is a "Request only"
+                // exchange with no response frame defined (broadcast, user and app channels, the two
+                // PrivateChannel event messages). Dropping it silently is conformant — there is
+                // nothing to answer with, and no caller waiting — and is not a reason to kill an
+                // otherwise healthy agent. docs/FDC3-COVERAGE.md advertises no such support.
                 _log.LogDebug("fdc3 session {Session} sent `{Type}`, which this bridge does not handle",
                     session.SessionId, bridging.Type);
                 return AgentFrameOutcome.Ignored;
