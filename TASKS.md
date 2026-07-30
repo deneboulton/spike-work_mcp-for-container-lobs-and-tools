@@ -1092,6 +1092,72 @@ Items that were opened and closed without a batch of their own. Recorded here ra
   bug was identical in each, so a fix applied to the noticed one would have left the others) and
   asserts the socket stays usable afterwards. Docs: FDC3-COVERAGE.
 
+## FDC3 conformance hardening (added 2026-07-30, after the wire-doc audit)
+
+**Read this framing first — it decides whether these are urgent.** `docs/FDC3-WIRE-SPEC.md` is
+**publishable as it stands**: every claim in it was checked against the vendored spec (36/36 quotes
+verbatim, 12/12 limits, exchange types, request *and* response schemas, all anchors), and the one
+real violation the audit found — the raise's `meta.source`/`meta.destination` — is fixed and
+enforced. Nothing below blocks handing the doc to an integrating team.
+
+What the audit actually exposed is narrower and more interesting: **our conformance is reviewed,
+not mechanical.** The raise-meta bug existed because a schema said `required`, our C# record did not
+model it, and nothing in the build compared the two. That is a *class*, and the fix so far closed
+one instance of it by hand. These items close the class.
+
+Two facts to save the next session time, because both are counter-intuitive and both were checked:
+`DesktopAgentImplementationMetadata` (what rides `allAgents`) requires `desktopAgent` and **not**
+`appMetadata`, and is `additionalProperties: false` over five members — our
+`DesktopAgentImplementationMetadata.From` correctly *projects* rather than echoing, so an agent
+sending extra members cannot make our frame non-conformant. Do not "fix" either; they are right.
+
+- [ ] **Validate inbound bridging frames against the vendored schemas, not just against our
+  records.** Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
+  record marks `required` and a type mismatch, and it catches nothing else. It cannot catch a member
+  the schema forbids (`additionalProperties: false` appears throughout, and unknown members are
+  silently ignored by `System.Text.Json`), a constraint we did not model, or — the raise-meta case —
+  a `required` our record simply got wrong. `spec.md:861` makes validating *"all messages that flow
+  to and from Desktop Agents"* a MUST, so this is conformance, not belt-and-braces.
+  **The machinery already exists and is the model to copy:** `ContextSchemaCatalog`
+  (`Fdc3.Core/Protocol/`) embeds the vendored *context* schemas as assembly resources, resolves
+  `$ref` through a private registry whose fetcher refuses the network, and is built eagerly at
+  `AddFdc3Surface` so a missing schema kills the process at startup rather than degrading to no
+  validation per message. Do the same for `schemas/bridging/*.schema.json`.
+  Three things to decide rather than assume: (1) whether a schema failure is `MalformedMessage` for
+  every message type or whether the connection steps close the socket as they do now (the
+  pre-`Active` asymmetry in FDC3-WIRE-SPEC §5.3 is deliberate and must survive); (2) the cost — a
+  schema evaluation per inbound frame, on the receive loop, needs measuring against
+  `PeerRequestTimeoutMs`; (3) the `$ref`s reach `../api/*.schema.json`, so the embedded set is
+  larger than the bridging directory alone. Definition of done: a frame that violates any bridging
+  schema is refused with the same literal the hand-written checks use today, every existing test
+  still passes unchanged (they send conformant frames), and at least one test proves a
+  previously-accepted malformation is now refused.
+- [ ] **Validate our OUTBOUND frames against the vendored schemas, in tests.** The golden tests pin
+  bytes against *our own expectations*, which is why
+  `PrivateChannelBroadcastPayload`'s stray serialized `type` survived until a human wrote the wire
+  doc and noticed — it round-tripped inbound bytes and never asserted what we emit. A test that
+  runs every frame the bridge can send through its schema would have caught it mechanically, and is
+  cheap once the previous item has embedded the schemas. Definition of done: one test per emitted
+  frame type (both response envelopes, `bridgeRequest`, the four connection steps, the
+  `PrivateChannel.*` bridge requests), each asserting schema-valid; mutation-check by reintroducing
+  the `type` member that bug added. **This is the higher-value of the two** if only one gets done —
+  what we emit is what an integrator parses, and we currently have no mechanical guarantee about it.
+- [ ] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
+  Falls out of the first item and is a genuine judgement call rather than a bug: strictly, a frame
+  carrying an undeclared member is malformed and MUST be refused; pragmatically, refusing unknown
+  members makes this bridge brittle against agents built for a later FDC3 revision. The standard
+  gives no forward-compatibility guidance for bridging. Whatever is chosen, it belongs in
+  FDC3-COVERAGE as a stated posture — right now we are permissive **by omission**, which is the
+  worst version of either answer.
+- [ ] **Precision: `findInstances` is "Request Response (collated) *or* (single)".** Its ref page
+  offers both; ARCHITECTURE and this file call it "collated". Not in the wire doc (which does not
+  classify it), so this is internal-doc tidying only.
+- [ ] **Capture close code `1000` over a raw socket.** The other five are captured; `1000` is proven
+  by `ShutdownTests` driving the real drain over a real `WebSocketClient`, which is arguably better
+  evidence — but the session that tried could not deliver Ctrl+C to a detached process. Worth ten
+  minutes from a terminal that can, purely so the doc's close-code table is uniformly
+  session-captured.
+
 ### Open, still
 
 *Conformance gaps first, ordered by how much a consuming client would care; most were found by
@@ -1104,6 +1170,17 @@ resolved by reading the spec rather than by choosing a literal, and that is wort
 first item is the largest genuinely-decided piece of work. Note the standing discipline: a claim
 about the container is not proven by unit tests, so anything touching intent delivery, `getResult()`
 or channels needs the live OpenFin run.*
+
+*If you are here to work on FDC3 conformance specifically, start at
+[FDC3 conformance hardening](#fdc3-conformance-hardening-added-2026-07-30-after-the-wire-doc-audit)
+above rather than in this list, and read its framing paragraph before deciding anything is urgent —
+the wire doc ships as it stands, and those items are about making conformance mechanical rather
+than about closing known gaps. Three habits from the sessions that produced them, in order of how
+much time they saved: **quote the vendored spec, never recall it** (every claim in FDC3-WIRE-SPEC
+is a verbatim quote for this reason); **check the premise before accepting that an item is
+blocked** — two items sat open for batches on error-vocabulary decisions that reading the spec
+dissolved; and **mutation-check every new test**, because several of these fixes were in code paths
+where nothing failed when the guard was removed.*
 
 - [ ] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
   agent.** Noticed while live-verifying the result-channel keying, and recorded rather than fixed
