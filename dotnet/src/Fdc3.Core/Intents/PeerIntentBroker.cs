@@ -72,6 +72,19 @@ public interface IPeerIntentBroker
     /// ALONGSIDE the identity of the peer that sent it — see <see cref="PeerIntentBroker.Stamp"/>
     /// for why the answering agent must be threaded through rather than inferred — and returns
     /// false if the payload could not be understood (which makes that peer an error source).
+    ///
+    /// <paramref name="destination"/> narrows the fan-out to exactly one agent, which is the
+    /// bridge's <c>meta.destination</c> branch: "forward it to the specified destination agent,
+    /// annotate the request as requiring only a response from the specified agent, await the
+    /// response or the specified timeout" (<c>agent-bridging/spec.md:887</c>). Null takes the
+    /// <c>else</c> arm — every peer. Everything else about the exchange is unchanged — the same
+    /// deadline, the same collation trio — because a single-destination request is the same machinery
+    /// over a one-element target set, and a caller that has to distinguish "the one agent I asked
+    /// timed out" from "everyone timed out" reads <c>errorSources</c> either way.
+    ///
+    /// Deliberately NOT optional: an origin that cannot express a destination should say so at the
+    /// call site rather than by omitting an argument, because the two are the spec's two branches and
+    /// silently defaulting into one of them is how the field came to be ignored in the first place.
     /// </summary>
     Task FanOutAsync<TPayload>(
         string requestType,
@@ -79,6 +92,7 @@ public interface IPeerIntentBroker
         PeerAsk ask,
         IntentCollation collation,
         Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess,
+        AgentSession? destination,
         CancellationToken ct);
 
     /// <summary>
@@ -153,11 +167,20 @@ public sealed class PeerIntentBroker(
         PeerAsk ask,
         IntentCollation collation,
         Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess,
+        AgentSession? destination,
         CancellationToken ct)
     {
         // A container-origin ask holds no session, so it excludes nothing — and no session id is
         // ever the empty string, so the sentinel cannot accidentally skip a real agent.
-        var targets = ask.Peers.ActivePeersExcept(ask.ExcludeSessionId ?? string.Empty);
+        //
+        // The single-destination branch does NOT apply the asker exclusion, and that is the spec's
+        // letter rather than an oversight: the exclusion clause lives only in the fan-out branch
+        // ("forward it to all other Desktop Agents (not including the source)"), so an agent that
+        // names itself as its own destination is asked, and answers about its own apps. Refusing it
+        // instead would need an error member the closed vocabulary does not have.
+        IReadOnlyList<AgentSession> targets = destination is not null
+            ? [destination]
+            : ask.Peers.ActivePeersExcept(ask.ExcludeSessionId ?? string.Empty);
         if (targets.Count == 0) return;
         var deadline = TimeSpan.FromMilliseconds(options.PeerRequestTimeoutMs);
         var operation = OperationOf(requestType);

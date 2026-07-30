@@ -187,4 +187,40 @@ suite('two agents: one raises at an app the other fronts', () => {
     const viewChart = appIntents.find((a) => a.intent.name === 'ViewChart');
     expect(viewChart?.apps.some((a) => a.appId === 'zenith-charts')).toBe(true);
   });
+
+  it('asks one named agent when findIntent carries a destination', async () => {
+    // The spec's single-destination branch (agent-bridging/spec.md:887) over real sockets. A THIRD
+    // agent fronting an app for the SAME intent is what makes this a test rather than a coincidence:
+    // returning zenith's app proves nothing on its own, because a fan-out would return it too. What
+    // separates the branches is the app that must be ABSENT.
+    const third = new Fdc3Agent({
+      url: FDC3_URL,
+      requestedName: 'meridian',
+      requestTimeoutMs: 15000,
+      provides: {
+        apps: [{ appId: 'meridian-charts', instanceId: 'm-1', intents: [{ intent: 'ViewChart', contextType: 'fdc3.instrument' }] }],
+        onRaise: () => ({ type: 'fdc3.chart' }),
+      },
+    });
+    await third.connect();
+    try {
+      // Untargeted: both agents answer, so both apps are discoverable at all.
+      const all = await consumer.findIntent('ViewChart');
+      expect(all.apps.map((a) => a.appId).sort()).toEqual(expect.arrayContaining(['meridian-charts', 'zenith-charts']));
+
+      const targeted = await consumer.findIntent('ViewChart', undefined, undefined, 'zenith');
+      expect(targeted.apps.some((a) => a.appId === 'zenith-charts')).toBe(true);
+      expect(targeted.apps.some((a) => a.appId === 'meridian-charts')).toBe(false);
+
+      // An agent that is not connected is refused rather than silently widened to everyone — the
+      // same literal a pre-targeted raise gets, which is what lets a client branch on one fact once.
+      const err = await consumer
+        .findIntent('ViewChart', undefined, undefined, 'ghost')
+        .then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(Fdc3BridgeError);
+      expect((err as Fdc3BridgeError).fdc3Error).toBe('DesktopAgentNotFound');
+    } finally {
+      third.close();
+    }
+  }, 20000);
 });

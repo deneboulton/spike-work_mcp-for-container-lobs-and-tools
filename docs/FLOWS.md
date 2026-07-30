@@ -928,7 +928,13 @@ sequenceDiagram
     end
     W-->>A: findIntentResponse {apps: container + zenith,<br/>meta.sources:[zenith], errorSources:[zephyr]}
 
-    A->>W: raiseIntentRequest {intent, context, app{appId, desktopAgent: zenith}}
+    Note over A,W: …or the same question, scoped to one agent
+    A->>W: findIntentRequest {intent} meta.destination{desktopAgent: zenith}
+    W->>B: findIntentRequest [zenith ONLY — no local query, no other peer]
+    B-->>W: findIntentResponse {appIntent}
+    W-->>A: findIntentResponse {apps: zenith only, meta.sources:[zenith]}
+
+    A->>W: raiseIntentRequest {intent, context, app{appId, desktopAgent: zenith}}<br/>meta.destination{desktopAgent: zenith}
     W->>B: raiseIntentRequest [forwarded down zenith's socket]
     B-->>W: raiseIntentResponse {intentResolution}
     W-->>A: raiseIntentResponse (relayed, meta.sources:[zenith])
@@ -936,9 +942,16 @@ sequenceDiagram
     W-->>A: raiseIntentResultResponse (relayed)
 ```
 
-A raise at an unconnected agent answers `DesktopAgentNotFound`; a target that drops mid-flight fails
-the origin fast with `AgentDisconnected` (bulk eviction's outward face) rather than waiting out the
-forward budget. If fan-out latency ever matters, the fix is a bridge-side cache keyed on
+The second `findIntent` is the spec's **other** forwarding branch, and the fan-out above is only the
+`else` arm of it (`agent-bridging/spec.md:887`): `meta.destination` scopes a request to one agent, and
+because a discovery payload has no `app` member it is the only way such a request can be targeted at
+all. Routing reads `meta.destination.desktopAgent` first and falls back to `payload.app.desktopAgent`
+— which for a conformant raise is the same name, since the sender is told to copy one into the other.
+
+A raise at an unconnected agent answers `DesktopAgentNotFound` — as does a *targeted discovery*
+request naming one, rather than quietly widening back to a fan-out. A target that drops mid-flight
+fails the origin fast with `AgentDisconnected` (bulk eviction's outward face) rather than waiting out
+the forward budget. If fan-out latency ever matters, the fix is a bridge-side cache keyed on
 `connectedAgentsUpdate` — behind this same wire, not a new message (docs/PRODUCTION-READINESS.md).
 
 ## Container app raises at a remote agent (Stage 5 batch 3c — inside → out)

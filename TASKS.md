@@ -818,6 +818,37 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **`meta.destination` is the routing key, and the single-destination branch is implemented**
+  (done 2026-07-30, live-verified). The spec decides between the bridge's two forwarding branches on
+  one field (`agent-bridging/spec.md:887`) and we read neither — routing came from
+  `payload.app.desktopAgent`, so only the `else` arm existed.
+  It hid because the two fields agree for a conformant raise (`:531` makes the sender copy `app` into
+  `meta.destination`) **and because our own reference agent never sent the field**, which made it
+  structurally unable to detect a bridge that ignored it. That is fixed too, and it is the same move
+  as the earlier `.strict()` one: an implementation that only ever sends the redundant copy is not
+  evidence about the field that matters. `packages/fdc3-agent` now sets `meta.destination` on a
+  targeted raise and takes an optional `desktopAgent` on `findIntent`/`findIntentsByContext`.
+  **Discovery is where the branches genuinely part company** — those payloads have no `app` member,
+  so `destination` is the only way to say "ask just this agent", and fanning such a request out
+  returns candidates from agents the caller excluded while spending the caller's budget on them.
+  `RouteDiscovery` resolves a destination into one of three things: the container's registry alone
+  (the container is an addressable agent), one named peer alone, or a refusal
+  (`ResolveError.DesktopAgentNotFound` — the literal a pre-targeted raise already answers for the
+  same fact) rather than a silent widening back to a fan-out. A destination naming an app but no
+  agent reads as **absent** and is answered locally, which is the reading the spec gives its sender.
+  The single-destination branch deliberately applies **no source exclusion**: that clause exists only
+  in the `else` arm, so an agent naming itself is asked — useless, harmless, and refusing it would
+  need an error member the closed 24-member vocabulary does not have.
+  411 xunit + 1 skipped (was 405) / 250 vitest + 18 skipped, 0 warnings, typecheck clean. Five of the
+  six new C# tests are **mutation-checked** — stubbing the destination read to null turns exactly
+  those red; the sixth asserts the unchanged local-fallback behaviour on purpose, so it stays green.
+  **Live against a real bridge:** 29 `fdc3-agent` (incl. all live) + 103 `kernel` green, with a new
+  two-agent case where a **third** agent fronting the same intent is what makes the targeted answer
+  evidence rather than a coincidence — untargeted returns both agents' apps, targeted returns only
+  the named one, and an unconnected name is refused. Docs: FDC3-WIRE-SPEC (§2.2, §3.1, §3.2, §3.3
+  routing table, the error table, and the deviation row deleted from §7), FDC3-COVERAGE, CAPABILITIES,
+  FLOWS (the fan-out diagram now shows both branches), ARCHITECTURE "The routing key is
+  `meta.destination`, and the fan-out is only the `else` arm".
 - [x] **A capabilities doc: what each component provides** (done 2026-07-29).
   `docs/CAPABILITIES.md` — 28 entries across the seven .NET assemblies, the TS packages (finer
   than one per package, because that is where their distinct owners actually sit) and the four
@@ -869,26 +900,12 @@ writing `docs/FDC3-WIRE-SPEC.md` against the code — a client's-eye read of our
 
 *Picking this up cold: read `CLAUDE.md` (house rules and the live-verification recipe), then
 `docs/CAPABILITIES.md` to find who owns what. The two highest-value items are the first two below —
-both are real spec divergences a consuming client would hit, and both need a **decision** about
-which error literal to use before any code, because the FDC3 vocabulary has no member for either
-case. Note the standing discipline: a claim about the container is not proven by unit tests, so
+both are real spec divergences a consuming client would hit, and both need a **decision** before any
+code, because the FDC3 vocabulary has no member for either case: the first must choose which literal
+to answer an unimplemented exchange with, the second whether to answer at all or to replay the first
+result. Note the standing discipline: a claim about the container is not proven by unit tests, so
 anything touching intent delivery, `getResult()` or channels needs the live OpenFin run.*
 
-- [ ] **`meta.destination` is accepted and ignored; routing is from `payload.app.desktopAgent`.**
-  The spec makes `destination` *the* routing key (`agent-bridging/spec.md:887`): *"if the message
-  includes a `meta.destination` field, forward it to the specified destination agent, annotate the
-  request as requiring only a response from the specified agent"*, else *"forward it to all other
-  Desktop Agents"*. We never read it.
-  For a conformant raise this is invisible, because `:531` makes the sending agent copy its `app`
-  argument into `meta.destination` — the two agree. Two cases do NOT agree, and both are legal:
-  (1) a raise carrying `meta.destination.desktopAgent` with `app.desktopAgent` unset (`desktopAgent`
-  is optional on `AppIdentifier`) — we treat it as container-local; (2) **a targeted `findIntent`**,
-  which has no `payload.app` at all, so `destination` is the only way to express "ask just this
-  agent" — we always fan out. That second one is the spec's single-destination branch simply not
-  implemented.
-  Fix: read `meta.destination` first and fall back to `payload.app.desktopAgent`; honour the
-  single-destination branch for discovery, which also means the response is that one agent's rather
-  than a collation. Then correct FDC3-WIRE-SPEC §2.2 and §7, which currently document the deviation.
 - [ ] **Unimplemented request/response exchanges answer with silence, so a client hangs.** A
   well-formed frame of a type we do not handle is dropped after `MarkSeen` with a Debug log
   (`AgentSessionRegistry`). For the **Request only** exchanges that is correct and conformant —
