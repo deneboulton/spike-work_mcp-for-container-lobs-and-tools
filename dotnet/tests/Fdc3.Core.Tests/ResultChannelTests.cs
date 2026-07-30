@@ -365,6 +365,81 @@ public sealed class ResultChannelTests
         _ = creator;
     }
 
+    /// <summary>
+    /// The other half of "knowing an id is not being given it", and the half that used to leak.
+    /// <see cref="An_agent_that_does_not_hold_a_channel_cannot_move_its_demand"/> pins the DEMAND
+    /// effect; this pins the VISIBLE one. The holder check lived inside SetDemand, so a stranger's
+    /// frame was refused for demand and then relayed to the creating agent anyway on the next line —
+    /// correctly stamped by the bridge with the stranger's own identity, which made it look like a
+    /// genuine subscriber to every handler the creator had registered.
+    ///
+    /// A Theory over all three lifecycle frames plus an inward broadcast, because the leak was one
+    /// unguarded call shared by all four paths: fixing the one that was noticed would have left the
+    /// rest.
+    /// </summary>
+    [Theory]
+    [InlineData(PrivateChannelMessageTypes.OnAddContextListener)]
+    [InlineData(PrivateChannelMessageTypes.OnUnsubscribe)]
+    [InlineData(PrivateChannelMessageTypes.OnDisconnect)]
+    [InlineData(PrivateChannelMessageTypes.Broadcast)]
+    public async Task A_stranger_cannot_inject_channel_traffic_into_someone_elses_channel(string type)
+    {
+        using var h = Build();
+        var (creator, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
+        var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
+        var (stranger, _) = await Frames.ConnectAsync(h.Agents, "meridian", requestUuid: "h-3");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindHolder("pc-remote", holder, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
+
+        var frame = type == PrivateChannelMessageTypes.Broadcast
+            ? Frames.Utf8("""
+                { "type": "PrivateChannel.broadcast",
+                  "payload": { "channelId": "pc-remote", "context": { "type": "demo.fx.quote", "pair": "EURUSD" } },
+                  "meta": { "requestUuid": "r-1", "timestamp": "2026-07-30T10:00:00.000Z" } }
+                """)
+            : type == PrivateChannelMessageTypes.OnDisconnect
+                ? DisconnectFrame("pc-remote")
+                : ListenerFrame(type, "pc-remote", "fdc3.instrument");
+
+        Assert.False(h.Channels.Route(stranger, Decode(frame)));
+
+        // A barrier, not a wait-for-nothing: the genuine holder's own event must still arrive, and
+        // its arrival proves the stranger's frame ahead of it produced nothing rather than being
+        // merely slower than the assertion.
+        h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", "fdc3.instrument")));
+        var relayed = await creatorChannel.WaitForFrameAsync(PrivateChannelMessageTypes.OnAddContextListener);
+        Assert.Equal("acme", relayed.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
+
+        // Nothing the creator received was ever attributed to the stranger.
+        Assert.DoesNotContain(creatorChannel.Sent, f =>
+            f.TryGetProperty("meta", out var meta)
+            && meta.TryGetProperty("source", out var src)
+            && src.TryGetProperty("desktopAgent", out var agent)
+            && agent.GetString() == "meridian");
+        _ = creator;
+    }
+
+    /// <summary>
+    /// The regression the standing gate could plausibly have caused: a channel's CREATOR is not one
+    /// of its holders, so a gate written as "holders only" would silently stop every agent-created
+    /// stream at its source.
+    /// </summary>
+    [Fact]
+    public async Task The_standing_gate_does_not_refuse_the_creators_own_outward_broadcast()
+    {
+        using var h = Build();
+        var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
+        var (holder, holderChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
+        h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        h.Channels.BindHolder("pc-remote", holder, null);
+        h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", null)));
+
+        Assert.True(h.Channels.Route(creator, Decode(CreatorBroadcast("pc-remote", """{ "type": "demo.fx.quote", "pair": "EURUSD" }"""))));
+
+        var repeated = await holderChannel.WaitForFrameAsync(PrivateChannelMessageTypes.Broadcast);
+        Assert.Equal("EURUSD", repeated.GetProperty("payload").GetProperty("context").GetProperty("pair").GetString());
+    }
+
     [Fact]
     public async Task A_broadcast_on_a_container_created_channel_is_refused_because_result_channels_are_one_way()
     {

@@ -818,6 +818,39 @@ have hit. Recorded here rather than under "Open, still" because they are closed.
 Items that were opened and closed without a batch of their own. Recorded here rather than under
 "Open, still" because they are done.
 
+- [x] **A stranger could inject channel traffic into someone else's result channel** (done
+  2026-07-30, live-verified). Found by auditing the open items against `docs/FDC3-WIRE-SPEC.md`,
+  which is the useful part of the story: the doc **already promised** the correct behaviour —
+  *"frames for a channel you do not hold are dropped with a log line"* — and the code did not do it,
+  so writing a client-facing spec turned an invisible defect into a checkable claim.
+  The check existed but sat in the wrong place. It lived inside `SetDemand`, the natural home for it
+  and the wrong one: a stranger's frame was refused for **demand** and then relayed to the creating
+  agent on the very next line, correctly stamped by the bridge with the stranger's own identity — so
+  it reached every handler the creator had registered, looking like a genuine subscriber. The half
+  that was refused was invisible; the half that was not was the one anybody could see. `broadcast`
+  on an agent-created channel had no holder check at all.
+  Now one gate at the top of `Route`, covering all four frame types: only a channel's **creator**
+  (streaming outward) or one of its **holders** may send on it. That brings the socket plane into
+  line with the container leg, which has always refused an event naming a non-creating agent. The
+  refusal is silent by necessity rather than choice — every PrivateChannel exchange is "Request
+  only", so there is no frame to refuse on — and is logged bridge-side. `SetDemand`'s own guard
+  stays as defence in depth, since the container leg also reaches it and an invariant that holds
+  only because one caller remembers is not an invariant.
+  The general lesson, recorded in ARCHITECTURE: **an authorisation check belongs at the boundary the
+  frame crosses, not inside whichever effect happened to be written first** — the effects multiply
+  and only the first stays guarded.
+  422 xunit + 0 skipped (was 417) / 251 vitest, 0 warnings, typecheck clean. **Mutation-checked:**
+  removing the gate turns exactly the new 4-row Theory red (one row per frame type, because the leak
+  was one unguarded call shared by all four paths). A companion test pins the regression the gate
+  could plausibly have caused — a creator is *not* one of its own holders, so a "holders only" gate
+  would have silently stopped every agent-created stream at its source.
+  **Live under real sockets:** a third agent (`interloper`) handed a real channel id subscribes and
+  the creating agent's producer never sees its demand edge — exactly one `listen` reaches it, the
+  genuine holder's — and the stranger receives no data, with the holder's own copy as the barrier.
+  The bridge log carries the refusal, which is what proves the frame reached the bridge rather than
+  being no-opped client-side. 30 `fdc3-agent` + 103 `kernel` green, the channel-arm stream test
+  among them. Docs: FDC3-WIRE-SPEC §3.4 (the claim is now precise *and* true), FDC3-COVERAGE,
+  CAPABILITIES, ARCHITECTURE.
 - [x] **Silence replaced by an answer where the spec defines a response; duplicate `requestUuid`
   suppressed** (done 2026-07-30, live-verified). Two items, closed together because they are the same
   mistake from two ends — treating "we do not do that" as a reason to say nothing — and because both
@@ -950,12 +983,6 @@ or channels needs the live OpenFin run.*
   field, and there is none to add without breaking conformance — so the fix is bridge-side: resolve
   the sending session to its assigned name and key on the pair everywhere, rather than trusting the
   frame to say.
-- [ ] **Asymmetric handling of a listener frame from a non-holder.** On the container path a
-  `PrivateChannel.*` event naming an agent that did not create the channel is refused before
-  relaying; on the socket path it is warned about and **still relayed to the creator**. The socket
-  behaviour predates the container one. Pick one — refusing is the safer reading, since relaying
-  lets any connected agent inject lifecycle events into someone else's channel — and make the two
-  paths agree.
 - [ ] **Two claims in `docs/FDC3-WIRE-SPEC.md` are inferred, not observed.** Both were flagged
   rather than smuggled in, and both would be settled by one live frame capture: the **timestamp
   serialisation format** (stated as ISO 8601 extended with an explicit `+00:00` offset — that

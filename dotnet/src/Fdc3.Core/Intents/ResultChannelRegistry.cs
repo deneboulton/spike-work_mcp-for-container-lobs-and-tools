@@ -270,6 +270,32 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
             return false;
         }
 
+        // STANDING, checked once for every frame type and BEFORE any of them has an effect.
+        //
+        // Exactly two parties have standing on a result channel: its CREATOR (streaming outward) and
+        // a HOLDER (listening, unsubscribing, disconnecting, or broadcasting inward). Anyone else
+        // knows an id and nothing more, and knowing an id is not being given the channel — which is
+        // the entire privacy property a per-raise `pc-<32 hex>` exists to provide.
+        //
+        // This gate used to live inside SetDemand only, which refused the DEMAND but left the frame
+        // to be relayed to the creator on the very next line — so any connected agent that learned
+        // an id could inject lifecycle events into someone else's channel, correctly stamped by the
+        // bridge with its own identity. The demand half was refused and the visible half was not,
+        // which is the worst of both: no effect on the stream, full effect on the creator's handlers.
+        //
+        // Refusing is also what makes the two planes agree. The container leg
+        // (RouteFromContainer) has always refused an event naming an agent that did not create the
+        // channel, because our own link has somewhere to put a refusal; this one has nowhere — every
+        // PrivateChannel exchange is "Request only" — so the refusal is a log line and a dropped
+        // frame. Silent to the sender by necessity, not by choice.
+        if (!IsCreator(entry, from) && !Holds(entry, from.SessionId))
+        {
+            _log.LogWarning(
+                "fdc3 agent `{Agent}` sent `{Type}` for result channel {Channel} it neither created nor holds; dropped",
+                AgentLabel(from), frame.Type, channelId);
+            return false;
+        }
+
         switch (frame.Type)
         {
             case PrivateChannelMessageTypes.OnAddContextListener:
@@ -420,6 +446,17 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         });
     }
 
+    /// <summary>
+    /// Does <paramref name="holderKey"/> currently hold this channel? A holder is recorded when the
+    /// channel is handed over (a raise's result) and forgotten on disconnect or teardown, so this is
+    /// the same fact the demand bookkeeping keys on — deliberately, because "may I affect this
+    /// channel" and "do you count towards its demand" must never be able to disagree.
+    /// </summary>
+    private static bool Holds(Entry entry, string holderKey)
+    {
+        lock (entry.Gate) return entry.Holders.ContainsKey(holderKey);
+    }
+
     /// <summary>Is this frame coming FROM the channel's creator? Then the stream is flowing outward.</summary>
     private static bool IsCreator(Entry entry, AgentSession from) =>
         entry.Creator is ResultChannelCreator.Agent agent
@@ -475,8 +512,10 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         {
             if (!entry.Holders.TryGetValue(holderKey, out var holder))
             {
-                // A frame for a channel this holder was never handed. Refusing is the privacy
-                // property a per-raise id exists for: knowing an id is not being given it.
+                // Defence in depth, and deliberately kept after the standing gate in Route made it
+                // unreachable on the socket path: this method is also reached from the container leg,
+                // and an invariant that holds only because one caller remembers to check is not an
+                // invariant. A holder can also be released concurrently between the two checks.
                 _log.LogWarning("fdc3 `{Agent}` sent channel traffic for result channel {Channel} it does not hold",
                     holderAgent, entry.ChannelId);
                 return;
