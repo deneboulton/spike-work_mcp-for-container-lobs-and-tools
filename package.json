@@ -20,7 +20,8 @@
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
     "up": "node scripts/up.mjs",
-    "up:openfin": "node scripts/up.mjs --openfin"
+    "up:openfin": "node scripts/up.mjs --openfin",
+    "capture:wire": "node scripts/capture-wire-examples.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

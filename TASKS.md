@@ -1146,6 +1146,34 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   "If your Desktop Agent lives in a browser page" under 1.1, failure variant (g), `allowedOrigins`
   in the readiness section), FDC3-COVERAGE (new ➕ "local addition" status), CAPABILITIES,
   ARCHITECTURE ("A Desktop Agent need not be a desktop process").
+- [x] **The wire doc's examples are now captured, not written** (done 2026-07-31). The
+  `["2.2","2.2"]` defect above was not a one-off: it survived because an example *claiming* to be
+  "exact bytes as the bridge sends them" had been typed by hand, and the doc's audit compared this
+  document against the **standard** rather than against the **process**. That is the same class as
+  the raise-meta bug — a claim nothing in the build could falsify.
+  Delivered: `scripts/capture-wire-examples.mjs` (`npm run capture:wire`), which drives a running
+  bridge with two raw-socket agents and the real fx-trader desk, and writes every frame in both
+  directions to `docs/wire-capture.json`. Two agents because a whole class of frames only exists
+  with an audience — the arrival/departure broadcasts, and the fan-out where the **bridge** is the
+  asker. `-- --check` re-reads FDC3-WIRE-SPEC.md, extracts every JSON example and fails if one shows
+  a member the bridge never sent; it compares key paths against the best-matching captured frame,
+  because one type carries either arm of a union and a success example measured against an error
+  capture disagrees about everything while both are correct.
+  **Two more inventions found, both reader-visible:** a `demo.fx.orderAck` result context no desk
+  ever sends (the demo's `CreateFxOrder` is approval-gated, so the real answer is a
+  `platform.deferredResult` naming a pending ticket — now the captured example, with a note that
+  the payload shape is the app's and only the envelope is fixed); and the timestamp precision,
+  documented as **exactly seven** fractional digits when trailing zeros are trimmed, so ~1 frame in
+  8 carries six and a client pinning `\.\d{7}` fails intermittently in a way that looks like a
+  bridge fault.
+  The doc gained a **Provenance** section stating which examples are verbatim captures and which are
+  composites staging something one run cannot produce (5.4 shows two agents failing two ways); both
+  kinds are structurally checked, so a composite may name agents that never existed but cannot
+  invent a field. Capturing also had to be made honest about itself: the harness flushes its capture
+  on failure (an unhandled rejection was killing the process and leaving a stale file that read as a
+  successful run) and warns when a raise captured `IntentHandlerRejected` because the desk was left
+  dirty by the previous run.
+  *Standing rule: run `npm run capture:wire -- --check` after changing anything on the wire.*
 - [ ] **Validate inbound bridging frames against the vendored schemas, not just against our
   records.** Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
   record marks `required` and a type mismatch, and it catches nothing else. It cannot catch a member

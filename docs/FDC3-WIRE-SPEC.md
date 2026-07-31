@@ -175,6 +175,43 @@ the implementation.
 - [7. What we do NOT send and do NOT implement](#7-what-we-do-not-send-and-do-not-implement)
 - [8. Readiness, and what it tells you](#8-readiness-and-what-it-tells-you)
 - [9. A working reference client](#9-a-working-reference-client)
+- [A note on provenance](#a-note-on-provenance)
+
+---
+
+## A note on provenance
+
+Two different kinds of claim appear in this document, and they are evidenced differently.
+
+**Claims about the standard** are quoted verbatim from the vendored copy of FDC3 v2.2.3 under
+`spec/`, with the file named. Nothing here is written from memory of the spec.
+
+**Claims about this bridge's bytes** are held to `docs/wire-capture.json`, produced by driving a
+running bridge with two real agents and the demo desk:
+
+```bash
+npm run capture:wire -- --check
+```
+
+Two strengths of evidence, and it is worth knowing which you are reading. Most `bridge → you`
+examples are **verbatim captures**, pasted from that file. A few are **composites** that stage
+something a single run does not produce — [5.4](#54-partial-fan-out-results) shows two agents
+failing in two different ways, where the capture has one. Every one of them, verbatim or
+composite, is **structurally checked**: `--check` re-reads this document, extracts each JSON
+example, and fails if it shows a member the bridge did not send. So a composite may name agents
+that never existed, but it cannot invent a field. **Run it after changing anything on the wire.**
+
+This exists because prose is not evidence, and this document proved it. An example here once
+claimed to be "exact bytes as the bridge sends them" while the bridge had, on every connection
+it had ever served, advertised `supportedFDC3Versions: ["2.2","2.2"]` — a duplicate caused by a
+configuration-binding defect. The audit that verified all 36 spec quotes could not catch it,
+because it compared this document against the *standard* rather than against the *process*. The
+same pass found two further inventions: a `demo.fx.orderAck` result context no desk ever sent
+([3.3](#33-raiseintent-the-two-phase-exchange)), and a timestamp precision stated as exactly
+seven digits when trailing zeros are trimmed ([1.3](#13-step-2-hello-bridge-to-you)).
+
+Examples showing what **you** send are constructed, not captured — they are inputs, and the
+bridge's acceptance of them is asserted by the test suites rather than by a recording.
 
 ---
 
@@ -342,9 +379,13 @@ line):
 
 **Timestamps** — *captured from a live session, not inferred.* The bridge serialises every
 `timestamp` as ISO 8601 extended format with an explicit UTC offset (**`+00:00`**, never `Z`)
-and **seven** fractional-second digits, e.g. `2026-07-30T17:51:35.1711526+00:00`. Observed
-identical on `hello`, `connectedAgentsUpdate` and a `bridgeErrorResponse`, so treat it as
-uniform across every frame the bridge emits.
+and **up to seven** fractional-second digits, e.g. `2026-07-31T12:58:12.7951432+00:00`.
+
+**The count varies, and that is the trap.** Trailing zeros are trimmed, so a frame whose
+fraction happens to end in one carries six digits — `2026-07-31T12:52:51.420052+00:00` is a
+real `hello` from the same run as the seven-digit example above. In one 16-frame capture, two
+frames were short. A client that pins `\.\d{7}` therefore rejects roughly one frame in eight,
+intermittently, in a way that looks like a bridge fault. Which is the general rule below.
 
 Two things follow, and the second catches people out:
 
@@ -1303,22 +1344,52 @@ the intent."* This bridge always sets it.
 (`required: ["intentResult"]`): *the answer*. It **quotes the same `requestUuid`** as phase 1
 and as your original request, with a fresh `responseUuid`.
 
+Captured from the demo desk answering the raise above:
+
 ```json
 {
   "type": "raiseIntentResultResponse",
   "payload": {
     "intentResult": {
-      "context": { "type": "demo.fx.orderAck", "orderId": "ORD-40913", "status": "FILLED" }
+      "context": {
+        "type": "platform.deferredResult",
+        "deferralId": "ORD-MS8Y7B20",
+        "immediate": {
+          "orderId": "ORD-MS8Y7B20",
+          "status": "PENDING_APPROVAL",
+          "deskMessage": "Ticket ORD-MS8Y7B20 populated on Desk 7 and awaiting trader approval."
+        },
+        "resourceLinks": [
+          {
+            "uri": "fx://blotter",
+            "name": "FX trade blotter",
+            "title": "Desk 7 blotter",
+            "description": "Subscribe to watch ORD-MS8Y7B20 settle once the trader approves.",
+            "mimeType": "application/json"
+          }
+        ]
+      }
     }
   },
   "meta": {
-    "requestUuid": "7c11a2e3-4b5d-4f60-a718-9d0e1f2a3b4c",
-    "responseUuid": "8b7a6c5d-4e3f-4a2b-9c8d-7e6f5a4b3c2d",
-    "timestamp": "2026-07-30T09:19:02.7710030+00:00",
+    "requestUuid": "3d5b1f6b-e95c-427e-b6af-d5e3698691af",
+    "responseUuid": "aacf762e-e153-4ba1-b322-9cb6ec9e2c02",
+    "timestamp": "2026-07-31T12:58:12.7951432+00:00",
     "sources": [{ "desktopAgent": "openfin-container" }]
   }
 }
 ```
+
+**Do not read the payload shape as a contract.** `intentResult.context` is whatever context the
+answering app returns, and the demo desk's `CreateFxOrder` is approval-gated, so what comes back
+is an *acknowledgement that a ticket exists* rather than a filled order — note `PENDING_APPROVAL`
+and the `resourceLinks` pointing at where the outcome will appear. A capability that answers
+immediately would put its own context here instead. What **is** fixed is the envelope: the
+`intentResult` wrapper, the quoted `requestUuid`, and `meta.sources`.
+
+An earlier revision of this document showed an invented `demo.fx.orderAck` context here, which
+no desk ever sent. Every example in this section is now taken from `docs/wire-capture.json` —
+see [Provenance](#a-note-on-provenance).
 
 ```mermaid
 sequenceDiagram
