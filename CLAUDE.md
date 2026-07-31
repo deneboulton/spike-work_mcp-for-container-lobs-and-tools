@@ -88,6 +88,17 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
 ## Build / test / run gotchas
 
 - `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
+- **After changing anything on the FDC3 wire, run `npm run capture:wire -- --check`** (needs the
+  dev bridge + a freshly loaded fx-trader desk). It re-captures real frames and fails if a JSON
+  example in `docs/FDC3-WIRE-SPEC.md` shows a member the bridge never sent. Neither unit suite can
+  catch that class: they construct records directly, so a `hello` that had advertised
+  `["2.2","2.2"]` to every agent it ever served passed everything for the life of the feature.
+- **The capture harness and the live e2e suite want OPPOSITE worlds, and each fails plausibly in
+  the other's.** `capture:wire` needs a browser fx-trader desk registered; `packages/fdc3-agent`'s
+  `e2e.live.test.ts` registers *its own* headless desk under the same `fx-trader` appId with
+  different context bindings, so with a browser desk also up it fails on `NoAppsFound` and on a
+  find that should have rejected — failures that read exactly like a discovery regression. Close
+  the desk page (eviction is ~1s) before the live suite; open it before capturing.
 - A running bridge **locks DLLs** — stop `Platform.Server` before any
   `dotnet build`.
 - `dotnet run --no-build` after only `dotnet test` runs a **stale** Server binary —

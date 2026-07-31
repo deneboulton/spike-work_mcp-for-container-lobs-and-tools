@@ -1,0 +1,798 @@
+{
+  "capturedAt": "2026-07-31T13:01:05.128Z",
+  "frames": [
+    {
+      "scenario": "connection",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"hello\",\"payload\":{\"desktopAgentBridgeVersion\":\"0.1.0\",\"supportedFDC3Versions\":[\"2.2\"],\"authRequired\":false},\"meta\":{\"timestamp\":\"2026-07-31T13:01:03.3412157+00:00\"}}",
+      "message": {
+        "type": "hello",
+        "payload": {
+          "desktopAgentBridgeVersion": "0.1.0",
+          "supportedFDC3Versions": [
+            "2.2"
+          ],
+          "authRequired": false
+        },
+        "meta": {
+          "timestamp": "2026-07-31T13:01:03.3412157+00:00"
+        }
+      }
+    },
+    {
+      "scenario": "connection",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"handshake\",\"payload\":{\"implementationMetadata\":{\"fdc3Version\":\"2.2\",\"provider\":\"acme-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}},\"requestedName\":\"acme\",\"channelsState\":{}},\"meta\":{\"requestUuid\":\"00258db3-06a3-42c3-9c5e-fa49aacb0ee1\",\"timestamp\":\"2026-07-31T13:01:03.342Z\"}}",
+      "message": {
+        "type": "handshake",
+        "payload": {
+          "implementationMetadata": {
+            "fdc3Version": "2.2",
+            "provider": "acme-desktop",
+            "providerVersion": "3.1.0",
+            "optionalFeatures": {
+              "OriginatingAppMetadata": false,
+              "UserChannelMembershipAPIs": false,
+              "DesktopAgentBridging": true
+            }
+          },
+          "requestedName": "acme",
+          "channelsState": {}
+        },
+        "meta": {
+          "requestUuid": "00258db3-06a3-42c3-9c5e-fa49aacb0ee1",
+          "timestamp": "2026-07-31T13:01:03.342Z"
+        }
+      }
+    },
+    {
+      "scenario": "connection",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"connectedAgentsUpdate\",\"payload\":{\"addAgent\":\"acme\",\"allAgents\":[{\"desktopAgent\":\"acme\",\"fdc3Version\":\"2.2\",\"provider\":\"acme-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}}]},\"meta\":{\"requestUuid\":\"00258db3-06a3-42c3-9c5e-fa49aacb0ee1\",\"responseUuid\":\"bbec7562-6289-403b-858e-806baf8abb16\",\"timestamp\":\"2026-07-31T13:01:03.3451324+00:00\"}}",
+      "message": {
+        "type": "connectedAgentsUpdate",
+        "payload": {
+          "addAgent": "acme",
+          "allAgents": [
+            {
+              "desktopAgent": "acme",
+              "fdc3Version": "2.2",
+              "provider": "acme-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            }
+          ]
+        },
+        "meta": {
+          "requestUuid": "00258db3-06a3-42c3-9c5e-fa49aacb0ee1",
+          "responseUuid": "bbec7562-6289-403b-858e-806baf8abb16",
+          "timestamp": "2026-07-31T13:01:03.3451324+00:00"
+        }
+      }
+    },
+    {
+      "scenario": "second-agent-arrival",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"hello\",\"payload\":{\"desktopAgentBridgeVersion\":\"0.1.0\",\"supportedFDC3Versions\":[\"2.2\"],\"authRequired\":false},\"meta\":{\"timestamp\":\"2026-07-31T13:01:03.3465604+00:00\"}}",
+      "message": {
+        "type": "hello",
+        "payload": {
+          "desktopAgentBridgeVersion": "0.1.0",
+          "supportedFDC3Versions": [
+            "2.2"
+          ],
+          "authRequired": false
+        },
+        "meta": {
+          "timestamp": "2026-07-31T13:01:03.3465604+00:00"
+        }
+      }
+    },
+    {
+      "scenario": "second-agent-arrival",
+      "direction": "agent→bridge",
+      "agent": "zenith",
+      "raw": "{\"type\":\"handshake\",\"payload\":{\"implementationMetadata\":{\"fdc3Version\":\"2.2\",\"provider\":\"zenith-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}},\"requestedName\":\"zenith\",\"channelsState\":{}},\"meta\":{\"requestUuid\":\"e53188ea-ff2d-44bd-83cf-c24f4c84e175\",\"timestamp\":\"2026-07-31T13:01:03.345Z\"}}",
+      "message": {
+        "type": "handshake",
+        "payload": {
+          "implementationMetadata": {
+            "fdc3Version": "2.2",
+            "provider": "zenith-desktop",
+            "providerVersion": "3.1.0",
+            "optionalFeatures": {
+              "OriginatingAppMetadata": false,
+              "UserChannelMembershipAPIs": false,
+              "DesktopAgentBridging": true
+            }
+          },
+          "requestedName": "zenith",
+          "channelsState": {}
+        },
+        "meta": {
+          "requestUuid": "e53188ea-ff2d-44bd-83cf-c24f4c84e175",
+          "timestamp": "2026-07-31T13:01:03.345Z"
+        }
+      }
+    },
+    {
+      "scenario": "second-agent-arrival",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"connectedAgentsUpdate\",\"payload\":{\"addAgent\":\"zenith\",\"allAgents\":[{\"desktopAgent\":\"acme\",\"fdc3Version\":\"2.2\",\"provider\":\"acme-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}},{\"desktopAgent\":\"zenith\",\"fdc3Version\":\"2.2\",\"provider\":\"zenith-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}}]},\"meta\":{\"requestUuid\":\"e53188ea-ff2d-44bd-83cf-c24f4c84e175\",\"responseUuid\":\"4de90c6f-7004-4f06-a95f-51f7829cf819\",\"timestamp\":\"2026-07-31T13:01:03.3471791+00:00\"}}",
+      "message": {
+        "type": "connectedAgentsUpdate",
+        "payload": {
+          "addAgent": "zenith",
+          "allAgents": [
+            {
+              "desktopAgent": "acme",
+              "fdc3Version": "2.2",
+              "provider": "acme-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            },
+            {
+              "desktopAgent": "zenith",
+              "fdc3Version": "2.2",
+              "provider": "zenith-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            }
+          ]
+        },
+        "meta": {
+          "requestUuid": "e53188ea-ff2d-44bd-83cf-c24f4c84e175",
+          "responseUuid": "4de90c6f-7004-4f06-a95f-51f7829cf819",
+          "timestamp": "2026-07-31T13:01:03.3471791+00:00"
+        }
+      }
+    },
+    {
+      "scenario": "second-agent-arrival",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"connectedAgentsUpdate\",\"payload\":{\"addAgent\":\"zenith\",\"allAgents\":[{\"desktopAgent\":\"acme\",\"fdc3Version\":\"2.2\",\"provider\":\"acme-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}},{\"desktopAgent\":\"zenith\",\"fdc3Version\":\"2.2\",\"provider\":\"zenith-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}}]},\"meta\":{\"requestUuid\":\"e53188ea-ff2d-44bd-83cf-c24f4c84e175\",\"responseUuid\":\"4de90c6f-7004-4f06-a95f-51f7829cf819\",\"timestamp\":\"2026-07-31T13:01:03.3471791+00:00\"}}",
+      "message": {
+        "type": "connectedAgentsUpdate",
+        "payload": {
+          "addAgent": "zenith",
+          "allAgents": [
+            {
+              "desktopAgent": "acme",
+              "fdc3Version": "2.2",
+              "provider": "acme-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            },
+            {
+              "desktopAgent": "zenith",
+              "fdc3Version": "2.2",
+              "provider": "zenith-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            }
+          ]
+        },
+        "meta": {
+          "requestUuid": "e53188ea-ff2d-44bd-83cf-c24f4c84e175",
+          "responseUuid": "4de90c6f-7004-4f06-a95f-51f7829cf819",
+          "timestamp": "2026-07-31T13:01:03.3471791+00:00"
+        }
+      }
+    },
+    {
+      "scenario": "findIntent",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"CreateFxOrder\",\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"f0bfa8b8-79fb-4d30-85ce-51be682ca387\",\"timestamp\":\"2026-07-31T13:01:03.346Z\"}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "CreateFxOrder",
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "f0bfa8b8-79fb-4d30-85ce-51be682ca387",
+          "timestamp": "2026-07-31T13:01:03.346Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntent",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"CreateFxOrder\",\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"c4963aab-5e44-4df4-b45f-1876bc9562bb\",\"timestamp\":\"2026-07-31T13:01:03.347831+00:00\",\"source\":{\"desktopAgent\":\"acme\"}}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "CreateFxOrder",
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "c4963aab-5e44-4df4-b45f-1876bc9562bb",
+          "timestamp": "2026-07-31T13:01:03.347831+00:00",
+          "source": {
+            "desktopAgent": "acme"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "findIntent",
+      "direction": "agent→bridge",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentResponse\",\"payload\":{\"appIntent\":{\"intent\":{\"name\":\"CreateFxOrder\"},\"apps\":[]}},\"meta\":{\"requestUuid\":\"c4963aab-5e44-4df4-b45f-1876bc9562bb\",\"responseUuid\":\"b7c4fbd8-0f8e-466a-9f37-07b41838e53f\",\"timestamp\":\"2026-07-31T13:01:03.347Z\"}}",
+      "message": {
+        "type": "findIntentResponse",
+        "payload": {
+          "appIntent": {
+            "intent": {
+              "name": "CreateFxOrder"
+            },
+            "apps": []
+          }
+        },
+        "meta": {
+          "requestUuid": "c4963aab-5e44-4df4-b45f-1876bc9562bb",
+          "responseUuid": "b7c4fbd8-0f8e-466a-9f37-07b41838e53f",
+          "timestamp": "2026-07-31T13:01:03.347Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntent",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentResponse\",\"payload\":{\"appIntent\":{\"intent\":{\"name\":\"CreateFxOrder\"},\"apps\":[{\"appId\":\"fx-trader\",\"instanceId\":\"1258eb47-8f4a-41e5-a84a-76cc8599d0d2\",\"desktopAgent\":\"openfin-container\",\"title\":\"FX Trader \\u2014 Desk 7\",\"resultType\":\"demo.fx.orderAck\"}]}},\"meta\":{\"requestUuid\":\"f0bfa8b8-79fb-4d30-85ce-51be682ca387\",\"responseUuid\":\"9eb0eade-dbae-4158-8eb8-c03092116fd3\",\"timestamp\":\"2026-07-31T13:01:03.3481966+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"},{\"desktopAgent\":\"zenith\"}]}}",
+      "message": {
+        "type": "findIntentResponse",
+        "payload": {
+          "appIntent": {
+            "intent": {
+              "name": "CreateFxOrder"
+            },
+            "apps": [
+              {
+                "appId": "fx-trader",
+                "instanceId": "1258eb47-8f4a-41e5-a84a-76cc8599d0d2",
+                "desktopAgent": "openfin-container",
+                "title": "FX Trader — Desk 7",
+                "resultType": "demo.fx.orderAck"
+              }
+            ]
+          }
+        },
+        "meta": {
+          "requestUuid": "f0bfa8b8-79fb-4d30-85ce-51be682ca387",
+          "responseUuid": "9eb0eade-dbae-4158-8eb8-c03092116fd3",
+          "timestamp": "2026-07-31T13:01:03.3481966+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            },
+            {
+              "desktopAgent": "zenith"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "findIntent-no-apps",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"NobodyHandlesThis\",\"context\":{\"type\":\"fdc3.nothing\"}},\"meta\":{\"requestUuid\":\"50636081-6ffd-482b-8b27-5a7d5e60cd73\",\"timestamp\":\"2026-07-31T13:01:03.347Z\"}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "NobodyHandlesThis",
+          "context": {
+            "type": "fdc3.nothing"
+          }
+        },
+        "meta": {
+          "requestUuid": "50636081-6ffd-482b-8b27-5a7d5e60cd73",
+          "timestamp": "2026-07-31T13:01:03.347Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntent-no-apps",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"NobodyHandlesThis\",\"context\":{\"type\":\"fdc3.nothing\"}},\"meta\":{\"requestUuid\":\"38b7639d-db0b-473c-b142-c12bd2719eb1\",\"timestamp\":\"2026-07-31T13:01:03.3485525+00:00\",\"source\":{\"desktopAgent\":\"acme\"}}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "NobodyHandlesThis",
+          "context": {
+            "type": "fdc3.nothing"
+          }
+        },
+        "meta": {
+          "requestUuid": "38b7639d-db0b-473c-b142-c12bd2719eb1",
+          "timestamp": "2026-07-31T13:01:03.3485525+00:00",
+          "source": {
+            "desktopAgent": "acme"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "findIntent-no-apps",
+      "direction": "agent→bridge",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentResponse\",\"payload\":{\"appIntent\":{\"intent\":{\"name\":\"NobodyHandlesThis\"},\"apps\":[]}},\"meta\":{\"requestUuid\":\"38b7639d-db0b-473c-b142-c12bd2719eb1\",\"responseUuid\":\"755b3c93-2824-4c65-be1b-4791af1bd5a7\",\"timestamp\":\"2026-07-31T13:01:03.347Z\"}}",
+      "message": {
+        "type": "findIntentResponse",
+        "payload": {
+          "appIntent": {
+            "intent": {
+              "name": "NobodyHandlesThis"
+            },
+            "apps": []
+          }
+        },
+        "meta": {
+          "requestUuid": "38b7639d-db0b-473c-b142-c12bd2719eb1",
+          "responseUuid": "755b3c93-2824-4c65-be1b-4791af1bd5a7",
+          "timestamp": "2026-07-31T13:01:03.347Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntent-no-apps",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentResponse\",\"payload\":{\"error\":\"NoAppsFound\"},\"meta\":{\"requestUuid\":\"50636081-6ffd-482b-8b27-5a7d5e60cd73\",\"responseUuid\":\"b88968ec-4d39-4642-8039-0599910cc237\",\"timestamp\":\"2026-07-31T13:01:03.3488768+00:00\",\"errorSources\":[{\"desktopAgent\":\"openfin-container\"}],\"errorDetails\":[\"NoAppsFound\"]}}",
+      "message": {
+        "type": "findIntentResponse",
+        "payload": {
+          "error": "NoAppsFound"
+        },
+        "meta": {
+          "requestUuid": "50636081-6ffd-482b-8b27-5a7d5e60cd73",
+          "responseUuid": "b88968ec-4d39-4642-8039-0599910cc237",
+          "timestamp": "2026-07-31T13:01:03.3488768+00:00",
+          "errorSources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ],
+          "errorDetails": [
+            "NoAppsFound"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "findIntentsByContext",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentsByContextRequest\",\"payload\":{\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"844a92d1-f8aa-47b6-af6a-328c5c4cc927\",\"timestamp\":\"2026-07-31T13:01:03.348Z\"}}",
+      "message": {
+        "type": "findIntentsByContextRequest",
+        "payload": {
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "844a92d1-f8aa-47b6-af6a-328c5c4cc927",
+          "timestamp": "2026-07-31T13:01:03.348Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntentsByContext",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentsByContextRequest\",\"payload\":{\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"0ff43744-7254-4411-87f3-c5e5d183eb54\",\"timestamp\":\"2026-07-31T13:01:03.3492306+00:00\",\"source\":{\"desktopAgent\":\"acme\"}}}",
+      "message": {
+        "type": "findIntentsByContextRequest",
+        "payload": {
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "0ff43744-7254-4411-87f3-c5e5d183eb54",
+          "timestamp": "2026-07-31T13:01:03.3492306+00:00",
+          "source": {
+            "desktopAgent": "acme"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "findIntentsByContext",
+      "direction": "agent→bridge",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentsByContextResponse\",\"payload\":{\"appIntents\":[]},\"meta\":{\"requestUuid\":\"0ff43744-7254-4411-87f3-c5e5d183eb54\",\"responseUuid\":\"6146ba63-3996-48d0-bd73-f5f1cada200b\",\"timestamp\":\"2026-07-31T13:01:03.348Z\"}}",
+      "message": {
+        "type": "findIntentsByContextResponse",
+        "payload": {
+          "appIntents": []
+        },
+        "meta": {
+          "requestUuid": "0ff43744-7254-4411-87f3-c5e5d183eb54",
+          "responseUuid": "6146ba63-3996-48d0-bd73-f5f1cada200b",
+          "timestamp": "2026-07-31T13:01:03.348Z"
+        }
+      }
+    },
+    {
+      "scenario": "findIntentsByContext",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentsByContextResponse\",\"payload\":{\"appIntents\":[{\"intent\":{\"name\":\"CreateFxOrder\"},\"apps\":[{\"appId\":\"fx-trader\",\"instanceId\":\"1258eb47-8f4a-41e5-a84a-76cc8599d0d2\",\"desktopAgent\":\"openfin-container\",\"title\":\"FX Trader \\u2014 Desk 7\",\"resultType\":\"demo.fx.orderAck\"}]}]},\"meta\":{\"requestUuid\":\"844a92d1-f8aa-47b6-af6a-328c5c4cc927\",\"responseUuid\":\"f51080d2-e397-43f4-a8e6-f54dad3decf4\",\"timestamp\":\"2026-07-31T13:01:03.3495565+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"},{\"desktopAgent\":\"zenith\"}]}}",
+      "message": {
+        "type": "findIntentsByContextResponse",
+        "payload": {
+          "appIntents": [
+            {
+              "intent": {
+                "name": "CreateFxOrder"
+              },
+              "apps": [
+                {
+                  "appId": "fx-trader",
+                  "instanceId": "1258eb47-8f4a-41e5-a84a-76cc8599d0d2",
+                  "desktopAgent": "openfin-container",
+                  "title": "FX Trader — Desk 7",
+                  "resultType": "demo.fx.orderAck"
+                }
+              ]
+            }
+          ]
+        },
+        "meta": {
+          "requestUuid": "844a92d1-f8aa-47b6-af6a-328c5c4cc927",
+          "responseUuid": "f51080d2-e397-43f4-a8e6-f54dad3decf4",
+          "timestamp": "2026-07-31T13:01:03.3495565+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            },
+            {
+              "desktopAgent": "zenith"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "fan-out-partial",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"CreateFxOrder\",\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"a6c22dba-2d6e-4f21-9ce6-629f2d9fdf18\",\"timestamp\":\"2026-07-31T13:01:03.348Z\"}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "CreateFxOrder",
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "a6c22dba-2d6e-4f21-9ce6-629f2d9fdf18",
+          "timestamp": "2026-07-31T13:01:03.348Z"
+        }
+      }
+    },
+    {
+      "scenario": "fan-out-partial",
+      "direction": "bridge→agent",
+      "agent": "zenith",
+      "raw": "{\"type\":\"findIntentRequest\",\"payload\":{\"intent\":\"CreateFxOrder\",\"context\":{\"type\":\"demo.fx.order\"}},\"meta\":{\"requestUuid\":\"4924f59a-81af-4b76-9724-0745508ccdb5\",\"timestamp\":\"2026-07-31T13:01:03.3499675+00:00\",\"source\":{\"desktopAgent\":\"acme\"}}}",
+      "message": {
+        "type": "findIntentRequest",
+        "payload": {
+          "intent": "CreateFxOrder",
+          "context": {
+            "type": "demo.fx.order"
+          }
+        },
+        "meta": {
+          "requestUuid": "4924f59a-81af-4b76-9724-0745508ccdb5",
+          "timestamp": "2026-07-31T13:01:03.3499675+00:00",
+          "source": {
+            "desktopAgent": "acme"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "fan-out-partial",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"findIntentResponse\",\"payload\":{\"appIntent\":{\"intent\":{\"name\":\"CreateFxOrder\"},\"apps\":[{\"appId\":\"fx-trader\",\"instanceId\":\"1258eb47-8f4a-41e5-a84a-76cc8599d0d2\",\"desktopAgent\":\"openfin-container\",\"title\":\"FX Trader \\u2014 Desk 7\",\"resultType\":\"demo.fx.orderAck\"}]}},\"meta\":{\"requestUuid\":\"a6c22dba-2d6e-4f21-9ce6-629f2d9fdf18\",\"responseUuid\":\"db2bc817-bfab-46ed-8665-060ef3d56857\",\"timestamp\":\"2026-07-31T13:01:04.8643135+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"}],\"errorSources\":[{\"desktopAgent\":\"zenith\"}],\"errorDetails\":[\"ResponseToBridgeTimedOut\"]}}",
+      "message": {
+        "type": "findIntentResponse",
+        "payload": {
+          "appIntent": {
+            "intent": {
+              "name": "CreateFxOrder"
+            },
+            "apps": [
+              {
+                "appId": "fx-trader",
+                "instanceId": "1258eb47-8f4a-41e5-a84a-76cc8599d0d2",
+                "desktopAgent": "openfin-container",
+                "title": "FX Trader — Desk 7",
+                "resultType": "demo.fx.orderAck"
+              }
+            ]
+          }
+        },
+        "meta": {
+          "requestUuid": "a6c22dba-2d6e-4f21-9ce6-629f2d9fdf18",
+          "responseUuid": "db2bc817-bfab-46ed-8665-060ef3d56857",
+          "timestamp": "2026-07-31T13:01:04.8643135+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ],
+          "errorSources": [
+            {
+              "desktopAgent": "zenith"
+            }
+          ],
+          "errorDetails": [
+            "ResponseToBridgeTimedOut"
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentRequest\",\"payload\":{\"intent\":\"CreateFxOrder\",\"context\":{\"type\":\"demo.fx.order\",\"pair\":\"EURUSD\",\"side\":\"BUY\",\"notional\":5000000},\"app\":{\"appId\":\"fx-trader\",\"desktopAgent\":\"openfin-container\"}},\"meta\":{\"requestUuid\":\"d56ad9d2-d29d-4b23-88f6-878f23485f23\",\"timestamp\":\"2026-07-31T13:01:04.863Z\",\"source\":{\"appId\":\"acme-blotter\",\"instanceId\":\"blotter-1\"},\"destination\":{\"desktopAgent\":\"openfin-container\"}}}",
+      "message": {
+        "type": "raiseIntentRequest",
+        "payload": {
+          "intent": "CreateFxOrder",
+          "context": {
+            "type": "demo.fx.order",
+            "pair": "EURUSD",
+            "side": "BUY",
+            "notional": 5000000
+          },
+          "app": {
+            "appId": "fx-trader",
+            "desktopAgent": "openfin-container"
+          }
+        },
+        "meta": {
+          "requestUuid": "d56ad9d2-d29d-4b23-88f6-878f23485f23",
+          "timestamp": "2026-07-31T13:01:04.863Z",
+          "source": {
+            "appId": "acme-blotter",
+            "instanceId": "blotter-1"
+          },
+          "destination": {
+            "desktopAgent": "openfin-container"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentResponse\",\"payload\":{\"intentResolution\":{\"intent\":\"CreateFxOrder\",\"source\":{\"appId\":\"fx-trader\",\"instanceId\":\"1258eb47-8f4a-41e5-a84a-76cc8599d0d2\",\"desktopAgent\":\"openfin-container\"}}},\"meta\":{\"requestUuid\":\"d56ad9d2-d29d-4b23-88f6-878f23485f23\",\"responseUuid\":\"8a88b93d-8a21-4c9e-9720-c20558d41d55\",\"timestamp\":\"2026-07-31T13:01:04.8663492+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"}]}}",
+      "message": {
+        "type": "raiseIntentResponse",
+        "payload": {
+          "intentResolution": {
+            "intent": "CreateFxOrder",
+            "source": {
+              "appId": "fx-trader",
+              "instanceId": "1258eb47-8f4a-41e5-a84a-76cc8599d0d2",
+              "desktopAgent": "openfin-container"
+            }
+          }
+        },
+        "meta": {
+          "requestUuid": "d56ad9d2-d29d-4b23-88f6-878f23485f23",
+          "responseUuid": "8a88b93d-8a21-4c9e-9720-c20558d41d55",
+          "timestamp": "2026-07-31T13:01:04.8663492+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentResultResponse\",\"payload\":{\"intentResult\":{\"context\":{\"type\":\"platform.deferredResult\",\"deferralId\":\"ORD-MS8YAZTU\",\"immediate\":{\"orderId\":\"ORD-MS8YAZTU\",\"status\":\"PENDING_APPROVAL\",\"deskMessage\":\"Ticket ORD-MS8YAZTU populated on Desk 7 and awaiting trader approval.\"},\"resourceLinks\":[{\"uri\":\"fx://blotter\",\"name\":\"FX trade blotter\",\"title\":\"Desk 7 blotter\",\"description\":\"Subscribe to watch ORD-MS8YAZTU settle once the trader approves.\",\"mimeType\":\"application/json\"}]}}},\"meta\":{\"requestUuid\":\"d56ad9d2-d29d-4b23-88f6-878f23485f23\",\"responseUuid\":\"293f7113-e359-4db9-9b46-d83f59a1ed80\",\"timestamp\":\"2026-07-31T13:01:04.8700699+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"}]}}",
+      "message": {
+        "type": "raiseIntentResultResponse",
+        "payload": {
+          "intentResult": {
+            "context": {
+              "type": "platform.deferredResult",
+              "deferralId": "ORD-MS8YAZTU",
+              "immediate": {
+                "orderId": "ORD-MS8YAZTU",
+                "status": "PENDING_APPROVAL",
+                "deskMessage": "Ticket ORD-MS8YAZTU populated on Desk 7 and awaiting trader approval."
+              },
+              "resourceLinks": [
+                {
+                  "uri": "fx://blotter",
+                  "name": "FX trade blotter",
+                  "title": "Desk 7 blotter",
+                  "description": "Subscribe to watch ORD-MS8YAZTU settle once the trader approves.",
+                  "mimeType": "application/json"
+                }
+              ]
+            }
+          }
+        },
+        "meta": {
+          "requestUuid": "d56ad9d2-d29d-4b23-88f6-878f23485f23",
+          "responseUuid": "293f7113-e359-4db9-9b46-d83f59a1ed80",
+          "timestamp": "2026-07-31T13:01:04.8700699+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent-channel-result",
+      "direction": "agent→bridge",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentRequest\",\"payload\":{\"intent\":\"StreamFxQuotes\",\"context\":{\"type\":\"demo.fx.streamRequest\",\"pair\":\"EURUSD\"},\"app\":{\"appId\":\"fx-trader\",\"desktopAgent\":\"openfin-container\"}},\"meta\":{\"requestUuid\":\"5f872921-0623-4148-acb4-f3aa5303336e\",\"timestamp\":\"2026-07-31T13:01:04.869Z\",\"source\":{\"appId\":\"acme-blotter\",\"instanceId\":\"blotter-1\"},\"destination\":{\"desktopAgent\":\"openfin-container\"}}}",
+      "message": {
+        "type": "raiseIntentRequest",
+        "payload": {
+          "intent": "StreamFxQuotes",
+          "context": {
+            "type": "demo.fx.streamRequest",
+            "pair": "EURUSD"
+          },
+          "app": {
+            "appId": "fx-trader",
+            "desktopAgent": "openfin-container"
+          }
+        },
+        "meta": {
+          "requestUuid": "5f872921-0623-4148-acb4-f3aa5303336e",
+          "timestamp": "2026-07-31T13:01:04.869Z",
+          "source": {
+            "appId": "acme-blotter",
+            "instanceId": "blotter-1"
+          },
+          "destination": {
+            "desktopAgent": "openfin-container"
+          }
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent-channel-result",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentResponse\",\"payload\":{\"intentResolution\":{\"intent\":\"StreamFxQuotes\",\"source\":{\"appId\":\"fx-trader\",\"instanceId\":\"1258eb47-8f4a-41e5-a84a-76cc8599d0d2\",\"desktopAgent\":\"openfin-container\"}}},\"meta\":{\"requestUuid\":\"5f872921-0623-4148-acb4-f3aa5303336e\",\"responseUuid\":\"5c2b8c52-ff81-4c23-848c-cb54e206bfc1\",\"timestamp\":\"2026-07-31T13:01:04.8717078+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"}]}}",
+      "message": {
+        "type": "raiseIntentResponse",
+        "payload": {
+          "intentResolution": {
+            "intent": "StreamFxQuotes",
+            "source": {
+              "appId": "fx-trader",
+              "instanceId": "1258eb47-8f4a-41e5-a84a-76cc8599d0d2",
+              "desktopAgent": "openfin-container"
+            }
+          }
+        },
+        "meta": {
+          "requestUuid": "5f872921-0623-4148-acb4-f3aa5303336e",
+          "responseUuid": "5c2b8c52-ff81-4c23-848c-cb54e206bfc1",
+          "timestamp": "2026-07-31T13:01:04.8717078+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "raiseIntent-channel-result",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"raiseIntentResultResponse\",\"payload\":{\"intentResult\":{\"channel\":{\"id\":\"pc-3f8e000dceb542b1845e912f13598de4\",\"type\":\"private\"}}},\"meta\":{\"requestUuid\":\"5f872921-0623-4148-acb4-f3aa5303336e\",\"responseUuid\":\"f5b132b3-f766-43fe-a747-d0b945b354b8\",\"timestamp\":\"2026-07-31T13:01:04.8747516+00:00\",\"sources\":[{\"desktopAgent\":\"openfin-container\"}]}}",
+      "message": {
+        "type": "raiseIntentResultResponse",
+        "payload": {
+          "intentResult": {
+            "channel": {
+              "id": "pc-3f8e000dceb542b1845e912f13598de4",
+              "type": "private"
+            }
+          }
+        },
+        "meta": {
+          "requestUuid": "5f872921-0623-4148-acb4-f3aa5303336e",
+          "responseUuid": "f5b132b3-f766-43fe-a747-d0b945b354b8",
+          "timestamp": "2026-07-31T13:01:04.8747516+00:00",
+          "sources": [
+            {
+              "desktopAgent": "openfin-container"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "scenario": "departure",
+      "direction": "bridge→agent",
+      "agent": "acme",
+      "raw": "{\"type\":\"connectedAgentsUpdate\",\"payload\":{\"removeAgent\":\"zenith\",\"allAgents\":[{\"desktopAgent\":\"acme\",\"fdc3Version\":\"2.2\",\"provider\":\"acme-desktop\",\"providerVersion\":\"3.1.0\",\"optionalFeatures\":{\"OriginatingAppMetadata\":false,\"UserChannelMembershipAPIs\":false,\"DesktopAgentBridging\":true}}]},\"meta\":{\"requestUuid\":\"9ab954b9-6df8-415a-b469-4f767b2b42f1\",\"responseUuid\":\"9ab954b9-6df8-415a-b469-4f767b2b42f1\",\"timestamp\":\"2026-07-31T13:01:04.8754022+00:00\"}}",
+      "message": {
+        "type": "connectedAgentsUpdate",
+        "payload": {
+          "removeAgent": "zenith",
+          "allAgents": [
+            {
+              "desktopAgent": "acme",
+              "fdc3Version": "2.2",
+              "provider": "acme-desktop",
+              "providerVersion": "3.1.0",
+              "optionalFeatures": {
+                "OriginatingAppMetadata": false,
+                "UserChannelMembershipAPIs": false,
+                "DesktopAgentBridging": true
+              }
+            }
+          ]
+        },
+        "meta": {
+          "requestUuid": "9ab954b9-6df8-415a-b469-4f767b2b42f1",
+          "responseUuid": "9ab954b9-6df8-415a-b469-4f767b2b42f1",
+          "timestamp": "2026-07-31T13:01:04.8754022+00:00"
+        }
+      }
+    }
+  ]
+}
