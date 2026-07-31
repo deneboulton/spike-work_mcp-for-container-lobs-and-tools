@@ -137,6 +137,7 @@ the implementation.
 - [The scope is intent workflows, and here is the whole inventory](#the-scope-is-intent-workflows-and-here-is-the-whole-inventory)
 - [1. Connecting](#1-connecting)
   - [1.1 The endpoint and its binding](#11-the-endpoint-and-its-binding)
+    - [If your Desktop Agent lives in a browser page](#if-your-desktop-agent-lives-in-a-browser-page)
   - [1.2 The lifecycle, end to end](#12-the-lifecycle-end-to-end)
   - [1.3 Step 2, `hello` (bridge to you)](#13-step-2-hello-bridge-to-you)
   - [1.4 Step 3, `handshake` (you to bridge)](#14-step-3-handshake-you-to-bridge)
@@ -213,6 +214,44 @@ A client that only knows how to scan the recommended range will never find this 
 Second, **loopback is not an authorisation boundary.** Every process on the desktop can open
 this socket. The standard offers optional JWT authentication for exactly that reason; see
 [1.5](#15-step-4-authentication-and-the-name-you-are-given).
+
+#### If your Desktop Agent lives in a browser page
+
+A Desktop Agent need not be a desktop process, and this bridge supports the shape where it is
+not: **a web portal page hosting its own JavaScript Desktop Agent** on behalf of the child apps
+it frames. Everything else in this document applies to you unchanged — you are a peer like any
+other, you dial the socket, you get `hello`.
+
+Two facts are worth having up front, because neither is in the standard.
+
+**`ws://localhost` is reachable from an `https://` page.** Loopback is a potentially-trustworthy
+origin, so mixed-content blocking does not apply and no browser flag is needed. *Measured, not
+assumed:* from `https://example.com` in a current browser, `new WebSocket('ws://localhost:7346/fdc3')`
+connected and received `hello` with no console warning and `isSecureContext === true`.
+
+**You may need to be on an allowlist.** A WebSocket handshake is not subject to CORS — the browser
+sends `Origin` but enforces nothing on it — so without a local policy any page the user visits could
+complete the connection protocol and raise intents across their desktop. This bridge therefore
+supports an operator-configured origin allowlist (`Fdc3:AllowedOrigins`):
+
+| Situation | What happens |
+|---|---|
+| No allowlist configured (**the default**) | Every origin admitted. |
+| Allowlist configured, your origin on it | Admitted. |
+| Allowlist configured, your origin not on it | **`403 Forbidden` on the HTTP handshake**, body `origin not allowed`. No socket, so no close code and no `hello` — see [1.9](#19-connection-failure-variants). |
+| No `Origin` header sent at all | Admitted regardless of the allowlist. This is how native agents are unaffected; browsers cannot use it, since they always send the header. |
+
+Matching is on the whole origin — scheme, host and port — case-insensitively, with a trailing
+slash tolerated. **There are no wildcards.** `https://portal.example.com` does not admit
+`https://app.portal.example.com`, nor `http://portal.example.com` (different scheme), nor
+`https://portal.example.com:8443` (different port). If you are deployed across several hosts or
+environments, every origin must be listed. `GET /readyz` reports the list actually in force under
+`fdc3Limits.allowedOrigins`, which is the fastest way to settle an argument about what the process
+bound versus what someone believes they shipped.
+
+Note what this is not: because an absent header is admitted, any *native* process can decline to
+send one and walk past the allowlist. It scopes browsers, which is the threat it is for. Your
+authorisation boundary is still JWT authentication ([1.5](#15-step-4-authentication-and-the-name-you-are-given)).
 
 If the socket is refused or dropped, the standard's own retry guidance applies:
 
@@ -645,7 +684,19 @@ sequenceDiagram
     C->>B: frame > MaxFrameBytes (1 MiB)
     B--xC: close 1009 MessageTooBig, reason "frame too large"
     end
+
+    rect rgb(250,240,240)
+    Note over C,B: (g) origin refused — before the upgrade, so no socket exists
+    C->>B: GET /fdc3 Upgrade: websocket, Origin: https://not-allowed.test
+    B->>C: 403 Forbidden, body "origin not allowed"
+    end
 ```
+
+**(g) is the one failure here that is not a close code**, because it happens before the upgrade:
+there is no socket to close and no `hello` was spent. Browser clients see it as an opaque
+connection error on the `WebSocket` object — the status is in the network panel, not in the
+`error` event — so if a page-hosted agent fails to connect and the server logged nothing about
+a protocol violation, check the allowlist first ([1.1](#11-the-endpoint-and-its-binding)).
 
 The important asymmetry, because a client written from the standard alone will expect
 otherwise: **before you are `Active` there is no correlation to answer on, so a malformed or
@@ -2311,9 +2362,11 @@ is the point: you address container apps the same way you address a peer's.
   and **lastSeen**. Per-agent rather than a count, because "three connected" and "three
   connected, one degraded" are different situations and only one of them is fine.
 - `fdc3Limits` — every bound and timeout in [section 6](#6-every-timeout-and-limit) **as the
-  process is actually running it**, plus `enabled`, `authRequired` and `duplicateNamePolicy` as
-  postures. Every one of those is overridable on the command line, which is exactly how the
-  numbers and somebody's belief about them come apart.
+  process is actually running it**, plus `enabled`, `authRequired`, `duplicateNamePolicy` and
+  `allowedOrigins` as postures. Every one of those is overridable on the command line, which is
+  exactly how the numbers and somebody's belief about them come apart. `allowedOrigins` is the
+  origin allowlist in force ([1.1](#11-the-endpoint-and-its-binding)); an **empty array is the
+  operationally interesting answer**, because it means browser clients are unrestricted.
 
 Two things to know about the verdict:
 

@@ -33,9 +33,18 @@ public sealed record Fdc3BridgeOptions
     /// <c>hello.payload.supportedFDC3Versions</c> — "The FDC3 versions supported by the
     /// Bridge". One entry, because the repo implements exactly one revision at a time and the
     /// vendored spec is v2.2.3. An agent reads this to decide whether to proceed.
+    ///
+    /// <para>Deliberately NOT pre-populated in code, unlike every scalar default on this record.
+    /// <c>ConfigurationBinder</c> APPENDS to a collection property that already has elements
+    /// rather than replacing it, so an in-code default plus the same key in appsettings.json
+    /// emits <c>["2.2","2.2"]</c>, and configuring <c>["2.1"]</c> would emit <c>["2.2","2.1"]</c> —
+    /// a value the operator never asked for and cannot remove. Configuration is therefore the
+    /// single source of truth here; <c>MinLength(1)</c> with <c>ValidateOnStart</c> turns a
+    /// missing key into a startup failure rather than a <c>hello</c> that claims to support
+    /// nothing.</para>
     /// </summary>
     [Required, MinLength(1)]
-    public IReadOnlyList<string> SupportedFdc3Versions { get; init; } = ["2.2"];
+    public IReadOnlyList<string> SupportedFdc3Versions { get; init; } = [];
 
     /// <summary>
     /// <c>hello.payload.authRequired</c>, and the switch that arms
@@ -44,6 +53,36 @@ public sealed record Fdc3BridgeOptions
     /// process, so an open bridge trusts every process on the desktop.
     /// </summary>
     public bool AuthRequired { get; init; }
+
+    /// <summary>
+    /// Browser origins permitted to open <c>/fdc3</c>. Empty (the default) applies no origin
+    /// restriction at all, matching the dev-open posture of <see cref="AuthRequired"/>.
+    ///
+    /// <para>This exists because a Desktop Agent need not be a desktop process. The shape we
+    /// expect is a web portal page hosting its own JavaScript Desktop Agent on behalf of the
+    /// child apps it frames, and such an agent dials this socket from a browser. Loopback does
+    /// not contain that: <c>ws://localhost</c> is a potentially-trustworthy origin, so a page
+    /// served over <c>https</c> reaches us without tripping mixed-content blocking (measured),
+    /// and a WebSocket handshake is not subject to CORS — the browser sends <c>Origin</c> but
+    /// enforces nothing on it. Without a list configured, every page the user visits can
+    /// therefore complete the connection protocol and raise intents across the desktop.</para>
+    ///
+    /// <para><b>Native agents are never affected.</b> The rule is applied only to a request that
+    /// CARRIES an <c>Origin</c> header, which is a browser behaviour; a native Desktop Agent
+    /// opening a raw socket sends none and is admitted whatever this list says. Configuring an
+    /// allowlist constrains browser clients without a local desk having to know it exists.</para>
+    ///
+    /// <para><b>Scoping, not authentication.</b> Precisely because absence means "allow", any
+    /// local process can decline to send the header — or send one it does not own — and walk
+    /// past this. It stops a random web page in a real browser, which is the threat it is for.
+    /// The authorisation boundary is <see cref="AuthRequired"/> and <see cref="IAgentAuthenticator"/>.</para>
+    ///
+    /// <para>Values are compared as whole origins (scheme, host and port), case-insensitively,
+    /// with a trailing slash tolerated: <c>https://portal.example.com</c>. There is no wildcard
+    /// support — a pattern language here would invite <c>*</c>, and an allowlist that can be
+    /// widened to everything by one careless character is not worth the ergonomics.</para>
+    /// </summary>
+    public IReadOnlyList<string> AllowedOrigins { get; init; } = [];
 
     /// <summary>
     /// The name reserved for the OpenFin container's own Desktop Agent. No connecting agent may be

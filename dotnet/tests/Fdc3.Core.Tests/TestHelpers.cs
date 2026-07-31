@@ -191,5 +191,11 @@ internal static class Frames
 /// </summary>
 internal sealed record TestOptions
 {
-    public static Fdc3BridgeOptions Default => new() { DrainTimeoutMs = 0 };
+    /// <summary>
+    /// <c>SupportedFdc3Versions</c> is stated here rather than inherited, because the record
+    /// itself no longer carries a default — configuration owns that value so that binding
+    /// cannot append to a pre-populated list (see <see cref="Fdc3BridgeOptions"/>). Tests are
+    /// the other composition root, so they supply it the same way appsettings.json does.
+    /// </summary>
+    public static Fdc3BridgeOptions Default => new() { DrainTimeoutMs = 0, SupportedFdc3Versions = ["2.2"] };
 }

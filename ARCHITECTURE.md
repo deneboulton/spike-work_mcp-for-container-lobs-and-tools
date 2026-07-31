@@ -559,6 +559,26 @@ is not `Closed`: an agent that never joined was never announced, so its departur
 either. Per-session sends are serialized through one pump draining a **bounded** channel, so a
 peer that stops reading costs a fixed number of queued frames and never the heap.
 
+**A Desktop Agent need not be a desktop process, and loopback stops containing it.** The
+standard reasons about agents as local processes and leans on loopback binding to keep the
+socket off the network. A browser-hosted Desktop Agent — a portal page fronting the apps it
+frames, which is a shape we intend to serve — satisfies every word of that and defeats its
+intent: `ws://localhost` is a potentially-trustworthy origin, so an `https` page reaches us with
+no mixed-content block (measured, not assumed), and a WebSocket handshake is not subject to
+CORS. Without a local rule, any page the user visits could complete the connection protocol and
+raise intents across their desk.
+
+Hence `Fdc3:AllowedOrigins`, applied before the upgrade so a refusal is a readable `403` rather
+than an opaque socket close. Two design points carry the decision. **Absence of the `Origin`
+header admits unconditionally**, because browsers always send it and native agents never do —
+that asymmetry is what lets an operator scope browser access without a single local desk
+noticing. And precisely because absence admits, **this is scoping, not authentication**: any
+native process can omit the header. It is deliberately layered *under* the connection protocol
+rather than expressed in it, since bridging defines no notion of an origin and a non-standard
+handshake field would break conformance for every agent that validates our frames. The
+authorisation boundary remains JWT auth. No wildcard syntax is offered: an allowlist that one
+careless `*` can widen to everything is not worth the ergonomics.
+
 Bridging is `@experimental` — exempt from FDC3's versioning and deprecation policies, with
 breaking changes permitted between versions. Every spec-shaped type and the frame codec
 therefore live inside `Fdc3.Core` and nothing outside it may depend on a bridging message

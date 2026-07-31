@@ -1111,6 +1111,41 @@ Two facts to save the next session time, because both are counter-intuitive and 
 `DesktopAgentImplementationMetadata.From` correctly *projects* rather than echoing, so an agent
 sending extra members cannot make our frame non-conformant. Do not "fix" either; they are right.
 
+- [x] **Browser-hosted Desktop Agents, and the origin allowlist they force** (done 2026-07-31,
+  live-verified). Dene's scenario: a rich web portal hosting its own JavaScript Desktop Agent and
+  fronting the child apps it frames — so the connecting peer is a browser page, not a desktop
+  process. The standard never contemplates this and loopback stops containing it. Both halves were
+  **measured rather than recalled**: `ws://localhost` is a potentially-trustworthy origin, so from
+  `https://example.com` a socket to `/fdc3` connects and receives `hello` with no mixed-content
+  block; and a WebSocket handshake ignores CORS, so before this change any page the user visited
+  could have completed the connection protocol and raised intents across their desk.
+  Delivered: `Fdc3:AllowedOrigins` + `OriginPolicy` (`Fdc3.Core`, a pure function so the
+  interesting cases are unit-testable), applied in `Fdc3ProtocolSurface` **before the upgrade** so a
+  refusal is a readable `403` rather than an opaque socket close, logged with the origin named.
+  **The design turns on an asymmetry Dene specified: absence of the `Origin` header admits
+  unconditionally**, because browsers always send it and native agents never do — enabling the
+  allowlist therefore costs no local desk its connection. That is also why it is scoping and not
+  authorisation (a native process can simply omit the header); the boundary remains JWT auth.
+  Deliberately not ASP.NET's `WebSocketOptions.AllowedOrigins`, which is Kestrel-wide and would
+  have applied the FDC3 policy to the dev bus on `/bus`. No wildcards, and matching is whole-origin
+  so `https://portal.example.com` cannot admit `https://portal.example.com.attacker.test`.
+  **Found while proving the above, and worse than the feature:** every `hello` this bridge had ever
+  sent advertised `supportedFDC3Versions: ["2.2","2.2"]`, contradicting `docs/FDC3-WIRE-SPEC.md`.
+  `Fdc3BridgeOptions` carried an in-code default that appsettings.json also configured, and
+  `ConfigurationBinder` **appends** to a pre-populated collection rather than replacing it — so
+  configuring `["2.1"]` would have emitted `["2.2","2.1"]`, a value no operator asked for and none
+  could remove. Every unit suite missed it because they construct the record directly and never
+  bind configuration; it took a live capture from a browser to see it. Fixed by making
+  configuration the single source of truth, with `MinLength(1)` + `ValidateOnStart` turning a
+  missing key into a startup failure. *The lesson worth keeping: the doc's `hello` example was
+  hand-written rather than captured, and a captured one would have caught this years earlier.*
+  449 xunit (+9) / 250 vitest, 0-warning build. Live: allowlist configured, a real browser at
+  `https://example.com` refused (`403`, warning logged naming the origin), a node client sending no
+  `Origin` connected, and one sending the allowed origin connected — all three against the running
+  bridge, with `/readyz` reporting the policy in force. Docs: FDC3-WIRE-SPEC (new
+  "If your Desktop Agent lives in a browser page" under 1.1, failure variant (g), `allowedOrigins`
+  in the readiness section), FDC3-COVERAGE (new ➕ "local addition" status), CAPABILITIES,
+  ARCHITECTURE ("A Desktop Agent need not be a desktop process").
 - [ ] **Validate inbound bridging frames against the vendored schemas, not just against our
   records.** Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
   record marks `required` and a type mismatch, and it catches nothing else. It cannot catch a member
