@@ -17,9 +17,9 @@ ws://localhost:7346/fdc3
 There is no REST here. No `POST /intents`, no path per operation, no status codes carrying
 meaning. Every interaction is a JSON frame of the form `{ type, payload, meta }` sent as a
 WebSocket **text** message, and correlation is by UUIDs inside `meta` — not by the transport.
-A single socket multiplexes any number of in-flight exchanges in both directions, and the
-**bridge speaks first**: an HTTP client that opens a connection and posts a request is not
-speaking this protocol.
+A single socket multiplexes any number of in-flight exchanges in both directions, and **you
+open the socket but the bridge sends the first message**: an HTTP client that opens a
+connection and posts a request is not speaking this protocol.
 
 The only HTTP this server exposes is:
 
@@ -184,6 +184,7 @@ the implementation.
 | Fact | Value |
 |---|---|
 | URL | `ws://localhost:7346/fdc3` |
+| Who connects | **You do.** The bridge is the WebSocket *server*; it never dials out to an agent. |
 | Binding | The server listens on `http://localhost:7346` only — loopback. |
 | Subprotocol | None requested, none required. Do not send `Sec-WebSocket-Protocol`. |
 | Frame type | WebSocket **text**, UTF-8 JSON. One frame = exactly one message. |
@@ -253,8 +254,12 @@ sequenceDiagram
 
 Three properties of this flow are counter-intuitive and are worth stating as rules:
 
-1. **The bridge speaks first.** `hello` arrives unsolicited on accept. Do not send anything
-   until you have seen it.
+1. **You dial; the bridge speaks first.** The connection is always yours to open — the
+   standard has "the bridge acting as the websocket server and each connected Desktop Agent
+   as a client" (`agent-bridging/spec.md`), and the bridge never dials out to you. But once
+   your socket is accepted, `hello` arrives unsolicited: do not send anything until you have
+   seen it. Those are separate facts, and reading the second as "the bridge connects to me"
+   is the classic misreading of this protocol.
 2. **The bridge assigns your name.** `handshake.payload.requestedName` is a *proposal*. The
    name you actually hold arrives later, in `connectedAgentsUpdate.payload.addAgent`.
 3. **Your join is announced to everybody**, and so is your departure. Agent population is
