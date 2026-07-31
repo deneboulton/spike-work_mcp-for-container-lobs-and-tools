@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Platform.Hosting;
 
@@ -100,7 +101,11 @@ public static class Fdc3SurfaceExtensions
 /// The FDC3 surface's <see cref="IProtocolSurface"/>: maps /fdc3 (when enabled) and
 /// contributes the per-agent slice of /readyz.
 /// </summary>
-internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessionRegistry agents, IAgentAuthenticator auth) : IProtocolSurface
+internal sealed class Fdc3ProtocolSurface(
+    Fdc3BridgeOptions options,
+    IAgentSessionRegistry agents,
+    IAgentAuthenticator auth,
+    ILogger<Fdc3ProtocolSurface> logger) : IProtocolSurface
 {
     public string Name => "fdc3";
 
@@ -130,6 +135,26 @@ internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessi
                 await context.Response.WriteAsync("expected a websocket upgrade");
                 return;
             }
+
+            // Origin admission runs BEFORE the upgrade, so a refused browser gets an HTTP status
+            // it can actually read. Rejecting after accepting would spend `hello` on the caller
+            // and then close, which a browser surfaces only as an opaque socket error.
+            //
+            // This is deliberately not ASP.NET's own WebSocketOptions.AllowedOrigins: that is a
+            // Kestrel-level setting shared with the dev platform bus on /bus (see Program.cs), and
+            // the two surfaces have different client populations. FDC3 also needs the refusal to
+            // be visible in the log with the origin attached, because the first symptom operators
+            // will meet is a portal that silently fails to connect after a deployment moved it.
+            if (!OriginPolicy.IsAllowed(context.Request.Headers.Origin, options.AllowedOrigins))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsync("origin not allowed");
+                logger.LogWarning(
+                    "FDC3 connection refused: origin {Origin} is not in Fdc3:AllowedOrigins",
+                    context.Request.Headers.Origin.ToString());
+                return;
+            }
+
             var handler = context.RequestServices.GetRequiredService<Fdc3SocketHandler>();
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             await handler.HandleAsync(socket, context.RequestAborted);
@@ -156,6 +181,13 @@ internal sealed class Fdc3ProtocolSurface(Fdc3BridgeOptions options, IAgentSessi
         {
             ["enabled"] = options.Enabled,
             ["authRequired"] = options.AuthRequired,
+            // The origin policy in force, not merely whether one exists. An empty list is the
+            // operationally interesting answer — it means browser clients are unrestricted — and
+            // an operator debugging a portal that cannot connect needs to compare the exact
+            // strings this process bound against the origin their browser is actually sending.
+            // Origins are public by construction (the browser puts them on the wire), so this
+            // discloses nothing the caller does not already know about itself.
+            ["allowedOrigins"] = options.AllowedOrigins,
             ["duplicateNamePolicy"] = options.DuplicateNamePolicy,
             ["maxFrameBytes"] = options.MaxFrameBytes,
             ["outboundQueueDepth"] = options.OutboundQueueDepth,
