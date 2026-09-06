@@ -114,9 +114,14 @@ public sealed class RemoteIntentTests
           "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-b", "timestamp": "2026-07-27T10:00:00.000Z" } }
         """);
 
-    private static ReadOnlyMemory<byte> RaiseError(string uuid, ResponseErrorDetail error, string detail) => Frames.Utf8($$"""
+    /// <summary>
+    /// A peer's error response, conformant: `agentErrorResponse.schema.json` gives it no
+    /// `meta.errorDetails` (that member is the BRIDGE's, paired with `errorSources`), so the only
+    /// word the peer gets is `payload.error`.
+    /// </summary>
+    private static ReadOnlyMemory<byte> RaiseError(string uuid, ResponseErrorDetail error) => Frames.Utf8($$"""
         { "type": "raiseIntentResponse", "payload": { "error": "{{error}}" },
-          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-e", "timestamp": "2026-07-27T10:00:00.000Z", "errorDetails": [ "{{detail}}" ] } }
+          "meta": { "requestUuid": "{{uuid}}", "responseUuid": "r-e", "timestamp": "2026-07-27T10:00:00.000Z" } }
         """);
 
     private static string RequestUuid(JsonElement frame) => frame.GetProperty("meta").GetProperty("requestUuid").GetString()!;
@@ -336,7 +341,7 @@ public sealed class RemoteIntentTests
         }, CancellationToken.None);
 
         var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
-        await registry.DeliverAsync(target, RaiseError(RequestUuid(forwarded), ResolveError.TargetAppUnavailable, "gone"), CancellationToken.None);
+        await registry.DeliverAsync(target, RaiseError(RequestUuid(forwarded), ResolveError.TargetAppUnavailable), CancellationToken.None);
 
         var response = await pending;
         Assert.Equal(ResolveError.TargetAppUnavailable, response.Error);

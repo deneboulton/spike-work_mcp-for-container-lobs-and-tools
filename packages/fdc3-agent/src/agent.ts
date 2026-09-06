@@ -618,10 +618,16 @@ export class Fdc3Agent {
    */
   private respondError(type: string, requestUuid: string, error: ResponseErrorDetail, detail: string): void {
     console.warn(`[fdc3-agent] answering ${type} with \`${error}\`: ${detail}`);
+    // No `meta.errorDetails` here, on purpose. That member belongs to the BRIDGE's error response
+    // (`bridgeErrorResponse.schema.json`, where it is the per-source verdict paired with
+    // `errorSources`); an AGENT's error response is `agentErrorResponse.schema.json`, whose meta
+    // is `agentResponse.schema.json#/$defs/AgentResponseMeta` — requestUuid, responseUuid,
+    // timestamp, `additionalProperties: false`. The bridge's warn-only schema check caught this
+    // agent sending it on its first live outing; the literal lives in `payload.error` alone.
     this.socket?.send(JSON.stringify({
       type,
       payload: { error },
-      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString(), errorDetails: [error] },
+      meta: { requestUuid, responseUuid: crypto.randomUUID(), timestamp: new Date().toISOString() },
     }));
   }
 

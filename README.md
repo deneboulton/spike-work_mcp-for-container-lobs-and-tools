@@ -567,8 +567,9 @@ arrow"); diagram: FLOWS.md "Sampling: the reverse flow".
 | `npm run dev:apps` | just the three dev servers |
 | `npm run dev -w fx-sales` | one dev server (late-load demo) |
 | `npm run present` | press-Enter MCP-client driver for the live demo (see [docs/demo/PRESENTER.md](docs/demo/PRESENTER.md)) |
-| `npm run check` | the whole unit gate in one go: typecheck, every vitest workspace, every xunit project — what CI runs (`.github/workflows/ci.yml`) |
+| `npm run check` | the whole unit gate in one go: typecheck, every vitest workspace, every xunit project — the first two CI jobs (`.github/workflows/ci.yml`) |
 | `npm test` / `dotnet test dotnet` | the two halves of that gate separately; the `*.live.test.ts` suites skip themselves without a bridge on `:7346` |
+| `npm run bridge` then `npm test -w packages/fdc3-agent` | the live FDC3 conformance suites against a real bridge — CI's third job does exactly this on a Linux runner, and fails if a suite skipped |
 
 ### Seeing the numbers (metrics and traces)
 
