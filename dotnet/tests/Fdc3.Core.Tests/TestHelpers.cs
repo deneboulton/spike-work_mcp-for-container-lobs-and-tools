@@ -55,9 +55,29 @@ internal sealed class FakeAgentChannel : IAgentChannel
         get { lock (_gate) return [.. _violations]; }
     }
 
+    private readonly TaskCompletionSource _parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Resolves once the pump has entered its first send and parked there (requires
+    /// <see cref="Block"/>). A test that fills the queue behind a parked pump must wait for this
+    /// first: the pump is a background task, and on a slow runner it can still be between
+    /// AcceptAsync and its first dequeue when the test delivers the handshake — at which point
+    /// `hello` is still IN the queue, the announcement the handshake provokes is refused as
+    /// overflow, and every count the test goes on to assert is off by one.
+    /// </summary>
+    public async Task WaitForParkAsync()
+    {
+        Assert.True(Block, "WaitForParkAsync is only meaningful on a blocking channel");
+        Assert.True(await Task.WhenAny(_parked.Task, Task.Delay(TimeSpan.FromSeconds(5))) == _parked.Task, "the pump never parked in its first send");
+    }
+
     public async ValueTask SendAsync(ReadOnlyMemory<byte> utf8, CancellationToken ct)
     {
-        if (Block) await _released.Task.WaitAsync(ct).ConfigureAwait(false);
+        if (Block)
+        {
+            _parked.TrySetResult();
+            await _released.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
         // Clone out of the document so the element outlives it, exactly as production code
         // must when it holds onto anything a frame carried.
         var element = JsonDocument.Parse(utf8).RootElement.Clone();

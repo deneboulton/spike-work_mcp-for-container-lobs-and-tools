@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Platform.Hosting;
@@ -58,8 +59,8 @@ public static class Fdc3SurfaceExtensions
         // The bridging message schemas, built the same eager way and for the same reason. Both
         // catalogs index the one embedded set (Fdc3SpecSchemas.Embedded), so this is one load;
         // the constructor also evaluates every mapped schema once, so the receive loop never
-        // pays for a first evaluation. Warn-only on the socket (Fdc3:InboundSchemaCheck) and the
-        // engine behind POST /fdc3/validate.
+        // pays for a first evaluation. Applied to the socket per Fdc3:InboundSchemaCheck (warn by
+        // default, refuse when chosen) and the engine behind POST /fdc3/validate.
         services.AddSingleton(new BridgingSchemaCatalog());
         // The intent surface (outside → in): the FDC3 projection over the same neutral registry
         // (IntentCatalog) and its wire face (IntentRequestRouter). The catalog resolves and
@@ -95,6 +96,10 @@ public static class Fdc3SurfaceExtensions
         services.AddSingleton<IAgentPeers>(sp => sp.GetRequiredService<AgentSessionRegistry>());
         services.AddSingleton<IRemoteIntentGateway, RemoteIntentGateway>();
         services.AddSingleton<IRemoteIntentCoordinator, RemoteIntentCoordinator>();
+        // TryAdd, like the host's TimeProvider: the composition root states a default, and the
+        // assembled-host suite replaces it with a channel that can be made to stop draining — the
+        // one behaviour an in-memory test socket cannot produce on its own.
+        services.TryAddSingleton<IAgentChannelFactory, WebSocketAgentChannelFactory>();
         services.AddSingleton<Fdc3SocketHandler>();
         services.AddHostedService<Fdc3SweepWorker>();
         services.AddHostedService<Fdc3RemoteIntentWorker>();

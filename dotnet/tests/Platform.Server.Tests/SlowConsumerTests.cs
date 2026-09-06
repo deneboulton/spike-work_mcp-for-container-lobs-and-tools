@@ -1,5 +1,7 @@
 using Fdc3.Core.Connection;
 using Fdc3.Core.Protocol;
+using Fdc3.Server;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Platform.Core.Diagnostics;
 
@@ -15,13 +17,14 @@ namespace Platform.Server.Tests;
 /// machine's own tests is the second half of the claim — that the refusal is a LIVENESS
 /// VERDICT taken on the real intent path, with two other agents connected and unaffected.
 ///
-/// HONEST LIMIT OF THE HARNESS, because it changes what a pass here means. TestServer's
-/// WebSocket is an in-memory pair with an unbounded receive buffer: a client that never calls
-/// ReceiveAsync applies no transport backpressure at all, so the pressure here comes from the
-/// bridge producing frames faster than one session's pump drains them, not from the far end
-/// stalling. The bound and the demotion path are the same code either way — but the
-/// stalled-peer form, where the pump itself parks inside a send, is only deterministic against
-/// a blocking channel, and that is proven in <c>Fdc3.Core.Tests.AgentSessionRegistryTests</c>.
+/// HOW THE WEDGE IS PRODUCED, because it decides what a pass here means. TestServer's WebSocket
+/// is an in-memory pair with an unbounded receive buffer: a client that never calls ReceiveAsync
+/// applies no transport backpressure at all, so the server-side pump would drain forever and the
+/// bound could only be reached by out-producing it — a CPU race that a two-core CI runner loses.
+/// (Measured: 40 KB frames sent 5 ms apart never produced a single drop.) So the host's channel
+/// factory is replaced with <see cref="StallingChannelFactory"/>, whose channel parks every send
+/// the way a real socket does once the peer's receive window closes. The bound and the demotion
+/// path are then exercised in their stalled-peer form, on the real intent path, deterministically.
 /// </summary>
 public sealed class SlowConsumerTests
 {
@@ -46,7 +49,8 @@ public sealed class SlowConsumerTests
     [Fact]
     public async Task The_outbound_bound_refuses_frames_for_an_undeliverable_agent_and_demotes_it()
     {
-        using var host = BridgeHost.Create(Settings);
+        var channels = new StallingChannelFactory();
+        using var host = BridgeHost.Create(Settings, overrides: s => s.AddSingleton<IAgentChannelFactory>(channels));
         using var drops = new MetricCollector<long>(host.Diagnostics.OutboundDrops);
         // The in-flight up-down counter doubles as the suite's quiescence signal: summed, it is
         // zero exactly when no intent work is outstanding. That is a far better barrier than a
@@ -56,16 +60,19 @@ public sealed class SlowConsumerTests
 
         await using var caller = await host.ConnectAsync("caller", AgentBehaviour.Silent);
         await using var healthy = await host.ConnectAsync("healthy", AgentBehaviour.Responsive);
-        // Connected and named, but never reading its socket — so it is driven by hand, because
-        // the handshake's answer is a frame it will never look at.
+        // Connected and named, but never taking delivery: its channel parks on the first send, so
+        // it is driven by hand, because the handshake's answer is a frame it will never receive.
+        channels.StallNext = true;
         await using var wedged = await host.OpenAsync("wedged", AgentBehaviour.Wedged);
         await wedged.SendAsync(FakeAgent.HandshakeFrame("wedged"));
         await BridgeHost.WaitUntilAsync(
             () => host.Agents.Connected.Any(a => a.Name == "wedged"),
             "the wedged agent to be named");
 
-        // Every question fans out to every peer, so this is a burst of frames the bridge must
-        // hold for an agent that is taking none of them.
+        // Every question fans out to every peer, so each one is a frame the bridge must hold for
+        // an agent that is taking none of them: the pump is parked in the first, the queue holds
+        // two, and the third is the refusal. Sixty rather than three because the second half of
+        // the test wants the READING agents' queues overrun too.
         for (var i = 0; i < 60; i++)
         {
             await caller.FindIntentAsync("ViewChart");

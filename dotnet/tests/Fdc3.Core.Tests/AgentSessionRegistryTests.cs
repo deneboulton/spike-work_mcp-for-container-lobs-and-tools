@@ -451,6 +451,7 @@ public class AgentSessionRegistryTests
         // everything after that accumulates in the bounded queue and nowhere else.
         var slowChannel = new FakeAgentChannel { Block = true };
         var slow = await registry.AcceptAsync(slowChannel, CancellationToken.None);
+        await slowChannel.WaitForParkAsync();
         await registry.DeliverAsync(slow, Frames.Handshake("slow"), CancellationToken.None);
         Assert.Equal(AgentConnectionState.Active, slow.State);
 
@@ -533,6 +534,7 @@ public class AgentSessionRegistryTests
         // in the bounded queue and nowhere else.
         var channel = new FakeAgentChannel { Block = true };
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await channel.WaitForParkAsync();
         await registry.DeliverAsync(session, Frames.Handshake("deaf"), CancellationToken.None);
 
         // Fill the queue past its bound. The refusal is what demotes the session — the verdict
@@ -572,6 +574,7 @@ public class AgentSessionRegistryTests
 
         var channel = new FakeAgentChannel { Block = true };
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await channel.WaitForParkAsync();
         await registry.DeliverAsync(session, Frames.Handshake("quiet"), CancellationToken.None);
 
         await BlockUntilQueueRefusesAsync(session);
@@ -620,9 +623,17 @@ public class AgentSessionRegistryTests
     /// <summary>Queue frames until the bound refuses one, so the test never guesses at capacity.</summary>
     private static async Task BlockUntilQueueRefusesAsync(AgentSession session)
     {
+        // A CONFORMANT filler, because the channel holds every frame it eventually receives to
+        // the bridging schema, and a filler that happens to reach the wire must not be what fails
+        // the test. `hello` is the smallest bridge → agent frame there is.
+        var filler = new HelloMessage
+        {
+            Payload = new HelloPayload { DesktopAgentBridgeVersion = "0", SupportedFdc3Versions = ["2.2"], AuthRequired = false },
+            Meta = new HelloMeta { Timestamp = DateTimeOffset.UnixEpoch },
+        };
         for (var i = 0; i < 100; i++)
         {
-            if (!session.TrySend(new { type = "noop", payload = new { }, meta = new { } })) return;
+            if (!session.TrySend(filler)) return;
             await Task.Yield();
         }
         Assert.Fail("the outbound bound never refused a frame");
