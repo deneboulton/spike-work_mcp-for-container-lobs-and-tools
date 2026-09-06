@@ -2566,7 +2566,9 @@ discovers, raises, consumes result channels, and — in provider mode — answer
 bridge forwards to it. It validates every frame against a mirror of the vendored schemas, so it
 is also the repo's independent check that this wire is genuinely FDC3-shaped.
 
-If you have access to it, three files answer most "what exactly do I send?" questions:
+If you have access to it, its [README](../packages/fdc3-agent/README.md) is the ten-minute
+version — connect, discover, raise, stream, provide — and three files answer most "what exactly do
+I send?" questions:
 
 | File | What it settles |
 |---|---|

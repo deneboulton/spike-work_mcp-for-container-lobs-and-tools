@@ -4,3 +4,9 @@
 # mismatch, defeating the point of vendoring. `-text` disables eol conversion while keeping
 # the files diffable as text.
 spec/** -text
+
+# Everything else is text with LF line endings in the repository AND on checkout. The index has
+# always been LF (core.autocrlf on Windows normalised commits), but without an attribute a
+# Windows checkout is CRLF and every write from a tool that emits LF earns a "will be replaced by
+# CRLF" warning, while CI on Linux sees LF. One rule, both platforms, no per-developer setting.
+* text=auto eol=lf
