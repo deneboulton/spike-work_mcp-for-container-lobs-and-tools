@@ -1288,6 +1288,16 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   `IAgentChannelFactory` is now a seam and the test parks the wedged agent's channel for real.
   Both are the same lesson: a test that relies on "the background task got there first" is a
   test of the scheduler, not of the code.
+  **A third, found by CI on the diagrams PR** (2026-09-06):
+  `A_slow_consumer_hitting_the_queue_bound_is_degraded_then_closed` connects six healthy agents
+  against `OutboundQueueDepth = 4` and awaited only each NEWCOMER's two frames — but every join
+  fans out to everyone, so by the seventh join an agent that joined early held six undrained
+  broadcasts against a bound of four, degraded, and failed the isolation assertion describing a
+  leak that never happened. It now waits for every connected healthy channel to take delivery of
+  each join's announcement, which is the last frame that iteration produces and therefore an
+  emptiness barrier. **The reproduction recipe is the durable part** — see CLAUDE.md's gotchas:
+  pinning the test process to one core reproduced it 5 times in 6, and the fix then passed 8 of 8.
+  Guessing at these from a green multi-core run is what let three of them ship.
 - [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
   (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
   otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item
@@ -1484,7 +1494,9 @@ nothing that shows the whole system at once — every process, every library, an
 concern each one owns — and nothing that goes below component level into how a request is
 actually handled as it crosses the libraries.
 
-- [ ] **Diagram 1 — the whole system, all pieces.** One diagram (plus supporting prose)
+- [x] **Diagram 1 — the whole system, all pieces.** (done 2026-09-06, [docs/DIAGRAMS.md](docs/DIAGRAMS.md):
+  processes, libraries, the concern each owns in a table, and three kinds of line for the three
+  kinds of boundary — loopback socket, platform bus, in-process.) One diagram (plus supporting prose)
   covering: **processes** (OpenFin container — kernel provider window, Interop Router, app
   windows; the .NET host; external MCP clients; and, once built, external FDC3 agents);
   **libraries on both sides** — .NET `Platform.Core` / `Mcp.Core` / `Platform.Server`, and
@@ -1511,7 +1523,10 @@ actually handled as it crosses the libraries.
   components own FDC3 vocabulary versus our envelope protocol, and exactly where the
   translation boundary sits — this is the visual answer to the standing "the satellite never
   speaks FDC3" rule and its directionality.
-- [ ] **Diagram 3 — request/response through library internals.** FLOWS.md's sequences stop
+- [x] **Diagram 3 — request/response through library internals.** (done 2026-09-06,
+  [docs/DIAGRAMS.md](docs/DIAGRAMS.md): 3a an MCP `tools/call`, 3b an FDC3 `raiseIntent`, both
+  through resolver → dispatcher → ingress gate → router → app and back, with every validation gate
+  and error mapping named by class; checked against the code, file by file.) FLOWS.md's sequences stop
   at component granularity (kernel → router → app). This one goes inside: frame codec →
   session registry → catalog/projection → `ProviderResolver` → `IInvocationDispatcher` →
   bus → `kernel.ingress` → router → app, and the return leg including where validation and

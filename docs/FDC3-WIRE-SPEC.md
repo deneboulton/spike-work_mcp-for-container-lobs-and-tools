@@ -643,6 +643,7 @@ stateDiagram-v2
     Connecting --> Authenticating: handshake received
     Connecting --> Rejected: non-handshake frame first
     Connecting --> Rejected: undecodable / oversized frame
+    Connecting --> Rejected: schema-invalid frame (Fdc3:InboundSchemaCheck=refuse only)
     Connecting --> Rejected: HandshakeTimeoutMs elapsed (10s)
     Authenticating --> Rejected: auth failed → authenticationFailed + close
     Authenticating --> Rejected: name refused (reject policy) → authenticationFailed + close

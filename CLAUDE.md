@@ -99,6 +99,20 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   different context bindings, so with a browser desk also up it fails on `NoAppsFound` and on a
   find that should have rejected — failures that read exactly like a discovery regression. Close
   the desk page (eviction is ~1s) before the live suite; open it before capturing.
+- **Reproduce a CI-only test failure by pinning to one core.** CI's two-core Linux runner has
+  found three scheduler-dependent flakes this repo's multi-core machines never show, all of the
+  same shape: a test that assumes a background pump has already drained a bounded queue. Do not
+  guess at these — reproduce them. From PowerShell, start the test process and set its affinity
+  (child `testhost` processes inherit it):
+  ```powershell
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = 'dotnet'; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true
+  $psi.Arguments = 'test dotnet/tests/Fdc3.Core.Tests --no-build --nologo --filter FullyQualifiedName~TheTest'
+  $p = [System.Diagnostics.Process]::Start($psi); $p.ProcessorAffinity = [IntPtr]1
+  $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+  ```
+  Run it 6–8 times: a real flake shows within a few. Worth doing over the whole suite before any
+  change that touches the connection layer's pumps, queues or teardown.
 - A running bridge **locks DLLs** — stop `Platform.Server` before any
   `dotnet build`.
 - `dotnet run --no-build` after only `dotnet test` runs a **stale** Server binary —

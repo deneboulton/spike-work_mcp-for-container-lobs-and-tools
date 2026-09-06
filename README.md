@@ -67,7 +67,9 @@ orchestration happen.
 The table below is the map. For *"which component owns this thing?"* — the FDC3 error vocabulary,
 the readiness verdict, loop protection, the router seat — search
 [docs/CAPABILITIES.md](docs/CAPABILITIES.md), which lists per component what it owns, what it
-refuses and how it says so, what it deliberately does not own, and its known gaps.
+refuses and how it says so, what it deliberately does not own, and its known gaps. For the
+pictures — every process and library with the boundary each arrow crosses, the FDC3 vocabulary map,
+and a request traced through the library internals — see [docs/DIAGRAMS.md](docs/DIAGRAMS.md).
 
 | Path | What |
 |---|---|

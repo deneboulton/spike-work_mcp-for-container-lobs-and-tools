@@ -455,13 +455,21 @@ public class AgentSessionRegistryTests
         await registry.DeliverAsync(slow, Frames.Handshake("slow"), CancellationToken.None);
         Assert.Equal(AgentConnectionState.Active, slow.State);
 
-        // Every join fans out to everyone, so healthy agents arriving is what applies the
-        // pressure. Awaiting each new agent's own frames keeps the healthy queues drained, so
-        // the only thing under test is the wedged one.
+        // Every join fans out to EVERYONE, so healthy agents arriving is what applies the
+        // pressure — and the barrier has to account for that fan-out. Awaiting only the newcomer's
+        // own two frames leaves the agents that joined earlier holding an undrained broadcast each,
+        // and by the seventh join an early queue can be six deep against a bound of four: one
+        // healthy agent degrades, and the isolation assertion below fails describing a leak that
+        // never happened. So after each join, wait for EVERY connected healthy channel to have
+        // taken delivery of that join's announcement. It is the last frame the iteration produces,
+        // so seeing it means that channel's queue is empty — a barrier, not a hope.
+        var healthyChannels = new List<FakeAgentChannel>();
         for (var i = 2; i <= 7; i++)
         {
-            var (_, healthyChannel) = await Frames.ConnectAsync(registry, $"healthy-{i}", requestUuid: $"req-{i}");
-            await healthyChannel.WaitForSendsAsync(2);
+            var name = $"healthy-{i}";
+            var (_, healthyChannel) = await Frames.ConnectAsync(registry, name, requestUuid: $"req-{i}");
+            healthyChannels.Add(healthyChannel);
+            foreach (var drained in healthyChannels) await drained.WaitForAgentUpdateAsync("addAgent", name);
         }
 
         // Degraded on the first refused enqueue, closed once it is still refusing while
