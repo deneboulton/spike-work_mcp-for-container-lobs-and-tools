@@ -1,0 +1,25 @@
+# Mirrors .gitattributes: LF everywhere, one style per language family. Editors honour this
+# without any per-developer configuration.
+root = true
+
+[*]
+end_of_line = lf
+insert_final_newline = true
+charset = utf-8
+trim_trailing_whitespace = true
+
+[*.{ts,tsx,js,mjs,json,yml,yaml,css,html}]
+indent_style = space
+indent_size = 2
+
+[*.{cs,csproj,slnx,props}]
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[spec/**]
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = false
