@@ -24,6 +24,18 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "-w", "gallery"],
       "port": 5176
+    },
+    {
+      "name": "bridge",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "dotnet/src/Platform.Server"],
+      "port": 7346
+    },
+    {
+      "name": "bridge-kernel",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "dotnet/src/Platform.Server", "--", "--Bridge:Topology=kernel"],
+      "port": 7346
     }
   ]
 }

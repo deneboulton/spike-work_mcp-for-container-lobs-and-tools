@@ -261,7 +261,18 @@ internal static class BridgingSchemas
     [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void WarmUp()
     {
-        foreach (var name in ByType.Values.SelectMany(n => n).Distinct()) Get(name);
+        // Build AND evaluate: the first evaluation through a schema JIT-compiles the keyword
+        // handlers it reaches, and that too used to land on a pump thread. A hello-shaped frame
+        // is enough to touch the evaluator; every schema being evaluated here is the point, not
+        // the verdicts (some will fail — the frame is not their type).
+        var probe = JsonDocument.Parse("""
+            { "type": "hello", "payload": { "desktopAgentBridgeVersion": "0", "supportedFDC3Versions": ["2.2"], "authRequired": false },
+              "meta": { "timestamp": "2026-01-01T00:00:00Z" } }
+            """).RootElement;
+        foreach (var name in ByType.Values.SelectMany(n => n).Distinct())
+        {
+            _ = Platform.Core.Bridge.SchemaCheck.Validate(Get(name), probe, Options);
+        }
     }
 
     /// <summary>
