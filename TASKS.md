@@ -1258,7 +1258,13 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   cold run that outlived a `WaitForSendsAsync` budget in a queue-bound test that never mentions
   schemas. `BridgingSchemas.WarmUp` is a module initializer now, so the cost is paid at assembly load
   where no timer runs. Anything else that lazily builds something expensive on a pump thread will
-  flake the same way.
+  flake the same way. A second, older member of the family was fixed on the same day: the two
+  refusal tests (strict duplicate-name policy, auth-required-with-no-verifier) asserted that the
+  `authenticationFailed` frame arrives before the close while running with the suite's zero drain
+  budget — under which teardown cancels the pump immediately and the frame's escape is a race.
+  They now set `DrainTimeoutMs`, which against a reading channel returns as soon as the pump has
+  flushed and never touches the fake clock. The rule: a test that asserts a frame beats a close
+  needs a drain budget, because the drain IS that promise.
 - [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
   (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
   otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item

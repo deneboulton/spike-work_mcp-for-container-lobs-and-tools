@@ -76,7 +76,13 @@ public class AgentSessionRegistryTests
     [Fact]
     public async Task A_second_agent_claiming_a_live_name_is_refused_under_the_strict_policy()
     {
-        var options = TestOptions.Default with { DuplicateNamePolicy = "reject" };
+        // A real drain budget, unlike the suite default of zero: the promise under test is that the
+        // refusal FRAME reaches the agent before the close, and that promise is kept by the drain
+        // (RejectAsync queues the frame, then the teardown flushes it). With a zero budget the
+        // teardown cancels the pump immediately, and whether the frame got out first is a race the
+        // pump loses on a cold run. Against a reading channel the drain returns as soon as the
+        // pump finishes, so the fake clock never has to be advanced.
+        var options = TestOptions.Default with { DuplicateNamePolicy = "reject", DrainTimeoutMs = 2_000 };
         await using var registry = Frames.Registry(options, NewClock());
         await Frames.ConnectAsync(registry, "acme");
 
@@ -245,7 +251,9 @@ public class AgentSessionRegistryTests
     {
         // The dangerous configuration is the one that looks secure and is not, so the default
         // authenticator refuses everyone rather than silently staying open.
-        var options = TestOptions.Default with { AuthRequired = true };
+        // Drain budget for the same reason as the strict-policy refusal above: the frame must
+        // beat the close, and only the drain makes that a guarantee rather than a race.
+        var options = TestOptions.Default with { AuthRequired = true, DrainTimeoutMs = 2_000 };
         await using var registry = Frames.Registry(options, NewClock());
         var channel = new FakeAgentChannel();
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
