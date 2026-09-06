@@ -32,50 +32,57 @@ streaming, and the self-healing flows.
 
 ## MCP spec status — read before extending
 
-Built against MCP revision **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1**
-(full support for that revision). That is no longer the current revision. **2026-07-28
-is final** — released 28 July 2026 and vendored verbatim in `spec/mcp/2026-07-28/` — and
-the C# SDK that implements it is stable: `2.0.0` on 28 July, **`2.2.0`** on 13 August
-2026, with a hybrid `HttpServerSessionMode.StatefulForInitializeClients` that "tracks a
-long-lived session for clients that use the `initialize` handshake and serves clients
-using the `2026-07-28` or later protocol revision statelessly on the same endpoint" (SDK
-API docs). Claude Code's v2 runtime already asks HTTP servers for 2026-07-28 and falls
-back to `initialize` with servers that only speak 2025-11-25 — which is why this bridge
-keeps working today.
+This bridge is **dual-era** — the spec's own word for "an implementation that supports
+both modern and legacy versions" (`spec/mcp/2026-07-28` `basic/versioning.mdx`), where
+**Modern** means "protocol versions that convey version, identity, and capabilities as
+per-request metadata (revision `2026-07-28` and later)" and **Legacy** means "protocol
+versions that establish a session with an `initialize` handshake (`2025-11-25` and
+earlier)". Both revisions are vendored verbatim under `spec/`, and "A dual-era server
+**MAY** serve both eras concurrently on the same endpoint or process" — which is exactly
+what `/mcp` does.
 
-What the final revision changes for this bridge, from the vendored changelog and prose:
+It is built on `ModelContextProtocol.AspNetCore` **2.2.0** plus
+`ModelContextProtocol.Extensions.Tasks` 2.2.0, running
+`HttpServerSessionMode.StatefulForInitializeClients`, which "tracks a long-lived session
+for clients that use the `initialize` handshake and serves clients using the
+`2026-07-28` or later protocol revision statelessly on the same endpoint" (SDK API
+docs). No `ProtocolVersion` is pinned on the server, so a client's own choice decides
+which era it gets. Claude Code's v2 runtime asks for 2026-07-28 and is served
+statelessly; MCP Inspector and older agents open with `initialize` and get a session.
 
-- **Stateless core** (SEP-2575, SEP-2567): no `initialize`, no `Mcp-Session-Id`;
-  protocol version and client capabilities ride `_meta` on every request; servers
-  "MUST implement" `server/discover`. The SDK owns all of that — but our notification
-  fan-out and subscription cleanup key on `server.SessionId`, which a 2026-07-28
-  request does not have.
-- **`resources/subscribe` is gone.** A `subscriptions/listen` stream "replaces the
-  former `resources/subscribe` RPC and the HTTP GET" — the blotter subscription
-  model is reshaped, not remapped.
-- **Elicitation → Multi Round-Trip Requests** (SEP-2322): the server answers
-  `resultType: "input_required"` and the client retries the same call with
-  `inputResponses`. Contained behind `IInteractionGate`; the SDK serves both eras
-  from one MRTR-shaped handler.
-- **Tasks → official extension** `io.modelcontextprotocol/tasks` (SEP-2663): polling
-  via `tasks/get`, `tasks/result` and `tasks/list` removed, `tasks/update` added.
-  Contained behind `ITaskStore`; shipped as `ModelContextProtocol.Extensions.Tasks`.
-- **Sampling and Logging are Deprecated** (SEP-2577; earliest removal "First revision
-  released on or after 2027-07-28"). Under MRTR a sampling request can only travel
-  inside a client's own request, so the desk-initiated "inverted arrow" has **no
-  2026-07-28 shape** and survives only on 2025-11-25 sessions. The logging channel
-  becomes a per-request `_meta` level: "The server **MUST NOT** emit
-  `notifications/message` for a request that does not include this field."
-- Also: every result carries a required `resultType`; list and read results carry
-  `ttlMs`/`cacheScope` (SEP-2549); `structuredContent` may be any JSON value
-  (SEP-2106); `_meta` may carry `traceparent` (SEP-414) — the trace-propagation gap
-  [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names.
+What a client actually observes, per era:
 
-The adoption plan — an assembled-host MCP conformance suite first, then SDK 2.2.0 in
-hybrid mode, then the modern-era features — is [TASKS.md](TASKS.md) "Stage 6". Until
-it lands, [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) stays the 2025-11-25 anchor
-and its "2026-07-28 deltas" table is the per-feature verdict on what the seams do and
-do not contain.
+| Feature | 2025-11-25 session | 2026-07-28 request |
+|---|---|---|
+| `tools/list` (deterministic order), `tools/call`, in/out schema validation, annotations, icons, resource links | ✅ | ✅ |
+| `resources/list`, `resources/read`, `resources/templates/list`, `completion/complete` | ✅ | ✅ |
+| `ttlMs` + `cacheScope` on every cacheable result | ✅ | ✅ |
+| `notifications/progress` on a `progressToken` | ✅ | ✅ |
+| `structuredContent` | JSON **objects** only — a scalar or array travels as text | any JSON value (SEP-2106) |
+| Elicitation (ambiguity pick, launch consent) | ✅ — the SDK turns the same handler's input request into a real `elicitation/create` | ✅ — `input_required`, answered on the client's retry (SEP-2322) |
+| Tasks (`io.modelcontextprotocol/tasks`) | ✗ — a session has nowhere to declare the extension, so the call answers synchronously | ✅ per-request opt-in → `tasks/get` polling, `tasks/cancel` (SEP-2663) |
+| `tools/list_changed` / `resources/list_changed` / `resources/updated` | ✅ | ✗ — nothing unsolicited can reach a stateless request |
+| `resources/subscribe` / `unsubscribe` | ✅ | ✗ — the SDK refuses the method for this revision |
+| `logging/setLevel` + `notifications/message` | ✅ (Deprecated, SEP-2577) | ✗ — removed by the revision |
+| Sampling — the desk's "Summarise blotter ▸" | ✅ (Deprecated, SEP-2577) | ✗ — a desk-initiated request has no client request to ride |
+| `/readyz` `mcpSessions` | counted | not counted — a stateless client is never a session |
+
+Sampling and Logging are **Deprecated** by SEP-2577, with earliest removal "First
+revision released on or after 2027-07-28" (`deprecated.mdx`); they stay because the
+sessions that can use them stay. Everything a modern client cannot reach today is one
+list, and it is TASKS.md Stage 6 phase 2: `subscriptions/listen` — the revision's
+instruction is to "Replace the HTTP GET endpoint and
+`resources/subscribe`/`resources/unsubscribe` with `subscriptions/listen`: a single
+long-lived POST-response stream for opted-in server-to-client change notifications" —
+and with it modern-era change notifications, the per-request log level
+(`io.modelcontextprotocol/logLevel` in `_meta`), and trace-context propagation
+(`traceparent`, SEP-414 — the gap
+[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names).
+
+[docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the per-feature coverage map with the
+era column and the file pointers; both eras are gated by the assembled-host suite in
+`dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`, where `McpModernEraTests` pins a
+2026-07-28 client and the rest pin 2025-11-25.
 
 ## Two topologies, one protocol
 
@@ -210,6 +217,12 @@ subscribe to:
    changes, and the next `resources/updated` fires — `resources/read` `fx://blotter`
    now shows the `ORD-…` row `FILLED` (with an `AGENT` badge). Unsubscribe → the
    producer stops.
+
+Steps 1 and 3 work on either era; step 2 needs a **2025-11-25 session** — a 2026-07-28
+client's `resources/subscribe` is refused by the SDK before it reaches the bridge
+(`-32601`, "Method 'resources/subscribe' is not available on protocol version
+'2026-07-28'"), because the revision replaced it with `subscriptions/listen`. A modern
+client polls `resources/read` instead until that lands (TASKS.md Stage 6 phase 2).
 
 The sales desk does the same with its own resource: `create-fx-order`
 `{ …, "targetAppId": "fx-sales" }` returns `QUOTED` plus a `resource_link` to
@@ -491,10 +504,19 @@ tool, subscribe a resource, run the launch call above. Each lifecycle event arri
 Default level is `warning` (quiet until you opt in). The per-envelope hot paths stay
 silent by design — this is lifecycle narration, not a packet trace.
 
+Era note: this channel is a **2025-11-25 session** feature and Deprecated (SEP-2577).
+The 2026-07-28 revision removes `logging/setLevel` — "Log level is now set per-request
+via `io.modelcontextprotocol/logLevel` in `_meta`; servers MUST NOT emit
+`notifications/message` for requests that did not include this field" — so a modern
+client sees no log channel until that per-request lens is built (Stage 6 phase 2).
+
 #### Being asked instead of erroring: elicitation (pick a desk, consent to a launch)
 
-When your MCP client supports **elicitation** (MCP Inspector does), two moments that
-used to be errors or silent actions become questions — *inside* the tool call:
+When your MCP client supports **elicitation** (MCP Inspector does; so does Claude Code),
+two moments that would otherwise be an error or a silent action become questions — inside
+the same logical tool call, on **either era**: a 2026-07-28 client is asked by being handed
+`input_required` and retrying, and a 2025-11-25 session is asked by `elicitation/create`,
+from one implementation.
 
 1. **Ambiguity → a pick dialog.** With both desks providing `create-fx-order`
    (both running, or fx-sales merely launchable in kernel topology), call it with
@@ -510,50 +532,62 @@ used to be errors or silent actions become questions — *inside* the tool call:
    and you get "the user declined to launch 'fx-sales'…" and no window opens.
 
 The honest caveat: this is **capability-gated**, not required. A headless or
-minimal client that doesn't declare the `elicitation` capability keeps exactly the
-old behaviour — ambiguous calls fail fast with the candidate list (retry with
-`targetAppId`), and launches proceed automatically. Human think-time in a dialog is
-never charged against the app-invocation timeout — the deadline starts when the
-dialog resolves. Diagram: FLOWS.md "Elicitation inside a tool call"; design:
+minimal client that doesn't declare the `elicitation` capability takes the
+non-interactive path — ambiguous calls fail fast with the candidate list (retry with
+`targetAppId`), and launches proceed automatically — and no round trip is spent asking.
+Human think-time in a dialog is never charged against the app-invocation timeout — the
+deadline starts once the answers are in hand. Diagram: FLOWS.md "Elicitation inside a tool call"; design:
 ARCHITECTURE "Elicitation: ambiguity and launch consent".
 
 #### The approval as a durable MCP task (get the true FILLED/REJECTED)
 
 `create-fx-order` returns `PENDING_APPROVAL` the instant the ticket populates — but the
 *real* outcome only exists after a human clicks **Approve ▸ Fill** or **Reject**, which
-can be minutes later. With MCP **tasks** a task-aware client stops guessing and receives
-the true terminal result on a task it can poll.
+can be minutes later. With the MCP **tasks** extension a task-aware client stops guessing
+and receives the true terminal result on a task it can poll.
 
-Make the call **task-augmented** — opt this one call into tasks. In MCP Inspector, use the
-task toggle; over raw JSON-RPC put a `task` object in the `tools/call` params:
+Tasks are the `io.modelcontextprotocol/tasks` extension, opted into **per request** — so
+this path needs a **2026-07-28 client**, which is the only era with a per-request `_meta`
+to declare it in. Declare the extension in the client capabilities the request carries:
 
 ```jsonc
 // tools/call
 { "name": "create-fx-order",
   "arguments": { "pair": "EURUSD", "side": "BUY", "notional": 5000000 },
-  "task": { "ttl": 300000 } }              // ← opts this call into a task
+  "_meta": {
+    "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": { "io.modelcontextprotocol/tasks": {} }   // ← opts this call into a task
+    }
+  } }
 ```
 
-1. The call returns **immediately** with a `CreateTaskResult` — a `task` `{ taskId,
-   status: "working", … }`, *not* the tool result. `PENDING_APPROVAL` is not the answer;
-   the task is.
+1. The call returns **immediately** with a `CreateTaskResult` — `resultType: "task"`,
+   carrying `{ taskId, status: "working", ttlMs, pollIntervalMs, … }` rather than the tool
+   result — `ttlMs` is the bridge's retention window and `pollIntervalMs`
+   (`Bridge:TaskPollIntervalMs`, default 1000, on `/readyz`) the cadence it suggests for a
+   human-paced approval.
+   `PENDING_APPROVAL` is not the answer; the task is.
 2. In the fx-trader window, click **Approve ▸ Fill** (or **Reject**) whenever you like.
    The desk publishes the terminal result out of band, correlated by the order id.
-3. Retrieve it: `tasks/get { taskId }` shows `status: "completed"`; `tasks/result
-   { taskId }` returns the real `CallToolResult` — `{ "orderId": "ORD-…", "status":
-   "FILLED", "rate": …, … }` (or `"REJECTED"`). `tasks/result` blocks until the task is
-   terminal, so a client can simply call it and wait. (SDK clients: `CallToolAsTaskAsync`
-   → `GetTaskAsync` / `GetTaskResultAsync`, or `PollTaskUntilCompleteAsync`.)
+3. Poll it: `tasks/get { taskId }` goes `working` → `completed`, and on the terminal poll
+   its `result` field holds the real `CallToolResult` — `{ "orderId": "ORD-…", "status":
+   "FILLED", "rate": …, … }` (or `"REJECTED"`). "When the status reaches `completed`, the
+   `result` field contains what the original request would have returned synchronously."
+   (SDK clients: `CallToolAsTaskAsync` → `GetTaskAsync`.) There is no blocking retrieval —
+   SEP-2663 "replaces the blocking `tasks/result` method with polling via `tasks/get`" and
+   "removes `tasks/list`".
 
 Two more paths worth trying: **cancel** a waiting task with `tasks/cancel { taskId }`
 (status → `cancelled`); and let the approval window lapse (leave the ticket untouched past
 `TaskApprovalTimeoutMs`) — the task settles `failed` with "no decision arrived…".
 
-The compatibility half: send the **same call without** the `task` field and you get today's
-behaviour byte-for-byte — an immediate `PENDING_APPROVAL` result plus the `fx://blotter`
-`resource_link`, and you watch the blotter for the fill as before. A non-task client never
-learns tasks exist. Diagram: FLOWS.md "Deferred results (durable approval)"; design:
-ARCHITECTURE "Why approval is task-shaped".
+The compatibility half: send the **same call without** declaring the extension and you get
+the plain synchronous behaviour byte-for-byte — an immediate `PENDING_APPROVAL` result plus
+the `fx://blotter` `resource_link`, and you watch the blotter for the fill. A client that
+never declares the extension never learns tasks exist, and the bridge never hands out a
+task handle unsolicited even though SEP-2663 permits it. That is also every 2025-11-25
+session, which has no per-request `_meta` to opt in with. Diagram: FLOWS.md "Deferred
+results (durable approval)"; design: ARCHITECTURE "Why approval is task-shaped".
 
 #### The desk asks the agent: "Summarise blotter ▸" (sampling — the arrow inverts)
 
@@ -563,9 +597,13 @@ consumes the agent**. The fx-trader window has a *Desk Assistant* panel with a
 bridge as an MCP **sampling** request (`sampling/createMessage`), the bridge asks the
 connected client's LLM to summarise them, and the answer renders back in the desk panel.
 
-The honest caveat first: this needs an MCP client that **declares the `sampling`
-capability** — MCP Inspector does; Claude clients historically don't. With no
-sampling-capable client connected, the button doesn't hang or crash: the panel shows the
+The honest caveat first: this needs an MCP client that holds a **2025-11-25 session**
+and **declares the `sampling` capability** — MCP Inspector does; Claude clients
+historically don't. Both halves are required because a server can only call back into a
+client that has a session: a 2026-07-28 client is served per request, is never a
+selectable session, and has no in-flight request of its own for a desk-initiated ask to
+ride. Sampling is also Deprecated by SEP-2577. With no capable session connected, the
+button doesn't hang or crash: the panel shows the
 structured error the bridge returned — *"no connected agent client supports sampling —
 connect an MCP client that declares the sampling capability (e.g. MCP Inspector) and try
 again"*. That degradation is the demo as much as the success path.

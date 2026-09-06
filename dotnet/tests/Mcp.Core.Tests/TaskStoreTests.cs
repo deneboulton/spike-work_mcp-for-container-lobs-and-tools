@@ -58,17 +58,16 @@ public class TaskStoreTests
     }
 
     [Fact]
-    public void Cancel_marks_the_task_cancelled_and_trips_its_token()
+    public void Cancel_marks_the_task_cancelled_and_terminal()
     {
         var (store, _) = NewStore();
         store.Create("t1", "sess-1", null);
-        var token = store.TokenFor("t1");
-        Assert.False(token.IsCancellationRequested);
 
         var cancelled = store.Cancel("t1");
 
         Assert.Equal(TaskState.Cancelled, cancelled!.State);
-        Assert.True(token.IsCancellationRequested);
+        Assert.True(cancelled.IsTerminal);
+        Assert.NotNull(cancelled.TerminalAt);
     }
 
     [Fact]

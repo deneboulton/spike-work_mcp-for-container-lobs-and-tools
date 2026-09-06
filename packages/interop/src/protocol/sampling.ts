@@ -12,7 +12,7 @@ import { z } from 'zod';
  * and the kernel owns (and forwards to the bridge link) in kernel topology.
  *
  * Deliberately TEXT-ONLY. SEP-1577 optionally allows a sampling request to carry `tools`
- * (and the C# SDK 1.4.1 surface even models `CreateMessageRequestParams.Tools` /
+ * (and the C# SDK surface even models `CreateMessageRequestParams.Tools` /
  * `ToolChoice`), but the blotter-summary use case is a pure text→text completion with no
  * tool-calling need, and client support for sampling-with-tools is still nascent — so this
  * wire carries plain messages plus the two knobs a summary needs (`systemPrompt`,

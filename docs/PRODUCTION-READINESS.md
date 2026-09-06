@@ -142,7 +142,7 @@ response frame for them, so answering would be the invention.
 - **Demo-grade:** `CapabilityRegistry`, `InMemoryTaskStore`, `DeferredInvocationRegistry`, the FDC3
   `AgentSessionRegistry`, and the fan-out/forward correlation are all in-process. A bridge restart
   loses pending tasks, deferrals, and connected-agent state (apps re-register on reconnect;
-  MCP tasks surface a documented "task not found").
+  a `tasks/get` for a lost task is a documented not-found).
 - **Production:** back the `ITaskStore` / deferral / registry seams with durable stores if pending
   work must survive a restart. Note what a restart is *not*, as of batch 4b: an unannounced
   disappearance. Host shutdown drains every agent concurrently and closes each socket with

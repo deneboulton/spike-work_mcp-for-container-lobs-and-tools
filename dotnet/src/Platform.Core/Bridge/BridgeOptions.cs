@@ -128,11 +128,24 @@ public sealed record BridgeOptions
     public int TaskApprovalTimeoutMs { get; init; } = 300_000;
 
     /// <summary>
-    /// How long a settled task stays retrievable (tasks/get, tasks/result) after it reaches
-    /// a terminal state, before the retention sweep drops it. Caps the client-requested Ttl.
+    /// How long a settled task stays retrievable (tasks/get) after it reaches a terminal
+    /// state, before the retention sweep drops it. Advertised on every task handle as its
+    /// <c>ttlMs</c> — the extension has no client-requested ttl; the server states how long a
+    /// poll will still find the task.
     /// </summary>
     [Range(1_000, 3_600_000)]
     public int TaskRetentionMs { get; init; } = 300_000;
+
+    /// <summary>
+    /// The polling cadence advertised on every task handle (<c>pollIntervalMs</c>). A task here
+    /// is a human deciding, so the honest cadence is seconds, not the sub-second loop a client
+    /// would otherwise guess at — the extension has the server say so: a task response carries
+    /// "a unique `taskId`, initial status, `ttlMs`, and `pollIntervalMs`", and clients poll
+    /// "respecting the `pollIntervalMs` value". Advisory: a client may poll faster; the bridge
+    /// answers every poll from memory either way.
+    /// </summary>
+    [Range(100, 60_000)]
+    public int TaskPollIntervalMs { get; init; } = 1_000;
 
     /// <summary>
     /// Minimum gap between two <c>notifications/progress</c> the bridge relays to one MCP

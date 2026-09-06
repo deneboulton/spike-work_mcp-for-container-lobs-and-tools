@@ -4,6 +4,17 @@ using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
 using Platform.Core.Registry;
 
+// [MCP 2025-11-25] The whole logging channel this file implements is deprecated in the next
+// revision: "The Logging feature is deprecated as of specification version 2026-07-28 and may
+// be removed in a future version. See SEP-2577" (the SDK's own MCP9005 text), and
+// `logging/setLevel` is gone — "Log level is now set per-request via
+// `io.modelcontextprotocol/logLevel` in `_meta`" (spec/mcp/2026-07-28 changelog.mdx). It is
+// still the right thing to serve to the sessions this bridge still has, and the SDK still
+// serves it to them, so the diagnostic is suppressed for this file only — deliberately not
+// solution-wide, so the day a modern-era log lens is written (TASKS.md Stage 6 phase 2) the
+// suppression moves with the code it excuses rather than hiding the next deprecation too.
+#pragma warning disable MCP9005
+
 namespace Mcp.Server;
 
 /// <summary>

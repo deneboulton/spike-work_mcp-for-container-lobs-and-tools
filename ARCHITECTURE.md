@@ -8,32 +8,36 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > [docs/FLOWS.md](docs/FLOWS.md) — this document is the *why*, that one is the
 > *what moves when*.
 
-> **⚠️ MCP spec status:** built against revision **2025-11-25** (C# SDK 1.4.1, full
-> support). **2026-07-28 is final** (28 July 2026; vendored in `spec/mcp/2026-07-28/`)
-> and the C# SDK is stable at **2.2.0**, whose hybrid session mode serves both eras on
-> one endpoint. The final revision makes the core stateless (no `initialize`, no
-> session id, mandatory `server/discover`), replaces `resources/subscribe` with a
-> `subscriptions/listen` stream, rebuilds elicitation as Multi Round-Trip Requests
-> (SEP-2322), moves tasks to an official extension (SEP-2663), and **deprecates
-> sampling and logging** (SEP-2577). The seams hold for elicitation and tasks; they do
-> **not** make sampling, resource subscriptions or logging leaf changes — the
-> per-feature migration notes below say which is which, and
-> [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) "2026-07-28 deltas" is the table. The
-> adoption plan is [TASKS.md](TASKS.md) Stage 6. Fuller statement in the README's
-> "MCP spec status" section.
+> **⚠️ MCP spec status:** the bridge is **dual-era** — "an implementation that supports
+> both modern and legacy versions" (`spec/mcp/2026-07-28` `basic/versioning.mdx`) — built
+> on `ModelContextProtocol.AspNetCore` **2.2.0** with
+> `ModelContextProtocol.Extensions.Tasks` 2.2.0. `HttpServerSessionMode.StatefulForInitializeClients`
+> serves **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per
+> request on the same `/mcp`, and the server pins no `ProtocolVersion`, so the client
+> chooses. Both revisions are vendored (`spec/mcp/2025-11-25/`, `spec/mcp/2026-07-28/`).
+> Everything here is served identically to both eras except five things, each with its own
+> era note below: `structuredContent` (objects only for a session, any JSON value for a
+> modern request, SEP-2106); **tasks**, a modern-era per-request extension (SEP-2663) a
+> session cannot opt into; and three session-only survivors — **sampling** and the
+> **logging channel**, both Deprecated by SEP-2577, and **`resources/subscribe`** with the
+> listChanged fan-out that rides the same session. Serving the modern era its own change
+> notifications, log lens and subscriptions is [TASKS.md](TASKS.md) Stage 6 phase 2. Per-era feature table in the
+> README's "MCP spec status"; per-feature coverage and file pointers in
+> [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md).
 >
-> **Single-revision policy:** the repo implements exactly one MCP revision at a time
+> **Single-revision policy:** the repo carries no wire shape of its own twice
 > ([docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the anchor) and presents one
 > coherent current design — optional wire fields (annotations, icons, resource links,
 > the progress kind) are ordinary API design, absence meaning none, not versioning
-> affordances. When the 2026-07-28 migration happens: **tag the last complete
-> 2025-11-25 state, migrate behind the seams, and delete the old-revision shapes in the
-> same commit** — the SDK owns protocol-version negotiation; we do not carry parallel
-> wire shapes. The SDK's dual-era serving (a 2025-11-25 session and a 2026-07-28
-> stateless request on the same endpoint, from one handler) *is* that negotiation, not
-> a second wire shape of ours. Where a feature genuinely cannot be served to one era —
-> desk-initiated sampling has no MRTR form — the coexistence rule applies: both shapes
-> get explicit `[MCP <revision>]` labels in code and docs for as long as both are served.
+> affordances. Dual-era serving is not an exception to that rule: the SDK owns
+> protocol-version negotiation, and one handler set answers both eras — the era-dependent
+> decisions are two lines in `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`) plus
+> the session-keyed prelude in `RunSessionHandler`. Where a feature genuinely cannot be
+> served to one era — desk-initiated sampling has no MRTR form, and `logging/setLevel` is
+> gone — the coexistence rule applies: those surfaces carry explicit `[MCP 2025-11-25]`
+> labels in code and docs for as long as both eras are served, so that a reader can tell
+> a deliberate era bound from an oversight. When a revision is eventually dropped:
+> **tag the last complete state, then delete the old-revision shapes in one commit.**
 
 The demo domain is FX trading — an order ticket populated via intents, and a trade
 blotter streamed as a subscribable MCP resource — but the point of the exercise is the
@@ -1597,10 +1601,11 @@ unchanged one tier up.
 
 ## Tool annotations, icons, resource links
 
-Three features that enrich the MCP tool/resource surface. All build on the C# SDK
-1.4.1 surfaces directly: `Tool.Annotations`/`ToolAnnotations`,
-`Tool.Icons`/`Resource.Icons`/`Icon`, and the `ResourceLinkBlock` content block all
-have full 2025-11-25 support. Our wire records map onto them in exactly one place
+Three features that enrich the MCP tool/resource surface. All build on the C# SDK's
+own surfaces directly: `Tool.Annotations`/`ToolAnnotations`,
+`Tool.Icons`/`Resource.Icons`/`Icon`, and the `ResourceLinkBlock` content block, none of
+which either revision reshaped — so all three reach both eras identically, with no gap to
+work around. Our wire records map onto them in exactly one place
 (`McpSurfaceMap` in the Server composition root), so the core libraries keep their zero
 dependency on the MCP SDK.
 
@@ -1643,13 +1648,20 @@ dependency on the MCP SDK.
   `create-fx-order`: the trader desk links `fx://blotter`, the sales desk
   `fx://sales/rfqs`, so an agent can subscribe for the fill without knowing the URI.
 
-Migration note (2026-07-28): none of the three is reshaped by the final revision —
-annotations and icons are stable registration metadata, and resource links are ordinary
-content blocks. They needed no `IInvocationDispatcher`-style seam beyond the single
-`McpSurfaceMap` mapping point. One adjacent rule does move: the call handler's "emit
-`structuredContent` only for a JSON object" degrade exists because 2025-11-25 types the
-field as an object, and SEP-2106 loosens it to "any JSON value" — so that guard becomes
-a 2025-11-25-era decision at the same mapping point, not a bridge invariant.
+Era note: none of the three differs between revisions — annotations and icons are stable
+registration metadata, resource links are ordinary content blocks, and both eras get the
+same mapping through the single `McpSurfaceMap` point. One adjacent rule *is*
+era-dependent, and it lives at that same point rather than in the handlers:
+`McpSurfaceMap.ToStructuredContent` emits `structuredContent` only for a JSON **object**
+when answering a 2025-11-25 session, because that revision types the field as an object
+and strict clients reject anything else, and passes any JSON value through for a
+2026-07-28 request, because SEP-2106 loosens `structuredContent` "to allow any JSON
+value". A scalar or array answer to a session therefore travels as text only — the text
+block always carries it, so nothing is lost; only the claim to be structured differs. The
+era is read from `McpServer.NegotiatedProtocolVersion` (`McpSurfaceMap.IsModern`), which
+is one comparison because every revision is named by its release date, and an
+un-negotiated request reads as legacy — the conservative direction, since the legacy rule
+is the narrower one.
 
 ## Progress narration and the MCP logging channel
 
@@ -1712,51 +1724,89 @@ and their absence changes nothing.
   few explicit calls at Server-layer lifecycle points. Sends are fire-and-forget; a dead
   session drops rather than accumulating a queue.
 
-Migration note (2026-07-28): the two diverge. **Progress is untouched** — the final
-revision keeps request-scoped notifications on the request's own response stream
-("Request-scoped notifications such as `notifications/progress` and `notifications/message`
-continue to flow on the response stream of the request they relate to"). **Logging is
-Deprecated** (SEP-2577) *and* reshaped: `logging/setLevel` is removed and the level rides
-each request's `_meta` (`io.modelcontextprotocol/logLevel`); "The server **MUST NOT**
-emit `notifications/message` for a request that does not include this field." So the
-per-session level `McpLogForwarder` keeps is a 2025-11-25-session concept; a 2026-07-28
-request needs a request-scoped lens over the same SDK-free `SessionLogRouter`. Not a leaf
-change, and stated as such — the pure filtering core survives, the session keying does not.
+Era note: the two diverge. **Progress reaches both eras** — the 2026-07-28 revision keeps
+request-scoped notifications on the request's own response stream ("Request-scoped
+notifications such as `notifications/progress` and `notifications/message` continue to flow
+on the response stream of the request they relate to, not the `subscriptions/listen`
+stream"). **The logging channel is `[MCP 2025-11-25]` and Deprecated** (SEP-2577): the
+newer revision removes `logging/setLevel` outright — "Log level is now set per-request via
+`io.modelcontextprotocol/logLevel` in `_meta`; servers MUST NOT emit
+`notifications/message` for requests that did not include this field" — so the per-session
+level `McpLogForwarder` keeps has nothing to key on for a stateless request, and a modern
+client gets no log channel. The suppression for the deprecation is file-scoped in
+`McpLogForwarder.cs` rather than solution-wide, so it names the code it excuses. Building
+the request-scoped lens over the same SDK-free `SessionLogRouter` is Stage 6 phase 2: the
+pure filtering core carries over, the session keying does not.
 
 ## Elicitation: ambiguity and launch consent
 
-Two moments in a tool call used to be resolved without the human: an ambiguous
-multi-provider call failed fast with the candidate list, and a call targeting a
-launchable-but-closed app just launched it. With MCP elicitation (2025-11-25,
-SEP-1330 shapes) both become a question to the user — *inside* the same
-`tools/call` round trip. Three decisions shape the implementation:
+Two moments in a tool call have a non-interactive answer and a better one. Without a
+human, an ambiguous multi-provider call fails fast with the candidate list and a call
+targeting a launchable-but-closed app just launches it. With MCP elicitation (SEP-1330
+shapes) both become a question to the user, resolved as part of the same logical
+`tools/call`. Four decisions shape the implementation:
 
 - **A capability-gated degradation ladder, not a new requirement.** Whether the
-  bridge may ask is decided per session by the client's declared `elicitation`
+  bridge may ask is decided per call by the client's declared `elicitation`
   capability. A client that declared it gets the interactive tier: a titled
   single-select of candidates ("fx-trader (running)", "fx-sales (not running —
   will be launched)") on ambiguity, and an accept/decline consent before any
-  launch. A client that didn't — headless scripts, minimal agents — gets **exactly
-  the historical behaviour**: fail-fast-with-candidates (retry with
+  launch. A client that didn't — headless scripts, minimal agents — gets the
+  non-interactive tier: fail-fast-with-candidates (retry with
   `targetAppId`), and automatic launch. Nothing new is demanded of any client;
   the surface degrades along capability, which is also why a resolver dialog can
   never pop for a headless call (the standing rule from the Stage 4 design
   feedback). A decline at either dialog is a clean structured error and nothing
   dispatches.
 
+- **One MRTR-shaped implementation serves both eras.** Elicitation is carried as a
+  Multi Round-Trip Request (SEP-2322): the handler does not await the human, it answers
+  `resultType: "input_required"` with an `ElicitRequest` in `inputRequests`, and the
+  client re-issues the same call with `inputResponses`. There is exactly one gate class
+  because the SDK's backward-compatibility resolver serves a 2025-11-25 session from it —
+  turning the same input request into a real `elicitation/create` round trip and re-running
+  the handler — so a session sees the historical wire and a 2026-07-28 client sees the
+  retry, from the same code. `McpServer.IsMrtrSupported` is what says the retry will
+  happen; the elicitation capability is what says a human can be asked, and both must
+  hold before the gate spends a round trip. That capability is the one genuinely
+  era-specific read in the class: a session negotiated it at `initialize`
+  (`McpServer.ClientCapabilities`), while "Every request now carries its protocol version
+  and client capabilities in `_meta`" (SEP-2575), so a modern request declares it per call
+  and leaves `ClientCapabilities` null.
+
 - **The `IInteractionGate` seam (Core) with the SDK mapping in Server.** ToolCatalog
   expresses the need neutrally — `PickCandidateAsync(prompt, candidates)` /
   `ConfirmAsync(prompt)` returning picked/declined/**unsupported** — and never sees
-  the MCP SDK; `McpElicitationGate` (Server, constructed per call around that
-  session's `McpServer`, the `McpProgressRelay` pattern) does the capability check
-  and maps onto `ElicitAsync` with a SEP-1330 titled single-select enum
-  (`oneOf: [{const, title}]`). "Unsupported" is a *result*, not an exception, so
-  the no-capability path costs one property check and no wire traffic
-  (`NullInteractionGate` is the standing no-op). The seam is mandatory, not
-  tidiness: the final 2026-07-28 revision rebuilds server-initiated elicitation as
-  stateless Multi Round-Trip Requests (SEP-2322) — that migration replaces **only**
-  `McpElicitationGate`; the catalog's decision logic (when to ask, what the
-  candidates are, what decline means) is untouched.
+  the MCP SDK; `McpElicitationGate` (Server, constructed per call around that call's
+  `RequestContext`, the `McpProgressRelay` pattern) does the capability check and builds
+  the SEP-1330 titled single-select enum (`oneOf: [{const, title}]`). "Unsupported" is a
+  *result*, not an exception, so the no-capability path costs one property check and no
+  wire traffic (`NullInteractionGate` is the standing no-op). MRTR adds a third outcome
+  the seam has to carry — "not without another round trip" — and it is a neutral
+  exception, `Platform.Core.Bridge.InteractionRequiredException(InteractionRequest)`,
+  rather than a third result: there genuinely is no answer to return and every frame
+  between the gate and the front end must unwind. Core defines it because it travels up
+  through `ToolCatalog`, which must stay SDK-free; the `tools/call` handler — the one
+  frame allowed to name SDK types — catches it and converts it with
+  `InputRequest.ForElicitation(...)`. That containment is what kept the catalog's decision
+  logic (when to ask, what the candidates are, what decline means) untouched across the
+  MRTR migration.
+
+- **`requestState` carries the answers already gathered.** A retry carries only the round
+  it is answering — the client does not re-send earlier `inputResponses` — so a call that
+  needs the ambiguity pick *and then* launch consent would ask for the pick again on round
+  three and loop until the client's round limit. Each round therefore emits every answer so
+  far as the opaque state the spec provides for exactly this ("Servers are free to encode
+  the state in any format"), and the gate answers from the union of that state and this
+  round's responses. It is plain JSON, deliberately unsigned. The spec requires integrity
+  protection when state "influences authorization, resource access, or business logic" but
+  allows that "Integrity protection **MAY** be omitted only when tampering can cause
+  nothing worse than request failure" — which is this case, and for a structural reason
+  rather than a judgement about effort: the client is the party that presents the dialog
+  and supplies the answer in `inputResponses` anyway, so forging state buys it nothing it
+  could not do honestly. The picked id in particular is never trusted from the state; it is
+  re-resolved and validated against the live candidates exactly as `targetAppId` is, so a
+  stale or invented target fails resolution rather than routing.
 
 - **Human think-time never eats the app's deadline.** The invocation timeout is a
   budget for the *app* to answer, enforced from the moment the dispatcher issues
@@ -1772,28 +1822,27 @@ hard JSON-RPC call failure rather than a soft `isError` tool result — the clie
 the elicitation contract it declared, and dressing that up as a tool outcome would
 misattribute the fault to the app.
 
-Migration note (2026-07-28): reshaped by the final revision (SEP-2322 MRTR) and the seam
-above contains it, with one design point to settle before coding. Under MRTR the server
-does not *await* the human — it returns `resultType: "input_required"` with the
-`ElicitRequest` in `inputRequests`, and the client "**MUST** construct the requested
-inputs before retrying the original request". In the C# SDK 2.x a handler throws
-`InputRequiredException` and is re-run with `InputResponses` on the retry, and its
-backward-compatibility resolver turns that same throw into a real `elicitation/create`
-round trip for a 2025-11-25 session — one handler shape, both eras. The gate therefore
-becomes "answer from the retry's `inputResponses` when present, otherwise raise a neutral
-*input required* signal the Server converts" — `IInteractionGate` keeps its contract and
-`Mcp.Core` stays SDK-free. No `requestState` is needed for the pick: the retry re-resolves
-and the picked id is validated against the live candidates exactly as `targetAppId` is,
-which is what lets the spec's "treat `requestState` as an attacker-controlled input"
-obligation be met by carrying none. See docs/SPEC-COVERAGE.md "2026-07-28 deltas".
+Era note: what differs between the two revisions is only who performs the round trip. A
+2026-07-28 client sees the MRTR shape directly — the spec requires that it "**MUST**
+construct the requested inputs before retrying the original request" and "**MUST** echo
+back the exact value of that field when retrying" for `requestState`. A 2025-11-25 session
+sees `elicitation/create` and never learns MRTR exists, because the SDK's
+backward-compatibility resolver performs the retry on its behalf. Neither
+`IInteractionGate` nor `ToolCatalog` can tell the difference, which is the whole point of
+the seam. The remaining unproven combination is a task-augmented call that also needs the
+human: the extension surfaces `inputRequests` on `tasks/get` and takes answers via
+`tasks/update`, the adapter implements that contract, and no test drives the two together
+(recorded as a gap in docs/CAPABILITIES.md).
 
 ## Why approval is task-shaped
 
-`create-fx-order` on the trader desk was always a lie of omission: it returned
-`PENDING_APPROVAL` and the agent had to *watch the blotter* to learn whether the trade
-filled. MCP **tasks** (2025-11-25, experimental) let the bridge tell the truth — the
-call becomes a durable task whose terminal result is the real `FILLED`/`REJECTED`,
-retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
+`create-fx-order` on the trader desk answers `PENDING_APPROVAL`, which is true and not the
+outcome: without tasks an agent has to *watch the blotter* to learn whether the trade
+filled. The MCP **tasks** extension (`io.modelcontextprotocol/tasks`, SEP-2663) lets the
+bridge hand back the real `FILLED`/`REJECTED` instead — the call becomes a durable task,
+polled with `tasks/get` until "the status reaches `completed`, [when] the `result` field
+contains what the original request would have returned synchronously". Five decisions
+shape it.
 
 - **The terminal result cannot reuse the invocation correlation (response-after-response
   is impossible).** The intent raise settles the instant the ticket populates —
@@ -1813,17 +1862,30 @@ retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
   kernel topology (the body carries `appId` precisely because the kernel-forwarded
   envelope's source cannot).
 
-- **Whether it's a task turns on one per-call flag — and non-augmented is byte-identical
-  to today.** A `deferredResult` reply is interpreted by whether the client task-augmented
-  *this* call (`CallToolRequestParams.Task`). Not augmented → the bridge returns the wrapper's
-  `immediate` value (`PENDING_APPROVAL`) and its links **synchronously**, drops the deferral,
-  and the human's decision surfaces only in the blotter — the single most important
-  compatibility invariant, regression-locked by a test that calls the deferred path with
-  `taskAugmented: false` and asserts the immediate value comes straight back. Augmented →
-  the call is held open on the deferral until `task.complete` (or the window lapses). This
-  keeps deferral a **leaf** decision in `ToolCatalog`: one branch, no new vocabulary (the
-  demo reuses `CreateFxOrderResult`), and `IInvocationDispatcher`/kernel forwarding
-  untouched.
+- **Whether it's a task turns on one per-request opt-in, and not opting in is the plain
+  synchronous call.** A `deferredResult` reply is interpreted by whether the client
+  declared the tasks extension on *this* request — `_meta`'s
+  `io.modelcontextprotocol/clientCapabilities.extensions["io.modelcontextprotocol/tasks"]`,
+  read by `McpSurfaceMap.DeclaresTasksExtension`. Not declared → the bridge returns the
+  wrapper's `immediate` value (`PENDING_APPROVAL`) and its links **synchronously**, drops
+  the deferral, and the human's decision surfaces only in the blotter — the single most
+  important compatibility invariant, regression-locked in both eras (with
+  `taskAugmented: false` at the catalog, and end to end from a modern client that did not
+  declare and from a 2025-11-25 session that cannot). Declared → the call is held open on
+  the deferral until `task.complete` (or the window lapses). SEP-2663 "allows servers to
+  return task handles unsolicited without per-request opt-in"; this bridge deliberately
+  does not, because the opt-in is the only signal that the caller can poll rather than
+  needing an answer now. It also keeps deferral a **leaf** decision in `ToolCatalog`: one
+  branch, no new vocabulary (the demo reuses `CreateFxOrderResult`), and
+  `IInvocationDispatcher`/kernel forwarding untouched.
+
+- **No compatibility bridge for 2025-11-25, on purpose.** The opt-in lives in per-request
+  `_meta`, which a session does not have — so a 2025-11-25 client's `create-fx-order`
+  always takes the un-augmented path and gets `PENDING_APPROVAL` now. Inventing a
+  session-wide opt-in to keep the old experimental shape alive would mean maintaining a
+  second task wire this repo's single-revision policy exists to forbid, for the era the
+  spec has already moved off. The desk behaves identically either way; only the client's
+  view of the outcome differs.
 
 - **Two clocks, deliberately separate.** The raise deadline (`timeoutMs`, seconds) bounds
   the *app* populating the ticket and returning `PENDING_APPROVAL`. The **approval window**
@@ -1833,32 +1895,34 @@ retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
   cancellation token, so `tasks/cancel` interrupts it and settles the task `cancelled`
   (distinct from the `failed` a lapsed window produces).
 
-- **The dynamic-surface spike: we drive the task lifecycle manually.** The SDK's automatic
-  task augmentation only fires for a call whose tool is a registered `McpServerTool` in the
-  server's tool collection (it keys on `RequestContext.MatchedPrimitive`). Our surface is
-  **fully dynamic** — tools are provided at runtime by frontend apps and served through one
-  `WithCallToolHandler`, so no `McpServerTool` exists to match and the SDK would ignore the
-  task metadata entirely. But `CallToolRequestParams.Task` still deserializes and reaches
-  our handler, so `McpTaskExecutor` replicates the SDK's own `ExecuteToolAsTaskAsync`
-  lifecycle against the same store: create the task, return `CreateTaskResult` now, run the
-  work in the background, store the terminal `CallToolResult`. Setting
-  `McpServerOptions.TaskStore` still buys the rest for free — the SDK advertises the tasks
-  capability and serves `tasks/get|result|list|cancel` against our store via the adapter.
-  (This beat the documented fallback — registering a static McpServerTool per tool — which
-  would have fought the dynamic registry.)
+- **The lifecycle is the SDK's, driven through one `WithTasks(store)` call.** The extension
+  installs an alternate-result call-tool filter (the SDK's own description) that composes *outside* the ordinary
+  call-tool pipeline rather than keying on a matched `McpServerTool`, so a fully dynamic
+  surface — tools provided at runtime by frontend apps and served through one
+  `WithCallToolHandler` — is augmented like any statically registered primitive: the filter
+  creates the task, returns the handle, runs the rest of the pipeline in the background
+  under a token `tasks/cancel` trips, and settles the store with the handler's own
+  `CallToolResult`. That one call also serves `tasks/get`, `tasks/update` and
+  `tasks/cancel`. Nothing about the lifecycle is hand-rolled here, and the only thing the
+  handler still works out for itself is the opt-in above, because the filter has decided the
+  same thing by then but cannot say so.
 
 - **The seam is mandatory, and the restart bound is deliberate.** Durable state lives behind
   `ITaskStore` (Core, SDK-free); `McpTaskStoreAdapter` (Server composition root) is the only
-  place SDK task types appear — the `McpSurfaceMap`/`McpElicitationGate` discipline. This is
-  not tidiness: the final 2026-07-28 revision moves tasks from experimental core to an
-  official extension (SEP-2663) that "replaces the blocking `tasks/result` method with
-  polling via `tasks/get` and a new `tasks/update` for client-to-server input, removes
-  `tasks/list`, and allows servers to return task handles unsolicited without per-request
-  opt-in" — so that migration reshapes the adapter (the SDK's `Extensions.Tasks`
-  `IMcpTaskStore` is a different, narrower interface) and the surface wiring, and nothing
-  in the deferral machinery. The demo flow is unchanged in kind: approve → terminal state,
-  now read by polling rather than by a blocking result call. The in-memory implementation loses everything on a bridge restart — pending tasks and
-  awaiting delegates are gone, `tasks/get` for a lost task returns "task not found", and a
+  place SDK task types appear — the `McpSurfaceMap`/`McpElicitationGate` discipline. It
+  fronts our store through the extension's narrower `IMcpTaskStore`
+  (`CreateTaskAsync`/`GetTaskAsync`/`SetCompletedAsync`/`SetFailedAsync`/`SetCancelledAsync`
+  plus the input-request pair and `InputResponseReceived`), maps `TaskRecord` onto
+  `McpTaskInfo`, advertises our retention window as the task's `ttlMs` and
+  `Bridge:TaskPollIntervalMs` (default one second — a human-paced approval wants a
+  cadence stated by the server, not guessed by the client) as its `pollIntervalMs`, and holds the
+  extension's pending `inputRequests` — the one piece of task state Core has no member for,
+  because an outstanding question is an extension concept rather than a durable-result one.
+  One consequence is visible in the store's own signature: SEP-2663 addresses a task by id
+  alone, so `ITaskStore.Create` receives an empty session id rather than a fiction, and
+  retiring that parameter waits on the rest of the session-keyed code. The in-memory
+  implementation loses everything on a bridge restart — pending tasks and
+  awaiting delegates are gone, `tasks/get` for a lost task is a not-found, and a
   `task.complete` arriving while the bridge is down finds no waiter and is dropped. That loss
   is the explicit bound the seam exists to let a durable store remove. The best-effort
   `task.complete` frame would, in production, gain an ack/resend handshake (a frame lost on a
@@ -1866,13 +1930,13 @@ retrieved with `tasks/get`/`tasks/result`. Five decisions shape it.
 
 ## Resource templates and completions
 
-`fx://orders/{orderId}` is a resource **template** (MCP 2025-11-25): a parameterised URI
-whose concrete expansions are read live from the desk, with the `orderId` variable
-autocompleted from the blotter. Three decisions shape it, and all three build directly on
-SDK 1.4.1 surfaces (`WithListResourceTemplatesHandler`/`ResourceTemplate`,
-`WithCompleteHandler`/`CompleteResult`/`Completion`, `ResourceTemplateReference`) — no gap
-to work around; the mapping lives only in `Program.cs`, so Core keeps its zero MCP-SDK
-dependency.
+`fx://orders/{orderId}` is a resource **template**: a parameterised URI whose concrete
+expansions are read live from the desk, with the `orderId` variable autocompleted from the
+blotter. Three decisions shape it, and all three build directly on SDK surfaces
+(`WithListResourceTemplatesHandler`/`ResourceTemplate`,
+`WithCompleteHandler`/`CompleteResult`/`Completion`, `ResourceTemplateReference`) that
+serve both eras — no gap to work around; the mapping lives only in
+`Mcp.Server/McpSurfaceExtensions.cs`, so Core keeps its zero MCP-SDK dependency.
 
 - **Templates are registration metadata; reads and completions are invocations (decision).**
   A template is listed straight off the live registry — it advertises *what could be read*,
@@ -1914,16 +1978,29 @@ resource inside a template's namespace (say `fx://orders/summary` alongside
 `fx://orders/{orderId}`) would find the template shadowing it. If that day comes, the
 general-case rule is exact-match-first, template-as-fallback.
 
-Migration note (2026-07-28): resource templates and completions are stable spec features,
-not reshaped by the final revision — the `IInvocationDispatcher` routing is the only seam
-they need, and that already exists. The list and read results do gain the SEP-2549 caching
-hints ("Servers **MUST** provide a `ttlMs` value that is `>= 0`"), which is a mapping-point
-addition in the handlers, not a routing change.
+Era note: templates and completions are identical for both eras — `IInvocationDispatcher`
+is the only seam they need. Two cross-cutting result-envelope decisions are worth stating
+here, because they apply to every cacheable result this surface returns and are set in one
+place. **Caching hints (SEP-2549):** `tools/list`, `resources/list`,
+`resources/templates/list` and `resources/read` all carry `ttlMs: 0`
+(`McpSurfaceMap.LiveSurfaceTtl`) — stated rather than omitted, because "Servers **MUST**
+provide a `ttlMs` value that is `>= 0`", and zero because this surface is a live projection
+of which desk windows happen to be open: "If `ttlMs` is `0`, the response **SHOULD** be
+considered immediately stale." It sits happily beside our `listChanged` notifications,
+which the spec explicitly allows ("A server **MAY** advertise `listChanged: true` **and**
+provide `ttlMs`"). `cacheScope` is `public` for the lists and **`private`** for
+`resources/read`, because a read is answered live by one desk on one person's machine —
+their blotter, their orders. **Ordering:** "Servers **SHOULD** return tools from
+`tools/list` in a deterministic order to enable client-side caching and improve LLM prompt
+cache hit rates", and that order is produced once, by `ProviderResolver.Groups` sorting
+with `StringComparer.Ordinal`, rather than re-sorted at the handler — two sorts with two
+comparers is how an order stops being deterministic, and a culture-aware collation would
+let a process started under a different locale reorder a client's cached tool list.
 
-## Sampling: the inverted arrow
+## Sampling: the inverted arrow `[MCP 2025-11-25]`
 
 Everything else in this design points the same way: an agent drives the desk. MCP
-**sampling** (2025-11-25, `sampling/createMessage`) points the other way — the desk's
+**sampling** (`sampling/createMessage`) points the other way — the desk's
 "Summarise blotter ▸" button asks the *connected client's LLM* to complete a prompt built
 from the live blotter, and renders the answer in the desk UI. The app consumes the agent.
 Four decisions shape it:
@@ -1944,8 +2021,10 @@ Four decisions shape it:
   envelope's source is the kernel, not the desk.
 
 - **Capability-gated with an honest error; the most recent capable session wins.**
-  Sampling only works when a connected MCP client declared the `sampling` capability at
-  initialize (MCP Inspector does; Claude clients historically don't). The bridge checks
+  Sampling only works when a connected MCP client holds a session and declared the
+  `sampling` capability at `initialize` (MCP Inspector does; Claude clients historically
+  don't). Because only `initialize` clients become sessions, a 2026-07-28 client is never
+  a candidate and the bound enforces itself rather than needing a check. The bridge checks
   `ClientCapabilities.Sampling` across live sessions and picks the **most recently
   connected** capable one — a deterministic rule (the session a human most likely just
   opened) kept as the pure, unit-tested `SamplingSessionSelector` in Core. No capable
@@ -1959,13 +2038,12 @@ Four decisions shape it:
   `ISamplingBroker`; `McpSamplingBroker` (Server) is the only place SDK sampling types
   appear — session selection over `McpSessionRegistry`, then
   `McpServer.SampleAsync(CreateMessageRequestParams)`. The seam is mandatory for the
-  same reason as `McpElicitationGate`: the final 2026-07-28 revision rebuilds
-  server-initiated sampling as stateless Multi Round-Trip Requests (SEP-2322), and the
-  Server broker is the only place the SDK call lives. What the seam cannot do is conjure
-  a channel — see the migration note at the end of this section.
+  same reason as `McpElicitationGate`: the SDK call lives in exactly one class, and that
+  class is where the `[MCP 2025-11-25]` label and its file-scoped MCP9005 suppression sit.
+  What the seam cannot do is conjure a channel — see the era note at the end of this section.
 
 - **Text-only, and its own clock.** SEP-1577 optionally allows tools in a sampling
-  request, and the 1.4.1 surface even models `CreateMessageRequestParams.Tools`/
+  request, and the SDK surface even models `CreateMessageRequestParams.Tools`/
   `ToolChoice` (plus `SamplingCapability.Tools` for clients to advertise support) — but
   the blotter summary is a pure text→text completion, client support for
   sampling-with-tools is nascent, and carrying an unused tools wire would be speculative
@@ -1981,22 +2059,19 @@ matching every other app→bridge payload (registration strings, tool arguments)
 first-party trusted inside the container. A multi-tenant deployment would add payload
 bounds at the ingress gate, the seam that already exists for exactly that class of policy.
 
-Migration note (2026-07-28): **this one is not a leaf change.** Two facts from the
-vendored revision. First, Sampling is Deprecated
-(SEP-2577; migration path "Integrate directly with LLM provider APIs"; earliest removal
-"First revision released on or after 2027-07-28"). Second, under MRTR a sampling request
-is "delivered inside `InputRequiredResult.inputRequests`" — it can only be raised by a
-server *while answering a client's own request*, and "Servers **MUST NOT** send
-`InputRequiredResult` responses on any other client requests." The inverted arrow is
-exactly the case that has no such request in flight: the desk presses a button and the
-bridge must find a client to ask. So the flow has **no 2026-07-28 shape**. It survives
-only on 2025-11-25 sessions, where `SampleAsync` still works; a 2026-07-28 client
-connected to a hybrid-mode bridge is stateless and can never be selected. The honest
-end state is the `[MCP 2025-11-25]` label on the broker and the existing `NO_HANDLER`
-answer when no session-holding capable client exists — or, when the sessions go, the
-spec's own migration path (the desk calls a provider API through the bridge as a plain
-tool). `McpSamplingBroker` is still the only class that changes; what changes is that it
-stops being able to promise an answer.
+Era note: **this is the one feature with no 2026-07-28 shape at all**, and the label on the
+section is load-bearing rather than decorative. Two facts from the vendored revision.
+First, Sampling is Deprecated (SEP-2577; migration path "Integrate directly with LLM
+provider APIs"; earliest removal "First revision released on or after 2027-07-28").
+Second, under MRTR a sampling request can only be raised by a server *while answering a
+client's own request*, and "Servers **MUST NOT** send `InputRequiredResult` responses on
+any other client requests." The inverted arrow is exactly the case with no such request in
+flight: the desk presses a button and the bridge must go find a client to ask. So the flow
+lives only on 2025-11-25 sessions, where `SampleAsync` still works, and the existing
+`NO_HANDLER` answer is the honest result for a desktop where every attached client is
+modern. Nothing here is waiting on a phase 2 — when the last session goes, so does this
+file, and the spec's own migration path takes over (the desk calls a provider API through
+the bridge as a plain tool).
 
 ## Lessons encoded in the wire design
 

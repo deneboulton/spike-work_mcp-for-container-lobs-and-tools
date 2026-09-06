@@ -433,10 +433,13 @@ const acts = [
   {
     n: 4,
     title: 'Durable approval as a task',
-    // verified: task-augmented tools/call → CreateTaskResult; tasks/get + tasks/result
-    // (dotnet/.../McpTaskExecutor.cs). Staged on create-fx-order (not gallery confirm-action)
-    // because the desk's true FILLED/REJECTED is the repo headline and Approve ▸ Fill is
-    // the same gesture the audience just learned in act 3.
+    // Tasks are the io.modelcontextprotocol/tasks extension, declared per request in _meta,
+    // which only a 2026-07-28 client can do. This driver is on @modelcontextprotocol/sdk 1.x
+    // — a 2025-11-25 session — so the bridge answers it synchronously (PENDING_APPROVAL) by
+    // design, and this act says so rather than failing. The polling below is what a 2.x
+    // driver runs (TASKS.md Stage 6 phase 2 upgrades this script). Staged on
+    // create-fx-order (not gallery confirm-action) because the desk's true FILLED/REJECTED is
+    // the repo headline and Approve ▸ Fill is the same gesture the audience just learned.
     run: async () => {
       sayBlock('Same order, but task-augmented. The call returns a task id immediately — PENDING_APPROVAL is not the answer, the task is. The true FILLED only exists after a human clicks, maybe minutes later; a task-aware client polls for it instead of guessing.');
       if (!env.hasTrader) {
@@ -448,13 +451,14 @@ const acts = [
       if (!res) return;
       const created = res.task;
       if (!created?.taskId) {
-        fail('expected a CreateTaskResult with a task id, got a plain result.');
-        line(dim(`     ${JSON.stringify(res).slice(0, 200)}`));
-        fallback('the client may not have sent the task field — check the bridge supports task-augmented calls.');
+        const parsed = readToolResult(res);
+        seeNote(`synchronous answer: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
+        warn('no task: this driver opened with the 2025-11-25 initialize handshake, and the tasks extension can only be declared per request by a 2026-07-28 client.');
+        fallback('drive this act from a 2.x client (Claude Code v2, MCP Inspector on SDK 2.x) — PRESENTER.md act 4. The desk still shows the ticket; Approve ▸ Fill settles it in the blotter.');
         return;
       }
       const taskId = created.taskId;
-      seeNote(`CreateTaskResult: task ${bold(taskId)} status ${created.status}`);
+      seeNote(`task ${bold(taskId)} status ${created.status} · ttlMs ${created.ttlMs ?? '?'} · pollIntervalMs ${created.pollIntervalMs ?? '?'}`);
 
       line('');
       line(bold('     → on the Desk 7 window, click Approve ▸ Fill (or Reject)'));
@@ -462,7 +466,9 @@ const acts = [
         async () => {
           const t = await client.request({ method: 'tasks/get', params: { taskId } }, Loose);
           const status = t.status;
-          if (status && status !== 'working' && status !== 'input_required') return { status };
+          // A terminal tasks/get carries the outcome itself: `result` on completed (the real
+          // CallToolResult), `error` on failed. There is no separate result call.
+          if (status && status !== 'working' && status !== 'input_required') return { status, result: t.result, error: t.error };
           return null;
         },
         { timeoutMs: 120_000, label: 'polling tasks/get for a status change' },
@@ -473,15 +479,11 @@ const acts = [
         return;
       }
       seeNote(`tasks/get → status ${bold(terminal.status)}`);
-      if (terminal.status === 'completed' || terminal.status === 'failed') {
-        const result = await client.request({ method: 'tasks/result', params: { taskId } }, Loose).catch((e) => {
-          warn(`tasks/result failed: ${e.message}`);
-          return null;
-        });
-        if (result) {
-          const parsed = readToolResult(result);
-          seeNote(`tasks/result → the real CallToolResult: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
-        }
+      if (terminal.status === 'completed' && terminal.result) {
+        const parsed = readToolResult(terminal.result);
+        seeNote(`tasks/get result → the real CallToolResult: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
+      } else if (terminal.status === 'failed') {
+        warn(`task failed: ${JSON.stringify(terminal.error ?? {}).slice(0, 200)}`);
       }
     },
   },

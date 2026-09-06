@@ -3,9 +3,10 @@ using System.Text.Json;
 
 namespace Mcp.Core.Bridge;
 
-/// <summary>The lifecycle state of a durable task. Mirrors the four MCP task statuses the
-/// bridge can produce (the SDK's <c>input_required</c> is unused — the bridge never asks
-/// the client for more input mid-task).</summary>
+/// <summary>The lifecycle state of a durable task: the four terminal-or-working statuses the
+/// bridge records. The extension's fifth, <c>input_required</c>, is an outstanding-question
+/// overlay the Server adapter reports on top of <see cref="Working"/>, not a durable state of
+/// the result.</summary>
 public enum TaskState
 {
     Working,
@@ -27,7 +28,7 @@ public sealed record TaskRecord
     public required DateTimeOffset LastUpdatedAt { get; init; }
     /// <summary>Set once the task reaches a terminal state; drives retention.</summary>
     public DateTimeOffset? TerminalAt { get; init; }
-    /// <summary>Client-requested time-to-live (capped by the store); advisory for the client's poll cadence.</summary>
+    /// <summary>The time-to-live advertised on the task handle — how long a poll will still find it.</summary>
     public TimeSpan? Ttl { get; init; }
 
     public bool IsTerminal => State is TaskState.Completed or TaskState.Failed or TaskState.Cancelled;
@@ -42,10 +43,10 @@ public sealed record TaskRecord
 /// Both migrations are a swap of this interface's implementation; nothing in the bridge's
 /// dispatch path or the MCP mapping (the Server adapter) changes.
 ///
-/// <para>The store also owns per-task cancellation: <see cref="TokenFor"/> hands the
-/// executor a token that <see cref="Cancel"/> trips, so an MCP <c>tasks/cancel</c> —
-/// routed here through the Server adapter — interrupts a task that is still waiting on a
-/// human decision.</para>
+/// <para>Cancellation is a state transition here, not a signal: <see cref="Cancel"/> settles
+/// the record, and a terminal record is never overwritten by a result that arrives later.
+/// Interrupting the work itself is the front end's job (the MCP tasks extension signals the
+/// handler's own token), which is why the store hands out no tokens.</para>
 /// </summary>
 public interface ITaskStore
 {
@@ -61,17 +62,14 @@ public interface ITaskStore
     /// <summary>Update a non-terminal task's status message (used to mark Working with a note).</summary>
     TaskRecord? UpdateStatus(string taskId, TaskState state, string? statusMessage);
 
-    /// <summary>Settle a task terminally with its result payload; disposes its cancellation source.</summary>
+    /// <summary>Settle a task terminally with its result payload; a no-op on a task already Cancelled.</summary>
     TaskRecord? StoreResult(string taskId, TaskState terminal, JsonElement result);
 
     /// <summary>The stored terminal result payload, if any.</summary>
     JsonElement? GetResult(string taskId, string? sessionId = null);
 
-    /// <summary>Mark a task Cancelled and trip its cancellation token.</summary>
+    /// <summary>Mark a task Cancelled (terminal); idempotent, and a no-op on an already-settled task.</summary>
     TaskRecord? Cancel(string taskId, string? sessionId = null);
-
-    /// <summary>The cancellation token a task's executor should honour (None once terminal/unknown).</summary>
-    CancellationToken TokenFor(string taskId);
 
     /// <summary>Drop terminal records whose retention window has elapsed; returns how many were swept.</summary>
     int SweepExpired();
@@ -79,20 +77,18 @@ public interface ITaskStore
 
 /// <summary>
 /// In-memory <see cref="ITaskStore"/> with an explicit retention window: a terminal task
-/// stays retrievable (tasks/get, tasks/result) for <c>retention</c> after it settles, then
+/// stays retrievable (tasks/get) for <c>retention</c> after it settles, then
 /// is swept. Everything is process-local — a bridge restart loses all of it, which is the
 /// deliberate bound the seam exists to let a durable implementation replace.
 /// </summary>
-public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : ITaskStore, IDisposable
+public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : ITaskStore
 {
     private sealed class Entry
     {
         public required TaskRecord Record;
-        public CancellationTokenSource? Cts;
     }
 
     private readonly ConcurrentDictionary<string, Entry> _tasks = new();
-    private bool _disposed;
 
     public TaskRecord Create(string taskId, string sessionId, TimeSpan? ttl)
     {
@@ -106,7 +102,7 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
             LastUpdatedAt = now,
             Ttl = ttl,
         };
-        _tasks[taskId] = new Entry { Record = record, Cts = new CancellationTokenSource() };
+        _tasks[taskId] = new Entry { Record = record };
         return record;
     }
 
@@ -151,7 +147,6 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
                 LastUpdatedAt = now,
                 TerminalAt = now,
             };
-            DisposeCts(entry);
             return entry.Record;
         }
     }
@@ -169,18 +164,9 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
                 var now = time.GetUtcNow();
                 entry.Record = entry.Record with { State = TaskState.Cancelled, LastUpdatedAt = now, TerminalAt = now };
             }
-            var cts = entry.Cts;
-            // Trip cancellation OUTSIDE nothing special — but do it before disposing.
-            try { cts?.Cancel(); } catch (ObjectDisposedException) { }
-            DisposeCts(entry);
             return entry.Record;
         }
     }
-
-    public CancellationToken TokenFor(string taskId) =>
-        _tasks.TryGetValue(taskId, out var entry) && entry.Cts is { } cts && !cts.IsCancellationRequested
-            ? cts.Token
-            : CancellationToken.None;
 
     public int SweepExpired()
     {
@@ -188,9 +174,8 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
         var swept = 0;
         foreach (var (id, entry) in _tasks)
         {
-            if (entry.Record is { IsTerminal: true, TerminalAt: { } t } && t <= cutoff && _tasks.TryRemove(id, out var removed))
+            if (entry.Record is { IsTerminal: true, TerminalAt: { } t } && t <= cutoff && _tasks.TryRemove(id, out _))
             {
-                DisposeCts(removed);
                 swept++;
             }
         }
@@ -207,17 +192,4 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
         return false;
     }
 
-    private static void DisposeCts(Entry entry)
-    {
-        entry.Cts?.Dispose();
-        entry.Cts = null;
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        foreach (var entry in _tasks.Values) DisposeCts(entry);
-        _tasks.Clear();
-    }
 }

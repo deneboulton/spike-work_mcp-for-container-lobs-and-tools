@@ -74,21 +74,28 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   per-component inventory (owns / refuses / does not own / gaps): update the affected entry
   whenever a component's surface, refusals or boundaries change — a stale boundary claim
   there is worse than no entry, because the file is written to be trusted as a lookup.
-- Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): implemented =
-  2025-11-25 on SDK 1.4.1; **2026-07-28 is final** (vendored in `spec/mcp/2026-07-28/`;
-  C# SDK 2.2.0 serves both eras on one endpoint via `StatefulForInitializeClients`).
-  Elicitation and tasks migrate behind their seams; sampling, resource subscriptions and
-  logging do not (deprecated / reshaped to `subscriptions/listen` / per-request `_meta`).
-  The staged plan is TASKS.md Stage 6 — every phase is gated by the assembled-host MCP
-  suite in `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`, which goes red before
+- Mind the **MCP spec status** callouts (README/ARCHITECTURE/docs/SPEC-COVERAGE.md/TASKS.md),
+  and keep them in lockstep: the bridge is **dual-era** on SDK 2.2.0
+  (`ModelContextProtocol.AspNetCore` + `ModelContextProtocol.Extensions.Tasks`), serving
+  **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per request on
+  one `/mcp` via `HttpServerSessionMode.StatefulForInitializeClients`, with no server-side
+  `ProtocolVersion` pin. Both revisions are vendored under `spec/`. Five things differ by
+  era and nothing else does: `structuredContent` (objects only for a session, SEP-2106 for
+  a modern request), tasks (a modern-era per-request extension, SEP-2663), and the
+  session-only survivors — sampling and the logging channel (both Deprecated by SEP-2577)
+  plus `resources/subscribe` and listChanged delivery. `subscriptions/listen`, the
+  per-request log level and trace context are TASKS.md Stage 6 phase 2. Every era claim is
+  gated by the assembled-host suite in `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`,
+  where `McpModernEraTests` pins 2026-07-28 and the rest pin 2025-11-25 — red before
   production code moves.
-- **One MCP revision at a time**: everything in this repo implements exactly ONE MCP
-  revision (currently 2025-11-25 — docs/SPEC-COVERAGE.md is the anchor). When a
-  migration forces two shapes of the same feature to coexist temporarily, label BOTH
-  with their revision (e.g. `[MCP 2025-11-25]` / `[MCP 2026-07-28]`) in code and docs
-  for that duration — but the Target end state rule above prefers not to coexist:
-  tag-then-delete. Protocol-version negotiation is the SDK's job; we do not maintain
-  parallel wire shapes.
+- **One MCP revision of OUR OWN at a time**: dual-era serving is the SDK's negotiation, not
+  a second wire shape of ours — one handler set answers both eras, and the era-dependent
+  decisions are confined to `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`) and the
+  session-keyed prelude in `RunSessionHandler`. Never add a second shape of one of our own
+  messages to serve an era. Where a surface genuinely reaches only one era, label it
+  `[MCP 2025-11-25]` in code and docs so a reader can tell a deliberate era bound from an
+  oversight; docs/SPEC-COVERAGE.md's Era column is the index of those. When a revision is
+  eventually dropped: tag, then delete its shapes in one commit.
 
 ## Build / test / run gotchas
 

@@ -9,6 +9,8 @@ using Microsoft.Extensions.Hosting;
 using Platform.Core.Bridge;
 using Platform.Hosting;
 using ModelContextProtocol;
+using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -27,6 +29,15 @@ namespace Mcp.Server;
 // All handlers are DYNAMIC — list/call/read/subscribe delegate to the live registry
 // rather than attribute-discovered static tools, because the tool surface is owned by
 // frontend apps and changes at runtime (listChanged notifications close the loop).
+//
+// TWO REVISIONS, ONE ENDPOINT. The transport runs in StatefulForInitializeClients mode, so
+// /mcp serves 2025-11-25 clients as sessions and 2026-07-28 clients statelessly, per request.
+// Almost nothing below cares: the catalogs, the dispatch and the mapping are the same code for
+// both. What does care is marked `[MCP 2025-11-25]` — the session-keyed lifecycle in
+// RunSessionHandler, the logging channel, resource subscriptions, and (in McpSamplingBroker)
+// the inverted arrow, all of which the newer revision removed or reshaped and none of which a
+// stateless request can reach. Serving the modern era its own replacements is TASKS.md
+// Stage 6 phase 2; this phase's job is that neither era is worse off than before.
 // ============================================================================
 public static class McpSurfaceExtensions
 {
@@ -49,29 +60,30 @@ public static class McpSurfaceExtensions
         services.AddSingleton<IResourceTemplateCatalog, ResourceTemplateCatalog>();
         // Durable task state (SDK-free). In-memory by design — a restart loses pending tasks;
         // the ITaskStore seam is where a durable implementation would slot in. The adapter
-        // fronts it to the MCP SDK; the executor drives it directly.
+        // below fronts it to the tasks extension, which owns the lifecycle.
         services.AddSingleton<ITaskStore>(sp => new InMemoryTaskStore(
             sp.GetRequiredService<TimeProvider>(),
             TimeSpan.FromMilliseconds(sp.GetRequiredService<BridgeOptions>().TaskRetentionMs)));
-        services.AddSingleton<McpTaskStoreAdapter>();
-        services.AddSingleton<McpTaskExecutor>();
         // Sampling (the inverted arrow): the SDK-facing broker (session selection + SampleAsync)
         // is the MCP half; the SDK-free SamplingCoordinator that wires the app→bridge request is
-        // the host's. The final 2026-07-28 revision deprecates sampling and leaves this flow no
-        // stateless shape (see McpSamplingBroker); it is served to 2025-11-25 sessions only.
+        // the host's. [MCP 2025-11-25] The 2026-07-28 revision deprecates sampling and leaves this
+        // flow no stateless shape at all (see McpSamplingBroker); sessions only.
         services.AddSingleton<ISamplingBroker, McpSamplingBroker>();
         services.AddSingleton<McpSessionRegistry>();
         services.AddSingleton<BridgeNotifier>();
         services.AddSingleton<McpLogForwarder>();
 
-        AddDynamicMcpServer(services);
-
-        // Hand the SDK our task store (through the adapter) so it advertises the tasks
-        // capability and serves tasks/get|result|list|cancel automatically. Done as a
-        // DI-aware options configure — the adapter is a resolved service, not something the
-        // AddMcpServer lambda can reach. This is the only place SDK task types meet our store.
+        // The tasks extension's store must exist as an INSTANCE at composition time — WithTasks
+        // takes it by value, below — while ours is a DI singleton whose retention window comes
+        // from options that are not bound yet. So the adapter is created here and handed its
+        // dependencies through a DI-aware options configure, which the container runs while
+        // building McpServerOptions: strictly before the first McpServer exists, and therefore
+        // strictly before any tasks/* request can reach it.
+        var taskStore = new McpTaskStoreAdapter();
         services.AddOptions<McpServerOptions>()
-            .Configure<McpTaskStoreAdapter>((mcp, adapter) => mcp.TaskStore = adapter);
+            .Configure<ITaskStore, BridgeOptions>((_, store, options) => taskStore.Bind(store, options));
+
+        AddDynamicMcpServer(services, taskStore);
 
         // The MCP surface's own runtime lifecycle: attach the client-facing event forwarders
         // and sweep expired tasks. Registered as a hosted service so shutdown is the host's
@@ -84,8 +96,16 @@ public static class McpSurfaceExtensions
         return services;
     }
 
-    private static void AddDynamicMcpServer(IServiceCollection services)
+    private static void AddDynamicMcpServer(IServiceCollection services, McpTaskStoreAdapter taskStore)
     {
+        // MCP9005 covers the two 2025-11-25-only members composed below — the `logging`
+        // capability and WithSetLoggingLevelHandler — which are deprecated by SEP-2577 and
+        // unreachable for a 2026-07-28 client, but are still exactly right for the sessions this
+        // bridge serves today (see McpLogForwarder for the full quotation). The suppression is
+        // the whole builder chain only because the compiler reports a fluent chain as a single
+        // expression; nothing else in it is deprecated, and the sampling half lives behind its
+        // own file-scoped suppression rather than this one.
+#pragma warning disable MCP9005
         services
             .AddMcpServer(mcp =>
             {
@@ -103,9 +123,13 @@ public static class McpSurfaceExtensions
                     // resource template's variables (the demo autocompletes fx://orders/{orderId}
                     // order ids live from the desk's blotter). Templates ride the resources capability.
                     Completions = new CompletionsCapability(),
-                    // Declaring logging lets clients call logging/setLevel; the bridge then
-                    // narrates its registration/invocation lifecycle as notifications/message,
-                    // filtered per session by the level each client asked for (McpLogForwarder).
+                    // [MCP 2025-11-25] Declaring logging lets a SESSION call logging/setLevel; the
+                    // bridge then narrates its registration/invocation lifecycle as
+                    // notifications/message, filtered per session by the level each client asked
+                    // for (McpLogForwarder). Deprecated by SEP-2577 and unreachable for a modern
+                    // client, whose per-request log lens is TASKS.md Stage 6 phase 2 — the
+                    // composition is era-bound (the suppression is on the whole builder chain
+                    // below, which the compiler reports as one expression).
                     Logging = new LoggingCapability(),
                 };
                 mcp.ServerInstructions =
@@ -118,14 +142,36 @@ public static class McpSurfaceExtensions
             })
             .WithHttpTransport(http =>
             {
+                // Both revisions on one endpoint. StatefulForInitializeClients "tracks a
+                // long-lived session for clients that use the `initialize` handshake and serves
+                // clients using the `2026-07-28` or later protocol revision statelessly on the
+                // same endpoint" — which is what lets this bridge keep serving sampling, the
+                // logging channel and resource subscriptions to the clients that still negotiate
+                // a session while modern clients are served per request beside them.
+                http.SessionMode = HttpServerSessionMode.StatefulForInitializeClients;
                 http.RunSessionHandler = async (context, server, ct) =>
                 {
+                    // In hybrid mode this callback runs "once per session for
+                    // `initialize`-handshake clients and once per request for `2026-07-28` and
+                    // later clients", and a per-request run has no SessionId. Everything below is
+                    // session-keyed — the notification fan-out's audience, the log forwarder's
+                    // per-session level, the coordinator's subscription owner, the session count
+                    // /readyz reports — so a per-request run must create NONE of it. Registering
+                    // one would invent a session per call that nothing ever removes: a readiness
+                    // count that only climbs, and a log forwarder that accumulates a level per
+                    // request forever.
+                    if (server.SessionId is not { } sessionId)
+                    {
+                        await server.RunAsync(ct);
+                        return;
+                    }
+
                     var sessions = context.RequestServices.GetRequiredService<McpSessionRegistry>();
                     var coordinator = context.RequestServices.GetRequiredService<IResourceCoordinator>();
                     var logForwarder = context.RequestServices.GetRequiredService<McpLogForwarder>();
                     var bridgeOptions = context.RequestServices.GetRequiredService<BridgeOptions>();
                     var log = context.RequestServices.GetRequiredService<ILogger<McpProtocolSurface>>();
-                    var sessionId = sessions.Add(server);
+                    sessions.Add(server);
                     // Register the session with the log forwarder and hand it the session-start
                     // facts (topology/transport) — the first entry in the hop story a client sees
                     // once it turns logging up.
@@ -150,6 +196,11 @@ public static class McpSurfaceExtensions
                 var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
                 return ValueTask.FromResult(new ListToolsResult
                 {
+                    // "Servers SHOULD return tools from `tools/list` in a deterministic order to
+                    // enable client-side caching and improve LLM prompt cache hit rates"
+                    // (spec/mcp/2026-07-28 changelog.mdx). Satisfied by the catalog's own ordinal
+                    // ordering (ProviderResolver.Groups) rather than re-sorted here: two sorts
+                    // with two comparers is how an order stops being deterministic.
                     Tools = catalog.List().Select(t => new Tool
                     {
                         Name = t.Name,
@@ -157,11 +208,13 @@ public static class McpSurfaceExtensions
                         Description = t.Description,
                         InputSchema = t.InputSchema,
                         OutputSchema = t.OutputSchema,
-                        // Our wire records map onto the SDK's 1.4.1 surfaces (Tool.Annotations,
-                        // Tool.Icons) — both full 2025-11-25 spec support, no gap to work around.
+                        // Our wire records map onto the SDK's own surfaces (Tool.Annotations,
+                        // Tool.Icons), which neither revision reshaped — no gap to work around.
                         Annotations = McpSurfaceMap.ToAnnotations(t.Annotations),
                         Icons = McpSurfaceMap.ToIcons(t.Icons),
                     }).ToList(),
+                    TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
+                    CacheScope = CacheScope.Public,
                 });
             })
             .WithCallToolHandler(async (ctx, ct) =>
@@ -186,13 +239,13 @@ public static class McpSurfaceExtensions
                 // launch consent. The gate self-gates on the client's declared elicitation
                 // capability, so a headless client transparently falls back to fail-fast /
                 // auto-launch — the catalog never learns which happened. Bound to THIS call's
-                // McpServer so the elicitation round trip rides the same session.
-                var gate = new McpElicitationGate(ctx.Server);
+                // request, because under MRTR the answer arrives on a retry of it.
+                var gate = new McpElicitationGate(ctx);
 
                 // Map a catalog outcome onto the MCP CallToolResult: text block first, then any
                 // resource_link blocks the handler attached (so an agent can subscribe for the fill
                 // without knowing the URI a priori).
-                static CallToolResult ToCallToolResult(ToolCallOutcome outcome)
+                CallToolResult ToCallToolResult(ToolCallOutcome outcome)
                 {
                     var content = new List<ContentBlock> { new TextContentBlock { Text = outcome.Text } };
                     foreach (var link in outcome.ResourceLinks)
@@ -209,47 +262,39 @@ public static class McpSurfaceExtensions
                     return new CallToolResult
                     {
                         Content = content,
-                        // The spec types structuredContent as a JSON OBJECT and strict clients
-                        // (the TS SDK among them) reject anything else. A handler returning a
-                        // scalar or array still reaches the agent through the text block above —
-                        // it just doesn't claim to be structured.
-                        StructuredContent = outcome.Structured is { ValueKind: JsonValueKind.Object } structured
-                            ? structured
-                            : null,
+                        StructuredContent = McpSurfaceMap.ToStructuredContent(outcome.Structured, ctx.Server),
                         IsError = outcome.IsError,
                     };
                 }
 
                 logForwarder.ToolDispatched(ctx.Params.Name);
 
-                // Task-augmented call (the client opted into MCP tasks for THIS call). The SDK's
-                // own augmentation only fires for statically-registered McpServerTools, which our
-                // fully-dynamic surface has none of — so we drive the task lifecycle ourselves
-                // (McpTaskExecutor) against the same TaskStore, returning CreateTaskResult now and
-                // completing the task with the true terminal result later. The catalog runs with
-                // taskAugmented:true, so a create-fx-order that answers PENDING_APPROVAL is held
-                // open until the trader approves (or the window lapses). Non-augmented calls skip
-                // all of this and take the byte-identical synchronous path below.
-                if (ctx.Params.Task is { } taskMeta)
-                {
-                    var executor = ctx.Services!.GetRequiredService<McpTaskExecutor>();
-                    var name = ctx.Params.Name;
-                    var args = ctx.Params.Arguments;
-                    return executor.Begin(ctx, taskMeta, async token =>
-                    {
-                        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                        var outcome = await catalog.CallAsync(name, args, progress, gate, token, taskAugmented: true);
-                        var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                        logForwarder.ToolCompleted(name, outcome.AnsweredBy, durationMs, outcome.IsError);
-                        return ToCallToolResult(outcome);
-                    });
-                }
+                // Whether the client opted THIS call into the tasks extension. The extension's own
+                // filter has already decided the same thing by the time we get here — it created
+                // the task and is running this handler in the background — but it cannot tell us,
+                // so we read the same declaration it read. It matters because it is the single
+                // switch on the deferral: a create-fx-order that answers PENDING_APPROVAL is held
+                // open until the trader approves only when the caller asked for a task, and is
+                // answered immediately (byte-identically to before tasks existed) otherwise.
+                var taskAugmented = McpSurfaceMap.DeclaresTasksExtension(ctx.Params.Meta);
 
-                var startedSync = System.Diagnostics.Stopwatch.GetTimestamp();
-                var syncOutcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct);
-                var syncDurationMs = System.Diagnostics.Stopwatch.GetElapsedTime(startedSync).TotalMilliseconds;
-                logForwarder.ToolCompleted(ctx.Params.Name, syncOutcome.AnsweredBy, syncDurationMs, syncOutcome.IsError);
-                return ToCallToolResult(syncOutcome);
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented);
+                    var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
+                    return ToCallToolResult(outcome);
+                }
+                catch (Platform.Core.Bridge.InteractionRequiredException required)
+                {
+                    // The gate needs a human and the client has agreed to come back for the answer.
+                    // Converting the neutral signal HERE — at the one frame that may name SDK types
+                    // — is what lets the catalog's decision logic stay protocol-free while the wire
+                    // shape (SEP-2322's input_required, and the SDK's backward-compatible
+                    // elicitation/create for a 2025-11-25 session) is decided in one place.
+                    throw gate.ToInputRequired(required);
+                }
             })
             .WithListResourcesHandler((ctx, ct) =>
             {
@@ -264,6 +309,8 @@ public static class McpSurfaceExtensions
                         MimeType = r.MimeType,
                         Icons = McpSurfaceMap.ToIcons(r.Icons),
                     }).ToList(),
+                    TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
+                    CacheScope = CacheScope.Public,
                 });
             })
             .WithListResourceTemplatesHandler((ctx, ct) =>
@@ -280,6 +327,8 @@ public static class McpSurfaceExtensions
                         MimeType = t.MimeType,
                         Icons = McpSurfaceMap.ToIcons(t.Icons),
                     }).ToList(),
+                    TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
+                    CacheScope = CacheScope.Public,
                 });
             })
             .WithReadResourceHandler(async (ctx, ct) =>
@@ -298,6 +347,14 @@ public static class McpSurfaceExtensions
                     return new ReadResourceResult
                     {
                         Contents = [new TextResourceContents { Uri = read.Uri, MimeType = read.MimeType, Text = read.Text }],
+                        TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
+                        // Private, not public: a read is answered live by ONE desk on ONE person's
+                        // machine (their blotter, their orders) — "The response contains private
+                        // data that is not meant to be shared between callers. Cached responses
+                        // MAY be reused for the same authorization context. Caches MUST NOT be
+                        // shared across authorization contexts" (spec/mcp/2026-07-28
+                        // server/utilities/caching.mdx, which names `resources/read` as the case).
+                        CacheScope = CacheScope.Private,
                     };
                 }
                 catch (Platform.Core.Protocol.PlatformBusException ex)
@@ -328,6 +385,12 @@ public static class McpSurfaceExtensions
                 }
                 return new CompleteResult { Completion = new Completion() };
             })
+            // [MCP 2025-11-25] resources/subscribe, resources/unsubscribe and logging/setLevel are
+            // session-only: the SDK refuses all three for a 2026-07-28 request before they reach
+            // these handlers, because the revision replaced the first two with `subscriptions/listen`
+            // and removed the third ("Remove `ping`, `logging/setLevel`…", changelog.mdx). Serving
+            // the modern era is TASKS.md Stage 6 phase 2; until then a modern client sees the
+            // methods as unavailable rather than as silently broken.
             .WithSubscribeToResourcesHandler((ctx, ct) =>
             {
                 var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
@@ -353,6 +416,7 @@ public static class McpSurfaceExtensions
                 logForwarder.ResourceUnsubscribed(ctx.Params.Uri!, sessionId);
                 return ValueTask.FromResult(new EmptyResult());
             })
+            // [MCP 2025-11-25] logging/setLevel: deprecated (SEP-2577) and session-only.
             .WithSetLoggingLevelHandler((ctx, ct) =>
             {
                 // Honour the client's requested minimum level for its session. The SDK also
@@ -362,7 +426,15 @@ public static class McpSurfaceExtensions
                 var sessionId = ctx.Server.SessionId ?? "unknown";
                 logForwarder.SetLevel(sessionId, ctx.Params!.Level);
                 return ValueTask.FromResult(new EmptyResult());
-            });
+            })
+            // Tasks, as the official io.modelcontextprotocol/tasks extension (SEP-2663). This one
+            // call buys tasks/get, tasks/update and tasks/cancel against our store AND the
+            // augmentation itself: the extension installs an alternate-result call-tool filter
+            // that wraps the ordinary pipeline, so the dynamic handler above is augmented like any
+            // registered primitive would be — it runs in the background under a token a
+            // tasks/cancel trips, and its CallToolResult becomes the task's result.
+            .WithTasks(taskStore);
+#pragma warning restore MCP9005
     }
 }
 
@@ -378,6 +450,11 @@ internal sealed class McpProtocolSurface(McpSessionRegistry sessions, BridgeOpti
 
     public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
     {
+        // Sessions only, and that is now a narrower claim than it reads: a 2026-07-28 client is
+        // served per request and never becomes one, so a bridge busy with modern clients honestly
+        // reports zero here. Counting per-request servers instead would make this number climb
+        // with traffic and never fall, which is worse than a number an operator has to read
+        // alongside "which revision are my clients on?".
         readiness["mcpSessions"] = sessions.Count;
         // The limits an operator can actually change, reported as the process is RUNNING with
         // them rather than as the file they believe they deployed says. Deadlines first, because
@@ -391,6 +468,7 @@ internal sealed class McpProtocolSurface(McpSessionRegistry sessions, BridgeOpti
             ["defaultSamplingMaxTokens"] = options.DefaultSamplingMaxTokens,
             ["taskApprovalTimeoutMs"] = options.TaskApprovalTimeoutMs,
             ["taskRetentionMs"] = options.TaskRetentionMs,
+            ["taskPollIntervalMs"] = options.TaskPollIntervalMs,
             ["progressThrottleMs"] = options.ProgressThrottleMs,
             ["logLevel"] = options.McpLogLevel,
             // Reported so the number is visible, and flagged so nobody goes looking for the knob:
@@ -461,12 +539,61 @@ internal sealed class McpSurfaceWorker(
 /// Maps our wire records (Platform.Core.Protocol) onto the official SDK's protocol
 /// types when building the MCP surface. Kept in the MCP surface library on purpose:
 /// Core stays free of any dependency on the MCP SDK, so the two contracts (our bus wire
-/// vs. the client-facing MCP wire) meet in exactly one place. All three SDK surfaces
-/// used here — ToolAnnotations, Icon, ResourceLinkBlock — exist in 1.4.1 with full
-/// 2025-11-25 support, so nothing here is a stopgap.
+/// vs. the client-facing MCP wire) meet in exactly one place — including the two decisions
+/// that differ by protocol revision, so that "which era is this client?" is answered here
+/// rather than sprinkled through the handlers.
 /// </summary>
 internal static class McpSurfaceMap
 {
+    /// <summary>
+    /// The freshness hint on every cacheable result. Zero, and deliberately: this surface is a
+    /// live projection of which desks happen to be open, so a client that cached a tool list for
+    /// even a minute could offer a tool whose window closed — "If `ttlMs` is `0`, the response
+    /// SHOULD be considered immediately stale" (spec/mcp/2026-07-28
+    /// server/utilities/caching.mdx). It is stated rather than omitted because "Servers MUST
+    /// provide a `ttlMs` value that is `&gt;= 0`", and it coexists with our listChanged
+    /// notifications by design: "A server MAY advertise `listChanged: true` AND provide `ttlMs`."
+    /// </summary>
+    public static readonly TimeSpan LiveSurfaceTtl = TimeSpan.Zero;
+
+    /// <summary>
+    /// Whether the caller opted this request into the tasks extension. A 2026-07-28 client
+    /// declares it per request under <c>_meta</c>'s client capabilities; a 2025-11-25 session
+    /// has no way to declare it at all, which is why a task-augmented call from one of those
+    /// clients is simply an ordinary synchronous call.
+    /// </summary>
+    public static bool DeclaresTasksExtension(System.Text.Json.Nodes.JsonObject? meta) =>
+        meta?[MetaKeys.ClientCapabilities]?["extensions"]?[TasksProtocol.ExtensionId] is not null;
+
+    /// <summary>
+    /// The one era-dependent thing about a tool result. 2025-11-25's schema types
+    /// <c>structuredContent</c> as a JSON object and strict clients (the TS SDK among them)
+    /// reject anything else, so a scalar or array answer travels as text only and does not CLAIM
+    /// to be structured. SEP-2106 widened it "to allow any JSON value", so from 2026-07-28 the
+    /// desk's answer is passed through whatever its shape. Either way the text block already
+    /// carries it, so nothing is ever lost — only the claim differs.
+    /// </summary>
+    public static JsonElement? ToStructuredContent(JsonElement? structured, McpServer server) =>
+        structured is { } value && (IsModern(server) || value.ValueKind == JsonValueKind.Object)
+            ? value
+            : null;
+
+    /// <summary>The first revision that carries version and capabilities per request.</summary>
+    private const string ModernRevision = "2026-07-28";
+
+    /// <summary>
+    /// Which era this request's client is speaking. The spec's own terminology:
+    /// "<b>Modern</b>: protocol versions that convey version, identity, and capabilities as
+    /// per-request metadata (revision <c>2026-07-28</c> and later)" (spec/mcp/2026-07-28
+    /// basic/versioning.mdx). Every revision is named by its release date, so an ordinal
+    /// comparison orders them — the SDK's own equivalent is internal, hence our own.
+    /// A request whose version has not been negotiated yet reads as legacy, which is the
+    /// conservative direction: the legacy rules are the narrower ones.
+    /// </summary>
+    private static bool IsModern(McpServer server) =>
+        server.NegotiatedProtocolVersion is { } version
+        && string.CompareOrdinal(version, ModernRevision) >= 0;
+
     public static List<Icon>? ToIcons(IReadOnlyList<Platform.Core.Protocol.IconDefinition> icons) =>
         icons.Count == 0
             ? null

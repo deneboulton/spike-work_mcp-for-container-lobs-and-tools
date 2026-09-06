@@ -18,9 +18,9 @@ namespace Platform.Server.Tests;
 // picks a provider, SessionLogRouter filters by level, InMemoryTaskStore retains for a
 // window. None of them speaks MCP. The ~1600 lines in Mcp.Server that actually MAKE this
 // process an MCP server — the dynamic list/call/read/subscribe handlers, the session
-// registry the notification fan-out keys off, the elicitation gate, the manual task
-// executor the SDK's own augmentation cannot serve — are exercised today only by a human
-// pointing MCP Inspector at a running desktop. That is not a gate; it is a habit.
+// registry the notification fan-out keys off, the elicitation gate, the task store adapter
+// behind the SDK's tasks extension — would otherwise be exercised only by a human pointing
+// MCP Inspector at a running desktop. That is not a gate; it is a habit.
 //
 // So this suite drives the SAME composition root Platform.Server.Tests already starts on
 // TestServer, but through the SDK's own McpClient over streamable HTTP, with a FakeApp
@@ -62,15 +62,29 @@ internal static class McpHarness
     };
 
     /// <summary>
+    /// The revision a client pinned to <see cref="ConnectClientAsync"/> speaks: a session,
+    /// negotiated by <c>initialize</c>, with the server able to call back into it.
+    /// </summary>
+    public const string LegacyRevision = "2025-11-25";
+
+    /// <summary>
     /// One MCP client against the host's real <c>/mcp</c> endpoint, over streamable HTTP —
     /// the same transport a desktop agent uses, initialize handshake and all. Capabilities
     /// are a parameter because half of this suite's subject is what the bridge does
     /// DIFFERENTLY for a client that cannot elicit or sample.
+    ///
+    /// <para>The revision is PINNED rather than left to the client's default, and that pin is
+    /// what makes this suite a two-era gate rather than a moving target: the bridge serves both
+    /// revisions on one endpoint, so a client that quietly negotiated the newer one would turn
+    /// every legacy assertion here into an assertion about something else. Pass null for
+    /// <paramref name="protocolVersion"/> to get the client's own choice — the modern era —
+    /// which is what <see cref="ConnectModernClientAsync"/> does.</para>
     /// </summary>
     public static async Task<McpClient> ConnectClientAsync(
         BridgeHost host,
         ClientCapabilities? capabilities = null,
         McpClientHandlers? handlers = null,
+        string? protocolVersion = LegacyRevision,
         CancellationToken ct = default)
     {
         var transport = new HttpClientTransport(
@@ -90,10 +104,25 @@ internal static class McpHarness
                 ClientInfo = new Implementation { Name = "assembled-host-conformance", Version = "1.0.0" },
                 Capabilities = capabilities,
                 Handlers = handlers ?? new McpClientHandlers(),
+                ProtocolVersion = protocolVersion,
             },
             NullLoggerFactory.Instance,
             ct);
     }
+
+    /// <summary>
+    /// The other era: a client that speaks 2026-07-28, so it has no session, no
+    /// <c>Mcp-Session-Id</c>, and no server-initiated requests — the bridge answers each of its
+    /// calls in isolation and can only ask it anything by returning <c>input_required</c> and
+    /// being called again. Left at the client's own default version deliberately: this
+    /// configuration's job is to be whatever the current SDK's clients actually send.
+    /// </summary>
+    public static Task<McpClient> ConnectModernClientAsync(
+        BridgeHost host,
+        ClientCapabilities? capabilities = null,
+        McpClientHandlers? handlers = null,
+        CancellationToken ct = default) =>
+        ConnectClientAsync(host, capabilities, handlers, protocolVersion: null, ct);
 
     /// <summary>The MCP session count the host reports on <c>/readyz</c>.</summary>
     public static async Task<int> McpSessionsAsync(BridgeHost host)

@@ -21,7 +21,12 @@ public sealed class McpSessionRegistry(McpDiagnostics? diagnostics = null)
 
     public string Add(McpServer server)
     {
-        var id = server.SessionId ?? Guid.NewGuid().ToString();
+        // A server with no session id is a stateless 2026-07-28 request, and RunSessionHandler
+        // keeps those out of here. Minting an id for one would create exactly the phantom
+        // session the whole design forbids — silently, and counted — so the invariant throws
+        // rather than papering over its own violation.
+        var id = server.SessionId
+            ?? throw new InvalidOperationException("only session-holding (initialize) clients may enter the MCP session registry");
         // Counted on the transition, not derived from Count: an up-down counter of a live
         // population must move on the same events the dictionary does, or a reconnect that
         // reuses a session id silently double-counts.

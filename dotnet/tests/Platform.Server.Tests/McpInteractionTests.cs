@@ -3,7 +3,9 @@ using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Microsoft.Extensions.DependencyInjection;
 using Platform.Core.Protocol;
+using Platform.Core.Registry;
 
 namespace Platform.Server.Tests;
 
@@ -16,10 +18,14 @@ namespace Platform.Server.Tests;
 /// declare elicitation must get a deterministic, machine-readable refusal rather than a hung
 /// call, and a desk with no sampling-capable client must get an honest error rather than a
 /// timeout. Those degradations only exist at the seam between the SDK's view of a session and
-/// ours, which is precisely the code no unit suite in this repo can reach — and precisely the
-/// code the final 2026-07-28 revision reshapes (SEP-2322 turns both elicitation and sampling
-/// into multi-round-trip requests, SEP-2663 moves tasks to an extension). These tests are what
-/// that migration will be graded against.
+/// ours, which is precisely the code no unit suite in this repo can reach.
+///
+/// <para>Every test here runs on a client pinned to <b>2025-11-25</b> — a real session, with the
+/// server able to call back into it. That is what makes this file the compatibility half of the
+/// gate: elicitation now travels as a multi-round-trip request internally (SEP-2322) and the SDK
+/// resolves it back into a genuine <c>elicitation/create</c> for these clients, so every
+/// assertion below is unchanged from before that migration and must stay so. What a modern
+/// client sees instead is <see cref="McpModernEraTests"/>.</para>
 /// </summary>
 public sealed class McpInteractionTests
 {
@@ -78,6 +84,68 @@ public sealed class McpInteractionTests
     /// Two desks providing the SAME tool name — the state that makes a call ambiguous, and the
     /// only reason the bridge ever needs to ask a human anything.
     /// </summary>
+    /// <summary>
+    /// One live desk and one CLOSED one the launch directory vouches for (the test plays kernel),
+    /// so that a pick of the closed desk is followed by a launch-consent question — two rounds
+    /// of the same call, which on a session the SDK turns into two `elicitation/create` requests.
+    /// </summary>
+    private static async Task<(FakeApp Trader, DispatchLog Ran)> LiveTraderAndClosedSalesAsync(BridgeHost host)
+    {
+        var ran = new DispatchLog();
+        var trader = await FakeApp.ConnectAsync(host, "fx-trader");
+        trader.ServeIntent(Registrations.CreateOrderIntent, _ => { ran.RecordTrader(); return Pending; });
+        await trader.RegisterAsync(Registrations.For(trader, tools: [Registrations.OrderTool()]));
+        host.Services.GetRequiredService<ILaunchDirectory>().Set(
+        [
+            new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Registrations.CreateOrderIntent] },
+        ]);
+        return (trader, ran);
+    }
+
+    [Fact]
+    public async Task Picking_a_closed_desk_asks_for_launch_consent_as_a_second_elicitation_on_the_session()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        var (trader, ran) = await LiveTraderAndClosedSalesAsync(host);
+        await using var _t = trader;
+
+        var prompts = new List<string>();
+        await using var client = await McpHarness.ConnectClientAsync(
+            host,
+            new ClientCapabilities { Elicitation = new ElicitationCapability() },
+            new McpClientHandlers
+            {
+                ElicitationHandler = (request, _) =>
+                {
+                    lock (prompts) prompts.Add(request?.Message ?? "");
+                    var isPick = request?.RequestedSchema?.Properties?.ContainsKey("target") == true;
+                    return ValueTask.FromResult(isPick
+                        ? new ElicitResult
+                        {
+                            Action = "accept",
+                            Content = new Dictionary<string, JsonElement> { ["target"] = McpHarness.Json("\"fx-sales\"") },
+                        }
+                        : new ElicitResult { Action = "accept" });
+                },
+            });
+
+        var result = await client.CallToolAsync(Registrations.CreateOrderTool, OrderArgs());
+
+        // The same gate serves a session: each round the SDK resolves into one real
+        // elicitation/create and re-runs the handler with the answer, and the answers already
+        // given ride the bridge's own state between rounds. Two questions, in order, once each.
+        string[] asked;
+        lock (prompts) asked = [.. prompts];
+        Assert.Equal(2, asked.Length);
+        Assert.Contains("Which should handle this call?", asked[0], StringComparison.Ordinal);
+        Assert.Contains("'fx-sales' isn't running. Launch it", asked[1], StringComparison.Ordinal);
+
+        // Dispatched at the closed desk, where nothing listens in this topology: a timeout error,
+        // not a re-ask, and never a ticket on the live desk the user did not pick.
+        Assert.Equal(true, result.IsError);
+        Assert.Equal(0, ran.Trader);
+    }
+
     private static async Task<(FakeApp Trader, FakeApp Sales, DispatchLog Ran)> TwoProvidersAsync(BridgeHost host)
     {
         var ran = new DispatchLog();
@@ -241,116 +309,13 @@ public sealed class McpInteractionTests
         var result = await client.CallToolAsync(Registrations.CreateOrderTool, OrderArgs());
 
         // THE compatibility invariant of the whole tasks feature: a client that did not opt in
-        // sees exactly what it saw before tasks existed — the pending value, now, and no task.
+        // sees exactly what it saw before tasks existed — the pending value, now. On a session
+        // that is EVERY call, because the tasks extension is declared per request under a
+        // 2026-07-28 `_meta` and a 2025-11-25 client has nowhere to declare it: asking this
+        // client's CallToolAsTaskAsync for a task gets an ordinary synchronous result back
+        // (IsTask false), which is why the task lifecycle tests live in the modern-era file.
         Assert.NotEqual(true, result.IsError);
-        Assert.Null(result.Task);
         Assert.Equal("PENDING_APPROVAL", result.StructuredContent!.Value.GetProperty("status").GetString());
-    }
-
-    [Fact]
-    public async Task A_task_augmented_call_stays_working_until_the_desk_completes_the_deferral()
-    {
-        using var host = BridgeHost.Create(McpHarness.Settings());
-        await using var app = await DeferringDeskAsync(host);
-        await using var client = await McpHarness.ConnectClientAsync(host);
-
-        var created = await client.CallToolAsTaskAsync(
-            Registrations.CreateOrderTool, OrderArgs(), new McpTaskMetadata { TimeToLive = TimeSpan.FromMinutes(5) });
-
-        // The immediate reply is the task itself: the call is accepted and outstanding, because
-        // a human still has to press Approve. The tool surface here is fully dynamic, so this
-        // lifecycle is driven by hand (McpTaskExecutor) — the SDK's automatic augmentation only
-        // fires for statically registered tools and would have ignored the metadata entirely.
-        Assert.Equal(McpTaskStatus.Working, created.Status);
-        Assert.Equal(McpTaskStatus.Working, (await client.GetTaskAsync(created.TaskId)).Status);
-
-        // The completion frame is best-effort and uncorrelated with anything the client can see,
-        // so it is re-published until it lands rather than fired once into a race: the bridge
-        // registers the deferral only after the desk's PENDING_APPROVAL reply gets back to it,
-        // and a frame that arrives first is dropped by design.
-        await McpHarness.WaitUntilAsync(async () =>
-        {
-            app.CompleteTask("ORD-1", Filled);
-            return (await client.GetTaskAsync(created.TaskId)).Status == McpTaskStatus.Completed;
-        }, "the task to complete once the desk approved");
-
-        var payload = await client.GetTaskResultAsync(created.TaskId);
-        var terminal = JsonSerializer.Deserialize<CallToolResult>(payload, McpJsonUtilities.DefaultOptions)!;
-        // tasks/result carries a whole CallToolResult, so the terminal answer went through the
-        // same outputSchema validation and the same structured/text rendering as a synchronous
-        // one — a client must not have to treat a task's result as a lesser kind of result.
-        Assert.NotEqual(true, terminal.IsError);
-        Assert.Equal("FILLED", terminal.StructuredContent!.Value.GetProperty("status").GetString());
-    }
-
-    [Fact]
-    public async Task A_completion_frame_from_another_app_cannot_settle_a_desks_task()
-    {
-        using var host = BridgeHost.Create(McpHarness.Settings());
-        var ran = new DispatchLog();
-        await using var app = await DeferringDeskAsync(host, ran);
-        // Connected to the same bus but providing nothing — the shape of any other window on the
-        // desktop, which is exactly who must not be able to speak for the trader.
-        await using var impostor = await FakeApp.ConnectAsync(host, "fx-sales");
-        await using var client = await McpHarness.ConnectClientAsync(host);
-
-        var created = await client.CallToolAsTaskAsync(
-            Registrations.CreateOrderTool, OrderArgs(), new McpTaskMetadata { TimeToLive = TimeSpan.FromMinutes(5) });
-        // The task body has reached the desk, so its PENDING reply — and the deferral the bridge
-        // registers on receiving it — are at most a bus hop behind. Without this wait the forged
-        // frames below could all land before there was a deferral to forge against.
-        await BridgeHost.WaitUntilAsync(() => ran.Trader >= 1, "the desk to receive the raise");
-
-        // The resolved payload BECOMES the task result an agent trusts, so completing another
-        // app's deferral is forging a fill. Published repeatedly across the window so that
-        // frames keep landing after the deferral is registered — otherwise a pass would only
-        // prove the frames were early, not that they were refused.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline)
-        {
-            impostor.CompleteTask("ORD-1", Filled, claimedAppId: app.AppId);
-            Assert.Equal(McpTaskStatus.Working, (await client.GetTaskAsync(created.TaskId)).Status);
-            await Task.Delay(50);
-        }
-
-        // And the task was genuinely completable all along — otherwise "still working" would be
-        // evidence of a broken deferral path rather than of a refused forgery.
-        await McpHarness.WaitUntilAsync(async () =>
-        {
-            app.CompleteTask("ORD-1", Filled);
-            return (await client.GetTaskAsync(created.TaskId)).Status == McpTaskStatus.Completed;
-        }, "the desk's own completion to settle the task");
-    }
-
-    [Fact]
-    public async Task A_cancelled_task_stays_cancelled_when_a_late_completion_arrives()
-    {
-        using var host = BridgeHost.Create(McpHarness.Settings());
-        var ran = new DispatchLog();
-        await using var app = await DeferringDeskAsync(host, ran);
-        await using var client = await McpHarness.ConnectClientAsync(host);
-
-        var created = await client.CallToolAsTaskAsync(
-            Registrations.CreateOrderTool, OrderArgs(), new McpTaskMetadata { TimeToLive = TimeSpan.FromMinutes(5) });
-        // Cancel only once the desk has actually been raised. The task body runs on a background
-        // pump the client cannot see; on a two-core runner a cancel issued straight after
-        // CallToolAsTaskAsync can trip the token before the raise ever left the bridge, and
-        // then every "late completion" below is dropped for want of a deferral — a pass that
-        // proves nothing. Waiting on the raise makes the completions genuinely late.
-        await BridgeHost.WaitUntilAsync(() => ran.Trader >= 1, "the desk to receive the raise");
-        var cancelled = await client.CancelTaskAsync(created.TaskId);
-        Assert.Equal(McpTaskStatus.Cancelled, cancelled.Status);
-
-        // The human at the desk knows nothing about tasks/cancel and may still press Approve.
-        // Their decision lands in the blotter, as it always did — but it must not resurrect a
-        // task the agent already withdrew, or the agent's own record of what it did becomes a lie.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-        while (DateTime.UtcNow < deadline)
-        {
-            app.CompleteTask("ORD-1", Filled);
-            Assert.Equal(McpTaskStatus.Cancelled, (await client.GetTaskAsync(created.TaskId)).Status);
-            await Task.Delay(50);
-        }
     }
 
     // ---- sampling --------------------------------------------------------------

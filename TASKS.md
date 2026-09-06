@@ -1525,15 +1525,15 @@ the batch that builds it.
 
 ## Stage 6: MCP 2026-07-28 adoption (opened 2026-09-06)
 
-**Where we stand.** The bridge implements 2025-11-25 on SDK 1.4.1. The 2026-07-28
-revision is final (vendored, 44 files, blob-SHA verified) and the C# SDK is stable at
-2.2.0, whose `HttpServerSessionMode.StatefulForInitializeClients` "tracks a long-lived
-session for clients that use the `initialize` handshake and serves clients using the
-`2026-07-28` or later protocol revision statelessly on the same endpoint". Claude Code's
-v2 runtime asks HTTP servers for 2026-07-28 and falls back to `initialize` otherwise, so
-nothing is broken today — the exposure is a superseded SDK and a demo whose headline
-features (sampling, the logging channel, session-scoped subscriptions) are Deprecated or
-reshaped in the revision the clients are moving to.
+**Where we stand.** The bridge runs on SDK 2.2.0 and serves both eras on one endpoint
+(Phase 1 done 2026-09-06): a 2025-11-25 `initialize` client gets a session, a 2026-07-28
+client is served statelessly per request — `HttpServerSessionMode.StatefulForInitializeClients`
+"tracks a long-lived session for clients that use the `initialize` handshake and serves
+clients using the `2026-07-28` or later protocol revision statelessly on the same
+endpoint". The 2026-07-28 revision is vendored (44 files, blob-SHA verified). What a
+modern client still cannot get is Phase 2: change notifications and resource updates
+(`subscriptions/listen`), a per-request log level, and trace context in; sampling and the
+logging channel are Deprecated and served to sessions only.
 
 **Rules for this stage.** TDD: the assembled-host MCP suite goes red before any
 production code moves, and `Mcp.Server` / `Mcp.Core` / `Platform.Core` change only behind
@@ -1568,32 +1568,66 @@ live e2e; implementation agents run unit suites only.
   capable client), readiness session count. Mutation-checked where a guard is asserted.
 
 ### Phase 1 — SDK 2.2.0, hybrid mode, one handler shape
-- [ ] **Tag `v0.8-mcp-2025-11-25`** — the last complete single-revision state — before
-  the upgrade commit (the single-revision policy's tag-then-migrate rule).
-- [ ] **Upgrade** `ModelContextProtocol.AspNetCore` 1.4.1 → 2.2.0 and add
+- [x] **Tag `v0.11-mcp-2025-11-25`** on `931087b` — the last complete single-revision
+  state, tagged before the upgrade commit (the single-revision policy's tag-then-migrate
+  rule).
+- [x] **Upgrade** (2026-09-06) `ModelContextProtocol.AspNetCore` 1.4.1 → 2.2.0 plus
   `ModelContextProtocol.Extensions.Tasks` 2.2.0; `SessionMode =
-  StatefulForInitializeClients`. The Phase 0 suite must stay green for a client pinned to
-  2025-11-25 with **no test changes** beyond the client package version; a second client
-  configuration on 2026-07-28 is added and its expected differences are asserted, not
-  skipped.
-- [ ] **Elicitation as MRTR**, one handler shape for both eras: the gate answers from
-  the retry's `inputResponses` when present, otherwise raises a neutral *input required*
-  signal that the Server converts to `InputRequiredException`; the SDK's backward-
-  compatibility resolver serves 2025-11-25 sessions from the same code. No `requestState`
-  (the retry re-resolves; the picked id is validated against live candidates). Design
-  note in ARCHITECTURE "Elicitation" is already written to this shape.
-- [ ] **Tasks on `Extensions.Tasks`**: `McpTaskStoreAdapter` re-targeted to the 2.x
-  `IMcpTaskStore` (`CreateTaskAsync` / `GetTaskAsync` / `SetCompletedAsync` /
-  `SetFailedAsync` / `SetCancelledAsync`); `tasks/result` and `tasks/list` gone,
-  `tasks/get` polling; `Bridge:TaskRetentionMs` → `ttlMs`; `McpTaskExecutor` keeps
-  driving the lifecycle for the dynamic surface. `ITaskStore` (Core) unchanged.
-- [ ] **Result plumbing the revision requires**: `resultType` on every result;
-  `ttlMs`/`cacheScope` on `tools/list`, `resources/list`, `resources/read`,
-  `resources/templates/list` (`ttlMs: 0` + `listChanged: true` — "A server **MAY**
-  advertise `listChanged: true` **and** provide `ttlMs`"); deterministic `tools/list`
-  order; the SEP-2106 `structuredContent` rule decided per era at `McpSurfaceMap`.
-- [ ] **Live e2e** against Claude Code v2 (2026-07-28 path) and a pinned 2025-11-25
-  client, both topologies; `docs/USING-WITH-CLAUDE.md` and SPEC-COVERAGE updated.
+  StatefulForInitializeClients`. Test-first: the Phase 0 suite on the 2.2.0 client pinned
+  to 2025-11-25 went red on exactly the three task tests (no tasks bridge exists for
+  sessions), green on the other 22 with no assertion changes; the three moved to the new
+  2026-07-28 configuration (`McpModernEraTests`, 20 tests, 1 skipped as the Phase 2 red
+  test). 523 xunit; six single-core runs clean; seven guards mutation-checked. A
+  2026-07-28 request runs `RunSessionHandler` per request with no session id and is
+  kept out of the session registry, the log forwarder and the coordinator (`/readyz`
+  `mcpSessions` counts sessions only).
+- [x] **Elicitation as MRTR** (2026-09-06), one handler shape for both eras: the gate
+  answers from the retry's `inputResponses` when present, otherwise raises the neutral
+  `InteractionRequiredException` (Platform.Core) that the call handler converts to the
+  SDK's `InputRequiredException`; the SDK's backward-compatibility resolver serves
+  2025-11-25 sessions from the same code. The capability is read from the session for
+  `initialize` clients and from `_meta` client capabilities per request otherwise
+  (`ClientCapabilities` is null for a 2026-07-28 request). **`requestState` is used**,
+  contrary to the first draft of this item: a retry carries only the round it answers, so
+  the answers gathered so far ride as plain-JSON state or a pick-then-consent call loops to
+  the SDK's ten-round limit (measured). The picked id is never trusted from state — it is
+  re-resolved against live candidates. The two-round flow (pick a closed desk → launch
+  consent) is pinned in both eras (`Picking_a_closed_desk_…` in `McpModernEraTests` and
+  `McpInteractionTests`, the test playing kernel by seeding `ILaunchDirectory`) and
+  mutation-checked: dropping the carried state fails both.
+- [x] **Review-driven fixes** (2026-09-06, reviewer pass over the diff): a `tasks/get` poll
+  racing `tasks/update` could enumerate the pending-question set while it was pruned —
+  one gate now guards the whole set; `ITaskStore.TokenFor` and the store's cancellation
+  sources deleted (the SDK signals the handler's token; the store's contract is "never
+  resurrect a settled task", which is what the suite proves); the inner provider order
+  made ordinal like the outer; a session registry entry with no session id now throws
+  rather than minting a phantom; a fabricated 2025-11-25-era quotation in a modern test
+  replaced by the extension page's sentence.
+- [x] **Tasks on `Extensions.Tasks`** (2026-09-06): the SDK's extension augments the
+  dynamic call handler itself ("implemented as an alternate-result call-tool filter"), so
+  `McpTaskExecutor` is gone; `McpTaskStoreAdapter` fronts the unchanged Core `ITaskStore`
+  through the 2.x `IMcpTaskStore`; opt-in is `_meta` client capabilities
+  `extensions["io.modelcontextprotocol/tasks"]` per request. No compatibility bridge: a
+  2025-11-25 client's task-augmented call is an ordinary call and gets the immediate
+  `PENDING_APPROVAL` synchronously. The handle carries `ttlMs` (= `Bridge:TaskRetentionMs`)
+  and `pollIntervalMs` (new `Bridge:TaskPollIntervalMs`, default 1000, on `/readyz`) —
+  the latter added test-first after the live run showed a handle without one.
+- [x] **Result plumbing the revision requires** (2026-09-06): `ttlMs: 0` + `cacheScope`
+  on `tools/list`, `resources/list`, `resources/templates/list` (`public`) and
+  `resources/read` (`private`) — "A server **MAY** advertise `listChanged: true` **and**
+  provide `ttlMs`"; `tools/list` sorted ordinally; the SEP-2106 `structuredContent` rule
+  decided per era at `McpSurfaceMap.ToStructuredContent`; `resultType` is the SDK's.
+- [x] **Live e2e, app-direct** (2026-09-06, orchestrator): a C# SDK 2.2.0 client on
+  2026-07-28 (no session) — tools/list, `get-fx-quote`, schema refusal, `resources/read`,
+  a task-augmented `create-fx-order` polled through `tasks/get` to `FILLED` after Approve
+  on the real desk (fill visible in the desk's blotter), and an ambiguous order resolved
+  by `input_required` → pick → retry; a TS SDK 1.20 client on 2025-11-25 (session) —
+  list, quote, synchronous `PENDING_APPROVAL` with resource link, `fx://blotter`
+  subscribe → `resources/updated` on approval, and the same ambiguous order resolved by
+  `elicitation/create`. Both eras on one running bridge.
+- [ ] **Live e2e, kernel topology** — the launch-consent path is the one flow that needs
+  two MRTR rounds (pick, then consent); run it against the kernel bridge with both
+  clients before Phase 2 starts. Also run once against Claude Code's v2 runtime itself.
 
 ### Phase 2 — the modern era served properly
 - [ ] **`subscriptions/listen`** for `resources/updated` and the listChanged family to
@@ -1603,6 +1637,12 @@ live e2e; implementation agents run unit suites only.
 - [ ] **Per-request log level** (`io.modelcontextprotocol/logLevel` in `_meta`) as a
   request-scoped lens over `SessionLogRouter`; `logging/setLevel` remains session-only.
   Both labelled by revision.
+- [ ] **The presenter driver on the TypeScript SDK 2.x.** `scripts/present.mjs` runs on
+  `@modelcontextprotocol/sdk` 1.x, i.e. a 2025-11-25 session, so its act 4 can no longer
+  opt into tasks — it shows the synchronous `PENDING_APPROVAL` and says why. Upgrade the
+  driver (the only in-repo consumer of that package) to 2.x so act 4 drives the real task
+  and act 5's elicitation rides MRTR; `docs/demo/PRESENTER.md` act 4 then loses its
+  "needs a 2026-07-28 client" caveat.
 - [ ] **Trace context in**: read `traceparent`/`tracestate` from `_meta` (SEP-414) into
   the `mcpbridge.mcp.tool_call` span — the client half of the propagation gap
   `docs/PRODUCTION-READINESS.md` records.

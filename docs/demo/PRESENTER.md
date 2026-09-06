@@ -148,24 +148,30 @@ audience just learned — so the *only* new idea on screen is the task, not the 
 - **Say.** "Same order, but task-augmented. It returns a task id *immediately* —
   `PENDING_APPROVAL` isn't the answer, the task is. The real result only exists after a human
   clicks, maybe minutes later, so a task-aware client polls for it instead of guessing."
+- **Needs a 2026-07-28 client.** Tasks are the `io.modelcontextprotocol/tasks` extension,
+  declared per request in `_meta` — only a client speaking the 2026-07-28 revision can opt
+  in (Claude Code's v2 runtime, MCP Inspector on SDK 2.x, any C#/TS SDK 2.x client). A
+  client that opened with the `initialize` handshake gets the plain synchronous
+  `PENDING_APPROVAL` instead, by design. **`npm run present` is such a client** (TS SDK 1.x):
+  its act 4 shows the synchronous answer and says so; drive this act from a 2.x client.
 - **Do.**
-  1. Make the call task-augmented — Inspector's task toggle, or over raw JSON-RPC add
-     `"task": { "ttl": 300000 }` to the `tools/call` params:
+  1. Make the call task-augmented — Inspector's task toggle, or a client's
+     `callToolAsTask` — for
      `create-fx-order` `{ "pair": "GBPUSD", "side": "SELL", "notional": 3000000, "targetAppId": "fx-trader" }`.
   2. On **Desk 7** click **Approve ▸ Fill** (or **Reject**).
-  3. `tasks/get { taskId }` → watch `working` → `completed`; then `tasks/result { taskId }`.
-- **See.** The immediate reply is a `CreateTaskResult` — a `task { taskId, status: "working" }`,
-  no tool result. After the click, `tasks/get` shows `completed`, and `tasks/result` returns
-  the real `CallToolResult` `{ orderId, status: "FILLED", rate, … }`.
+  3. `tasks/get { taskId }` → watch `working` → `completed`, whose `result` is the real
+     `CallToolResult`.
+- **See.** The immediate reply is a task — `{ taskId, status: "working", ttlMs,
+  pollIntervalMs }`, no tool result. After the click, `tasks/get` shows `completed` and
+  carries the real `CallToolResult` `{ orderId, status: "FILLED", rate, … }`.
 - **If it goes sideways.**
   - Task never leaves `working` → you didn't click, or the approval window lapsed (it settles
     `failed` with "no decision arrived"). Click, or re-run.
-  - Got a plain `PENDING_APPROVAL` result, not a task → the task field didn't ride; check the
-    client actually sent `task`. (Driver: uses a raw `tools/call` with `task` so the
-    output-schema validator doesn't reject the task-shaped reply; polls `tasks/get`, then
-    fetches `tasks/result`.)
-  - **Note the two clocks:** the task `ttl` (300s) is not the approval window
-    (`TaskApprovalTimeoutMs`). Don't dawdle past the approval window even if the ttl is long.
+  - Got a plain `PENDING_APPROVAL` result, not a task → the client is on 2025-11-25 (it opened
+    with `initialize`), so it could not declare the extension. Use a 2026-07-28 client.
+  - **Note the two clocks:** the task `ttlMs` (= the bridge's retention window) is not the
+    approval window (`TaskApprovalTimeoutMs`). Don't dawdle past the approval window even if
+    the ttl is long.
 
 ### Act 5 — Ask the human mid-call: pick, then launch consent · ~2.5 min
 

@@ -432,47 +432,53 @@ no `progressToken` still sees the hop story as `notifications/message`.
 
 ## Elicitation inside a tool call (ambiguity pick + launch consent)
 
-What to notice: the human decision happens **mid-call** — the elicitation is a
-bridge→client request riding the *same* MCP session, inside the one `tools/call`,
-and the call simply waits for the human. It is **capability-gated**: a client that
-did not declare `elicitation` at initialize never sees a dialog — the bridge takes
-the historical paths instead (fail-fast with candidates; automatic launch). And the
-app-invocation deadline only starts **after** the elicitation resolves, so human
-think-time can never time the app out.
+What to notice: the human decision happens **mid-call**, but the server never waits on the
+human — it **abandons the attempt and asks the client to come back**. Under Multi
+Round-Trip Requests (SEP-2322) the handler answers `resultType: "input_required"` and "Clients
+respond with `inputResponses` on a retry of the original request". Each retry is an
+independent request, so every answer already collected rides the opaque `requestState` the
+client must echo back — without it, round three would ask for the pick all over again. It
+is still **capability-gated**: a client that did not declare `elicitation` never sees a
+dialog, and no round trip is spent. And the app-invocation deadline starts only on the
+final attempt, after the answers are in hand, so human think-time can never time the app out.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as Human (client UI)
-    participant MCP as MCP client
+    participant MCP as MCP client (2026-07-28)
     participant B as Bridge (.NET)
     participant S as fx-sales (not running)
 
     MCP->>B: tools/call create-fx-order {pair, side, notional} — no targetAppId
-    Note over B: several candidates (fx-trader live, fx-sales launchable)<br/>client declared elicitation → ask, don't fail
-    B->>MCP: elicitation/create {message, requestedSchema:<br/>single-select "target" — titled enum of candidates}
+    Note over B: several candidates (fx-trader live, fx-sales launchable)<br/>client declared elicitation in _meta → ask, don't fail
+    B-->>MCP: input_required {inputRequests:{pick: ElicitRequest — titled<br/>single-select "target"}, requestState:{}}
     MCP->>U: pick dialog: "fx-trader (running)" /<br/>"fx-sales (not running — will be launched)"
     U-->>MCP: picks fx-sales
-    MCP-->>B: ElicitResult {action: accept, content: {target: fx-sales}}
-    Note over B: proceed as if targetAppId=fx-sales had been passed;<br/>resolved target is launchable-but-closed → second gate
-    B->>MCP: elicitation/create {"'fx-sales' isn't running. Launch it…?"}
+    MCP->>B: tools/call (RETRY) {same args, inputResponses:{pick: accept<br/>{target: fx-sales}}, requestState echoed}
+    Note over B: gate answers the pick from inputResponses;<br/>id re-resolved against LIVE candidates, never trusted<br/>→ launchable-but-closed → second question
+    B-->>MCP: input_required {inputRequests:{confirm: "'fx-sales' isn't<br/>running. Launch it…?"}, requestState:{pick}}
     MCP->>U: confirm dialog (accept / decline)
     U-->>MCP: accept
-    MCP-->>B: ElicitResult {action: accept}
-    Note over B: NOW validate args + start the invocation deadline —<br/>think-time was spent before the clock, not against it
+    MCP->>B: tools/call (RETRY) {inputResponses:{confirm: accept},<br/>requestState:{pick} echoed back}
+    Note over B: both answers in hand (state ∪ this round) →<br/>NOW start the invocation deadline (args were validated on the<br/>pick retry, before any launch question could cost a dialog)
     B->>S: dispatch (launch-on-intent, kernel topology)
     S-->>B: response {status: QUOTED}
-    B-->>MCP: CallToolResult QUOTED — one call, two human decisions inside it
+    B-->>MCP: CallToolResult QUOTED — one logical call, two human decisions inside it
 ```
+
+A **2025-11-25 session** reaches the same code and sees the old wire: the SDK's
+backward-compatibility resolver turns each input request into a real
+`elicitation/create` round trip and re-runs the handler, so that client experiences a
+server→client callback and never learns MRTR exists. One gate implementation, both eras.
 
 Decline at either dialog returns a clean structured error (`isError: true`, "the
 user declined …") and **nothing dispatches** — no intent raised, no window opened.
 A client with no elicitation capability skips both dialogs by construction: the
 ambiguous call fails fast listing candidates (retry with `targetAppId`), and a
-targeted launchable call launches automatically, exactly the pre-elicitation
-behaviour. The seam carrying this is `IInteractionGate` (Core) →
-`McpElicitationGate` (Server) — see ARCHITECTURE "Elicitation: ambiguity and
-launch consent".
+targeted launchable call launches automatically. The seam carrying this is
+`IInteractionGate` + `InteractionRequiredException` (Core) → `McpElicitationGate`
+(Server) — see ARCHITECTURE "Elicitation: ambiguity and launch consent".
 
 ## Deferred results (durable approval as an MCP task)
 
@@ -484,30 +490,40 @@ shape the model allows). So the terminal result travels a **separate** best-effo
 The two clocks are independent: the raise deadline (seconds) bounds the ticket populating;
 the **approval window** (minutes, `TaskApprovalTimeoutMs`) bounds the human deciding, and
 starts only after `PENDING_APPROVAL` comes back. Whether any of this is visible turns
-entirely on one flag — did the client task-augment the call?
+entirely on one thing — did this request declare the tasks extension? Only a **2026-07-28
+client** can: the opt-in lives in per-request `_meta`, so a 2025-11-25 session always takes
+the synchronous path below. And the task lifecycle itself is the SDK's — `WithTasks(store)`
+installs a filter that wraps even this fully dynamic handler, so the bridge's own code only
+decides the branch, never drives the task.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant MCP as MCP client (task-aware)
+    participant MCP as MCP client (2026-07-28)
     participant B as Bridge (.NET)
     participant App as fx-trader
     participant U as Human (trader)
 
-    MCP->>B: tools/call create-fx-order {…, task:{ttl}}
-    Note over B: task-augmented → create task, run the call in the background
-    B-->>MCP: CreateTaskResult {taskId, status: working}
+    MCP->>B: tools/call create-fx-order {…, _meta.clientCapabilities.extensions:<br/>{"io.modelcontextprotocol/tasks": {}}}
+    Note over B: SDK tasks filter → create task, run the handler in the background;<br/>tasks/cancel settles the store (never resurrected) and signals the handler's token
+    B-->>MCP: CreateTaskResult {resultType: "task", taskId, status: working, ttlMs}
     B->>App: raise CreateFxOrder [request, raise deadline]
     Note over App: ticket populates; handler returns a deferredResult<br/>{deferralId: orderId, immediate: PENDING_APPROVAL, links:[fx://blotter]}
     App-->>B: response {platform.deferredResult} (raise correlation settles)
-    Note over B: task-augmented → register deferral appId:orderId,<br/>await it under the APPROVAL WINDOW (not the raise deadline)
-    MCP->>B: tasks/get {taskId} → working  (poll, optional)
+    Note over B: extension declared → register deferral appId:orderId,<br/>await it under the APPROVAL WINDOW (not the raise deadline)
+    MCP->>B: tasks/get {taskId} → working  (poll, pollIntervalMs)
     U-->>App: clicks Approve ▸ Fill (minutes later)
     App-->>B: task.complete {appId, deferralId: orderId, result: FILLED} [publish, control]
-    Note over B: resolve the waiting deferral → validate terminal vs outputSchema<br/>→ store task Completed
-    MCP->>B: tasks/result {taskId}
-    B-->>MCP: CallToolResult {status: FILLED, rate, …} — the TRUE outcome
+    Note over B: resolve the waiting deferral → validate terminal vs outputSchema<br/>→ the handler's CallToolResult becomes the task's result (Completed)
+    MCP->>B: tasks/get {taskId}
+    B-->>MCP: completed, result: CallToolResult {status: FILLED, rate, …} — the TRUE outcome
 ```
+
+There is no blocking retrieval: SEP-2663 "replaces the blocking `tasks/result` method with
+polling via `tasks/get`" and "removes `tasks/list`". The terminal `result` is the whole
+`CallToolResult` — "the `result` field contains what the original request would have
+returned synchronously" — so it went through the same `outputSchema` validation and the same
+structured/text rendering as a synchronous answer.
 
 Two off-nominal paths the diagram implies:
 
@@ -515,16 +531,18 @@ Two off-nominal paths the diagram implies:
   fails; the task settles **failed** ("no decision arrived…"). Same for **Reject** — the
   desk sends `task.complete` with `status: REJECTED`, a perfectly good terminal result.
 - **Bridge restart loses pending tasks (documented bound).** Task state and the awaiting
-  delegates are in-memory. A bridge restart drops them: `tasks/get` for a lost task returns
-  "task not found", and a `task.complete` that arrives while the bridge is down (or after
+  delegates are in-memory. A bridge restart drops them: the store no longer knows the task,
+  so `tasks/get` for it is a not-found, and a `task.complete` that arrives while the bridge is down (or after
   restart) finds no waiting deferral and is dropped. This is the deliberate limit the
   `ITaskStore` seam exists to let a durable implementation remove; the best-effort
   `task.complete` frame would gain ack/resend in production (see ARCHITECTURE).
 
-**Non-task-augmented callers take none of this path.** Without the `task` field the bridge
-returns the deferredResult's `immediate` value (`PENDING_APPROVAL`) and its `fx://blotter`
-link synchronously — byte-for-byte the pre-tasks behaviour — and the human's decision
-surfaces only in the blotter. The deferral is never registered. In kernel topology the
+**Callers that did not declare the extension take none of this path** — including every
+2025-11-25 session, which has no per-request `_meta` to declare it in. The bridge returns
+the deferredResult's `immediate` value (`PENDING_APPROVAL`) and its `fx://blotter` link
+synchronously, and the human's decision surfaces only in the blotter. The deferral is never
+registered, and a task handle is never handed out unsolicited even though SEP-2663 permits
+it. In kernel topology the
 kernel forwards the `task.complete` frame onto the bridge link after the same
 anti-spoof identity check as registration (an app may only complete its own
 deferrals); the bridge correlates it, the kernel never does.

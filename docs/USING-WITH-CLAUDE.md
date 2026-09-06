@@ -22,18 +22,40 @@ The desk exposes a few capabilities to Claude:
 - **Create an order** — Claude populates the order ticket on your desk with an amber
   *agent request* banner. It does **not** trade. The order sits at
   `PENDING_APPROVAL` until *you* click **Approve ▸ Fill**.
-- **Watch the blotter** — a live trade blotter Claude can subscribe to and read, so it
-  can tell you the moment your order fills.
+- **Watch the blotter** — a live trade blotter Claude can read, so it can tell you when
+  your order fills. Older clients get pushed the changes as they happen; current clients
+  re-read it (see below).
 - **Look up one order** — Claude can autocomplete an order id (from the live blotter) and
   read that single order's detail via the `fx://orders/{orderId}` template — handy for "what
   happened to ORD-…?" without scanning the whole blotter.
 - **A desk-side assistant button** — the desk's **Summarise blotter ▸** button works the
   other way round: the *desk* asks the connected agent's AI to summarise the blotter for
-  you. It needs a client that supports MCP *sampling* (MCP Inspector does; Claude
-  clients historically don't) — otherwise the desk shows a plain "not supported by the
-  connected client" note.
+  you. It needs an older client that supports MCP *sampling* (MCP Inspector does; Claude
+  clients don't) — otherwise the desk shows a plain "not supported by the connected
+  client" note. See [Not everything reaches every client](#not-everything-reaches-every-client).
 
 The desk is a real window you are looking at. Claude drives it; you supervise it.
+
+### Not everything reaches every client
+
+The bridge speaks two versions of MCP at once, and which one your client uses changes a
+few of the extras above. You do not have to configure anything — the client picks — but it
+explains why a colleague's setup might show something yours doesn't.
+
+**Claude Code and other current clients** speak the newer version (2026-07-28). They get
+everything in the walkthrough below, plus the **task** path for orders (below) — the one
+that hands back the real fill instead of making Claude watch the blotter. What they don't
+get, yet: live push updates from the blotter (they re-read it instead), the behind-the-scenes
+activity log, and the desk's **Summarise blotter ▸** button.
+
+**MCP Inspector and older clients** speak the previous version (2025-11-25) and hold a
+session, so they get the opposite trade: live blotter push, the activity log, and the
+**Summarise blotter ▸** button — but *not* the task path, so an order there comes back as
+`PENDING_APPROVAL` and the fill is watched for in the blotter.
+
+**Both** get quotes, orders, reading the blotter, order lookup, and being asked to pick a
+desk or consent to a launch. And in every case the human gate is identical: **you** approve
+on the desk, and nothing fills until you do.
 
 ---
 
@@ -118,11 +140,11 @@ reports:
 
 **This is the point:** nothing has traded. The order is parked on your ticket. Along
 with the status, the desk handed Claude a **link to the blotter** (`fx://blotter`), so
-Claude subscribes to it to watch for the outcome.
+Claude watches it for the outcome — pushed as it happens on an older client, re-read on a
+current one.
 
 Now **you** look at the desk and click **Approve ▸ Fill** (or **Reject**). The moment
-you approve, the trade books into the blotter with an **AGENT** badge. Claude's blotter
-subscription lights up:
+you approve, the trade books into the blotter with an **AGENT** badge, and Claude sees it:
 
 > **Claude:** Done — **ORD-…** filled: BUY 5,000,000 EURUSD @ 1.0846, now showing in
 > the blotter with an AGENT badge.
@@ -133,14 +155,16 @@ crossed the approval line; it just did the legwork on either side of it.
 ### If your client speaks MCP tasks, it gets the outcome directly
 
 The walkthrough above works with any client: the ticket returns `PENDING_APPROVAL` and
-Claude watches the blotter for the fill. But a client that supports **MCP tasks** (MCP
-Inspector, for one) can do better — it can turn the order into a *task* whose result is the
-real outcome. Then the order call comes back immediately as a task, and after you click
-**Approve ▸ Fill** the client retrieves the true `FILLED` (or `REJECTED`) result from the
-task — no blotter-watching guesswork, the desk hands back the exact terminal result. Either
-way the human gate is unchanged: **you** still approve on the desk, and nothing fills until
-you do. A client that doesn't speak tasks simply keeps watching the blotter, exactly as
-above.
+Claude watches the blotter for the fill. A client on the **newer MCP version** — Claude
+Code among them — can do better. It turns the order into a *task*: the call comes back
+immediately with a task handle rather than a status, and after you click **Approve ▸ Fill**
+the client asks the task for its result and gets the true `FILLED` (or `REJECTED`) —
+no blotter-watching guesswork, the desk hands back the exact terminal outcome. It has to
+ask for a task; the bridge never turns an order into one uninvited.
+
+Older clients (MCP Inspector) can't ask, so they keep watching the blotter, exactly as
+above. Either way the human gate is unchanged: **you** still approve on the desk, and
+nothing fills until you do.
 
 ---
 
@@ -154,11 +178,12 @@ off two extra tricks.
   `fx-sales`. The sales desk **auto-quotes**: instead of `PENDING_APPROVAL` you get
   `QUOTED` immediately (no approval loop — sales just prices it), plus a link to the
   sales desk's own RFQ log (`fx://sales/rfqs`).
-  If neither you nor Claude names a desk, what happens depends on the client: clients
-  that support MCP **elicitation** (MCP Inspector does) pop a small **pick dialog** —
-  "fx-trader (running)" / "fx-sales (not running — will be launched)" — and the call
-  proceeds with your choice; clients that don't get an error listing the candidate
-  desks, and Claude simply retries with `targetAppId` set.
+  If neither you nor Claude names a desk, what happens depends on the client: any client
+  that supports MCP **elicitation** — on either MCP version, MCP Inspector and Claude Code
+  alike — pops a small **pick dialog**: "fx-trader (running)" / "fx-sales (not running —
+  will be launched)", and the call proceeds with your choice. Clients that don't support it
+  get an error listing the candidate desks, and Claude simply retries with `targetAppId`
+  set.
 - **Launch-on-intent.** If the sales desk **isn't open**, the platform can *open it for
   you* when Claude targets it. On an elicitation-capable client you're **asked first**
   ("fx-sales isn't running — launch it?"); decline and nothing opens. Elsewhere the
@@ -175,11 +200,12 @@ it on demand.
   it runs — *"launching fx-sales… waiting for it to register… raising the order…"* —
   so a multi-second call isn't a silent wait. It's advisory narration: the result is the
   same with or without it.
-- **A behind-the-scenes activity log.** Clients that support MCP logging can turn it on
-  (`logging/setLevel`) and see the desk's lifecycle as it happens: apps registering,
-  tool calls dispatched and completed with timings, a desk being launched, a desk
-  dropping off. It's the same hop story, told as log lines — handy when a call behaves
-  unexpectedly and you want to see where it went.
+- **A behind-the-scenes activity log.** Clients on the previous MCP version (MCP
+  Inspector) can turn logging on and see the desk's lifecycle as it happens: apps
+  registering, tool calls dispatched and completed with timings, a desk being launched, a
+  desk dropping off. It's the same hop story, told as log lines — handy when a call behaves
+  unexpectedly and you want to see where it went. Current clients don't get this channel;
+  the newer MCP version replaced it, and the bridge hasn't rebuilt it yet.
 
 ---
 
