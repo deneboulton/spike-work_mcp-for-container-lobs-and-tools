@@ -4,8 +4,121 @@ FLOWS.md answers *"what happens when X is called"* one feature at a time. These 
 questions a sequence diagram cannot: which component owns which vocabulary, and where one
 vocabulary becomes another.
 
-> Diagrams 1 (the whole system, all pieces) and 3 (request/response through library internals)
-> are still to come — see TASKS.md "Architecture diagrams".
+Three diagrams, each checked against the code rather than drawn from memory — the same discipline
+as the spec-fidelity rule, since a diagram asserting a call path that does not exist is the same
+class of error. Every box names the source that owns it.
+
+1. [The whole system](#diagram-1--the-whole-system-every-process-every-library-every-boundary) —
+   processes, libraries, the concern each owns, and which boundary each arrow crosses.
+2. [How FDC3 concerns are mapped inside the container](#diagram-2--how-fdc3-concerns-are-mapped-inside-the-container)
+   — three vocabularies and the four places one becomes another.
+3. [A request through the library internals](#diagram-3--a-request-through-the-library-internals)
+   — an MCP `tools/call` and an FDC3 `raiseIntent`, below component level, with the return legs
+   and every place validation or error mapping happens.
+
+## Diagram 1 — the whole system: every process, every library, every boundary
+
+The production shape is the **kernel topology** (`--Bridge:Topology=kernel`): the kernel window is
+the registration authority and the only entry point for the satellite, the Interop Router owns
+delivery, and the .NET host is a satellite behind validated ingress. The app-direct topology
+(FLOWS.md, "The two topologies") is the same libraries with the kernel and router windows removed
+and `DirectInvocationDispatcher` in place of `KernelIngressDispatcher`; apps cannot tell which one
+they are in.
+
+```mermaid
+flowchart TB
+    subgraph outside["Outside the container's fabric — never a participant in it"]
+        mcp["MCP client<br/>(an agent's host)"]
+        agent["External FDC3 Desktop Agent<br/>e.g. @demo/fdc3-agent"]
+    end
+
+    subgraph host[".NET host — one process, Platform.Server (composition root: Kestrel, Serilog, health, transport choice)"]
+        direction TB
+        subgraph fronts["Front ends — each an IProtocolSurface (Platform.Hosting); they never see each other"]
+            mcpsrv["Mcp.Server<br/>/mcp · SDK-to-wire map · sessions · tasks<br/>elicitation gate · sampling broker · log forwarding"]
+            fdc3srv["Fdc3.Server<br/>/fdc3 socket handler · /fdc3/validate<br/>idle sweep · IAgentChannelFactory"]
+        end
+        subgraph projections["Projections of one registry"]
+            mcpcore["Mcp.Core<br/>ToolCatalog · ResourceTemplateCatalog<br/>task store · session log routing"]
+            fdc3core["Fdc3.Core<br/>frame codec · AgentSessionRegistry + quotas<br/>schema catalogs · IntentCatalog · IntentRequestRouter<br/>PeerIntentBroker · ResultChannelRegistry · RemoteIntentGateway"]
+        end
+        core["Platform.Core — protocol-neutral<br/>CapabilityRegistry · LaunchDirectory · ProviderResolver<br/>IInvocationDispatcher · ControlPlane · Resource and Sampling coordinators<br/>BusConnection over IBusTransport · wire records"]
+        seat["The bridge's bus seat<br/>LocalHubTransport → the /bus WebSocket hub (dev)<br/>OpenFinTransport → the OpenFin IAB (container)"]
+        mcpsrv --> mcpcore --> core
+        fdc3srv --> fdc3core --> core
+        core --> seat
+    end
+
+    subgraph container["OpenFin container — the interop fabric (a dev browser stands in for it)"]
+        direction TB
+        kernel["Kernel provider window (apps/platform-services)<br/>@platform/kernel: ControlPlane · KernelRegistry · IngressGate<br/>AppDirectory · LifecycleWatcher · KernelInteropBroker"]
+        router["Interop Router window (apps/platform-services)<br/>@platform/kernel: InteropRouterCore · AppLauncher<br/>NativeResourceBridge"]
+        subgraph apps["App windows — fx-trader, fx-sales, gallery"]
+            client["@platform/platform: connectPlatform, register*<br/>@platform/interop: PlatformBus, transports, FDC3-like router<br/>@demo/fx-contracts: shared zod schemas"]
+        end
+    end
+
+    registry[("app-registry.json<br/>(hosted)")]
+
+    mcp -- "streamable HTTP on /mcp (loopback)" --> mcpsrv
+    agent -- "WebSocket on /fdc3 (loopback), bridging frames" --> fdc3srv
+
+    seat <-. "platform bus envelopes: IAB inside the container, WebSocket to /bus in dev" .-> kernel
+    apps -- "platform/control: register, heartbeat, unregister" --> kernel
+    kernel -- "platform/kernel/bridge: forwarded registrations, kernel.registry" --> seat
+    seat -- "platform/kernel/ingress: kernel.ingress" --> kernel
+    kernel -- "platform/router/route" --> router
+    router -- "platform/kernel/query: kernel.query.handlers" --> kernel
+    router -- "platform/intents/… on the bus, or native fdc3.raiseIntent" --> apps
+    apps <-. "platform/channels/… data plane, direct, never via the kernel" .-> seat
+    kernel <-- "platform/fdc3/remote: fdc3.remote.*" --> seat
+    kernel -. fetch .-> registry
+    router -. fetch .-> registry
+
+    classDef outside fill:#d2992222,stroke:#d29922;
+    classDef neutral fill:#8b949e22,stroke:#8b949e;
+    classDef fdc3 fill:#1f6feb22,stroke:#1f6feb;
+    class mcp,agent outside;
+    class core,seat,mcpcore,mcpsrv neutral;
+    class fdc3core,fdc3srv,kernel,router,apps fdc3;
+```
+
+### What each box owns
+
+| Box | Source | Owns | Refuses to own |
+|---|---|---|---|
+| `Platform.Server` | `dotnet/src/Platform.Server` | composition only: Kestrel, Serilog, the transport choice, the `/bus` dev hub, `/healthz` and `/readyz`, mounting the surfaces | how either surface is built |
+| `Platform.Hosting` | `dotnet/src/Platform.Hosting` | the `IProtocolSurface` seam and the drain signal | everything else — one interface, one ASP.NET dependency |
+| `Mcp.Server` / `Fdc3.Server` | `dotnet/src/{Mcp,Fdc3}.Server` | the HTTP or socket edge, session lifecycle, SDK mapping | each other, by the assembly graph |
+| `Mcp.Core` / `Fdc3.Core` | `dotnet/src/{Mcp,Fdc3}.Core` | a **projection** of the one registry into that protocol's vocabulary, and that protocol's own validation and error mapping | the other's vocabulary — `Fdc3.Core` cannot reference `Mcp.Core` |
+| `Platform.Core` | `dotnet/src/Platform.Core` | what a bridge would need if neither protocol existed: registry with liveness, resolution (targeting, ambiguity, input schema), dispatch, the bus, the wire records | any protocol vocabulary; it cannot see the assemblies that hold them |
+| Kernel window | `packages/kernel` + `apps/platform-services` | registration authority, satellite ingress (validated by `IngressGate`), liveness queries, the container's Desktop Agent (`KernelInteropBroker`), the `fdc3.remote.*` leg | delivery — it forwards a validated invocation to the router and never calls an app |
+| Interop Router window | `packages/kernel` + `apps/platform-services` | delivery: bus `intent.raise` or native `fdc3.raiseIntent`, launch-on-intent, the native resource handover | registration — it asks the kernel who is live |
+| App windows | `apps/*` over `packages/platform` and `packages/interop` | their own capabilities, declared once and served on both planes | topology — the same code runs in both |
+
+### The boundaries, and why they are drawn as three kinds of line
+
+- **Solid arrows cross a process boundary over a loopback socket.** `/mcp` (HTTP), `/fdc3`
+  (WebSocket), and in dev `/bus` (WebSocket). Loopback is **not** an authorisation boundary — any
+  local process can reach these — which is why every one of them has a bulkhead of its own:
+  per-agent quotas and frame ceilings on `/fdc3`, origin admission before the upgrade, the
+  ingress gate on the kernel side.
+- **Dotted arrows are the platform bus.** Inside the container it is the OpenFin
+  Inter-Application Bus (one transport per window, the bridge on its own seat); in the dev browser
+  it is the same envelopes over the `/bus` hub. What rides it is only ever *our* envelope protocol
+  (`Envelope { v, id, kind, topic, correlationId?, source, ts, payload }`), never MCP and never
+  FDC3 — the rule "the satellite never speaks FDC3" is a statement about exactly these lines.
+- **Plain adjacency is in-process.** The .NET assemblies are one process with the arrow of
+  reference pointing one way; the TypeScript packages are libraries linked into each window. A
+  crash on one side of a solid line is a *liveness event* for the other (a dropped socket is the
+  strongest signal the bridge gets); on a dotted line it is a *registry event* (the kernel's
+  `LifecycleWatcher` turns a closed window into an unregister); in-process it is just a throw.
+
+**The one inward door.** Everything from the .NET side into the container lands on
+`platform/kernel/ingress`, is judged by the kernel's `IngressGate`, and is forwarded on
+`platform/router/route`. There is no arrow from the host to an app window. The data plane
+(`platform/channels/…`) is the deliberate exception: a resource stream is app ↔ bridge directly,
+because the kernel is a control plane and must not become a hop on every quote.
 
 ## Diagram 2 — how FDC3 concerns are mapped inside the container
 
@@ -117,3 +230,119 @@ bridging wire, and why its two-phase raise collapses into one response — see
 as an intent result over the native fabric, and the router bridges it onto the resource plane —
 the same T1 pattern (native FDC3 in the container, our envelopes outward) applied to streams
 instead of calls.
+
+## Diagram 3 — a request through the library internals
+
+FLOWS.md stops at component granularity (bridge → kernel → router → app). These two sequences go
+inside the libraries: which class takes each decision, where validation happens, and where an
+error is mapped into the caller's vocabulary. Both directions converge on the same three neutral
+steps in `Platform.Core` — resolve, dispatch, correlate — which is the whole point of the
+two-assembly split: the protocol projections differ, the machinery underneath does not.
+
+### 3a — an MCP `tools/call`, outside → in and back
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as MCP client
+    participant S as Mcp.Server<br/>McpSurfaceExtensions
+    participant T as Mcp.Core<br/>ToolCatalog
+    participant R as Platform.Core<br/>ProviderResolver
+    participant D as Platform.Core<br/>KernelIngressDispatcher
+    participant B as Platform.Core<br/>BusConnection
+    participant K as Kernel window<br/>ControlPlane + IngressGate
+    participant W as Router window<br/>InteropRouterCore
+    participant A as App window<br/>PlatformClient + handler
+
+    C->>S: tools/call {name, arguments, _meta.progressToken?}
+    S->>T: CallAsync(name, args, progress, gate)
+    T->>R: Resolve(name, args, targetAppId?)
+    Note over R: capability group → candidates<br/>NotFound · TargetNotFound · Ambiguous · Resolved<br/>Resolved ⇒ SchemaCheck.Validate(inputSchema)
+    alt Ambiguous and no targetAppId
+        T->>S: gate.PickCandidateAsync (elicitation, if the client supports it)
+        S-->>C: elicitation/create
+        C-->>S: pick
+        T->>R: Resolve(name, args, pickedId)
+    end
+    T->>D: DispatchAsync(ResolvedInvocation, progress)
+    D->>B: RequestAsync(platform/kernel/ingress, kernel.ingress {invocation}, timeout)
+    B->>K: Envelope kind=request (IAB or /bus)
+    Note over K: bind payload (malformed ⇒ ProtocolError)<br/>IngressGate.validate (⇒ Unauthorized)
+    K->>W: request platform/router/route: router.route {invocation}
+    Note over W: request-backed ⇒ bus.request(binding.topic)<br/>intent-backed ⇒ kernel.query.handlers on platform/kernel/query;<br/>none live ⇒ AppLauncher.launch, poll until live
+    W->>A: native fdc3.raiseIntent(intent, context, {appId})<br/>or request platform/intents/name: intent.raise
+    Note over A: zod-validate input (the one body both planes share)<br/>run the handler
+    A-->>W: result · progress frames · deferred envelope · toolResult{resourceLinks}
+    W-->>K: response on platform/replies/router
+    K-->>B: response on platform/replies/mcp-bridge<br/>(progress forwarded on the same correlation)
+    B-->>D: JsonElement
+    D-->>T: raw result
+    Note over T: SchemaCheck.Validate(outputSchema)<br/>deferred envelope ⇒ task + DeferredInvocationRegistry<br/>resourceLinks ⇒ resource_link content
+    T-->>S: ToolCallOutcome
+    S-->>C: CallToolResult (or a task, or isError with the mapped reason)
+```
+
+**Where the errors are mapped.** `ProviderResolver` decides the outcome class and `ToolCatalog`
+turns it into MCP terms: `NotFound`/`TargetNotFound`/`Ambiguous` become an `isError` result with the
+reason, invalid arguments become the first schema violations spliced into the error text (which is
+why `SchemaCheck` caps them at five — the reader is an LLM). A bus timeout or an `error` envelope
+from any hop surfaces as the invocation's failure with the hop's own code (`ProtocolError`,
+`Unauthorized`, the app's thrown `PlatformError`). Nothing below `Mcp.Core` knows what an MCP error
+looks like.
+
+### 3b — an FDC3 `raiseIntent` at a container app, outside → in and back
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as External agent
+    participant H as Fdc3.Server<br/>Fdc3SocketHandler
+    participant Reg as Fdc3.Core<br/>AgentSessionRegistry
+    participant Rt as Fdc3.Core<br/>IntentRequestRouter
+    participant Cat as Fdc3.Core<br/>IntentCatalog
+    participant R as Platform.Core<br/>ProviderResolver
+    participant D as Platform.Core<br/>IInvocationDispatcher
+    participant In as kernel → router → app<br/>(as in 3a, steps 8–15)
+    participant Ch as Fdc3.Core<br/>AgentSession pump + channel
+
+    G->>H: raiseIntentRequest (WebSocket text frame)
+    Note over H: accumulate to MaxFrameBytes + 1
+    H->>Reg: DeliverAsync(session, bytes)
+    Note over Reg: BridgingFrameCodec.Decode<br/>(not JSON / no type / too large ⇒ close 1002 or 1009)<br/>schema verdict: warn ⇒ InboundSchemaReporter, off the loop<br/>refuse ⇒ SchemaRefusals, on the loop
+    Note over Reg: state switch: Connecting ⇒ handshake only;<br/>Active ⇒ response → its waiter, request → router
+    Reg->>Rt: HandleAsync(session, frame)
+    Note over Rt: Quota.TryAdmit (⇒ ResolverUnavailable)<br/>Fdc3Json.TryBind (⇒ MalformedMessage)<br/>target = meta.destination.desktopAgent ?? payload.app.desktopAgent
+    alt target is another connected agent
+        Rt->>Rt: ContextSchemaCatalog.Validate, then PeerIntentBroker.ForwardRaiseAsync<br/>(meta.source augmented, meta.destination rebuilt)
+    else target is the container
+        Rt->>Cat: RaiseAsync(intent, context, app)
+        Note over Cat: gate 1 — ContextSchemaCatalog.Validate(context) (⇒ MalformedContext)<br/>strip context.type ⇒ the arguments an MCP call would carry
+        Cat->>R: Resolve(group, arguments, app.appId)
+        Note over R: gate 2 — the target's own registered inputSchema<br/>NotFound ⇒ NoAppsFound · TargetNotFound ⇒ TargetAppUnavailable
+        Note over Cat: running instance ⇒ EarlyResolution now, result later<br/>launchable ⇒ dispatch first, resolution read back
+        Cat->>D: DispatchAsync(ResolvedInvocation)
+        D->>In: kernel.ingress … intent.raise
+        In-->>D: result
+        D-->>Cat: JsonElement
+        Cat-->>Rt: RaiseOutcome.Accepted {EarlyResolution, result task}<br/>or RaiseOutcome.Failed {fdc3Error, detail}
+    end
+    Rt->>Ch: TrySend(raiseIntentResponse {intentResolution})  — phase 1
+    Rt->>Ch: TrySend(raiseIntentResultResponse {intentResult}) — phase 2<br/>channel arm ⇒ ResultChannelRegistry.BindHolder first
+    Note over Ch: bounded outbound queue (refusal ⇒ Degraded)<br/>one pump per session ⇒ WebSocketAgentChannel.SendAsync
+    Ch-->>G: the two frames, in order
+```
+
+**Where the errors are mapped.** Every refusal the bridge writes is a `bridgeErrorResponse` on the
+exchange's own response type with a literal from the closed FDC3 error union: the quota's
+`ResolverUnavailable`, the binder's `MalformedMessage`, the catalog's `NoAppsFound` /
+`TargetAppUnavailable` / `MalformedContext`, and — for a forwarded raise — the peer's own literal
+carried through by `PeerIntentBroker` (`ResponseToBridgeTimedOut`, `AgentDisconnected`, or what it
+answered). The human detail goes to the log; there is no conformant field for it. The one
+asymmetry with 3a: the neutral outcome `TargetNotFound` becomes `TargetAppUnavailable` here and an
+`isError` string there — same resolver, two vocabularies, mapped in the projection that owns each.
+
+**Where 3a and 3b are the same code.** Steps 3a-3/4 and 3b-8/9 are the one `ProviderResolver`;
+3a-6 and 3b-12 the one `IInvocationDispatcher`; everything from the kernel inward is identical
+bytes, because `IntentCatalog` strips the context's `type` so the arguments an app receives from
+an FDC3 raise are byte-identical to those from an MCP call. A test in either projection that
+exercises resolution is exercising the other's.

@@ -459,7 +459,9 @@ recorded with the why). Nothing here is a bug.
 
 This document explains *why* each of these is shaped as it is. For the inventory — what a component
 owns, refuses, deliberately does not own, and is known to lack — see
-[docs/CAPABILITIES.md](docs/CAPABILITIES.md), which is written to be searched rather than read.
+[docs/CAPABILITIES.md](docs/CAPABILITIES.md), which is written to be searched rather than read. For
+the whole system on one page, and a request followed through the library internals, see
+[docs/DIAGRAMS.md](docs/DIAGRAMS.md).
 
 | Path | What it is |
 |---|---|

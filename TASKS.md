@@ -1484,7 +1484,9 @@ nothing that shows the whole system at once — every process, every library, an
 concern each one owns — and nothing that goes below component level into how a request is
 actually handled as it crosses the libraries.
 
-- [ ] **Diagram 1 — the whole system, all pieces.** One diagram (plus supporting prose)
+- [x] **Diagram 1 — the whole system, all pieces.** (done 2026-09-06, [docs/DIAGRAMS.md](docs/DIAGRAMS.md):
+  processes, libraries, the concern each owns in a table, and three kinds of line for the three
+  kinds of boundary — loopback socket, platform bus, in-process.) One diagram (plus supporting prose)
   covering: **processes** (OpenFin container — kernel provider window, Interop Router, app
   windows; the .NET host; external MCP clients; and, once built, external FDC3 agents);
   **libraries on both sides** — .NET `Platform.Core` / `Mcp.Core` / `Platform.Server`, and
@@ -1511,7 +1513,10 @@ actually handled as it crosses the libraries.
   components own FDC3 vocabulary versus our envelope protocol, and exactly where the
   translation boundary sits — this is the visual answer to the standing "the satellite never
   speaks FDC3" rule and its directionality.
-- [ ] **Diagram 3 — request/response through library internals.** FLOWS.md's sequences stop
+- [x] **Diagram 3 — request/response through library internals.** (done 2026-09-06,
+  [docs/DIAGRAMS.md](docs/DIAGRAMS.md): 3a an MCP `tools/call`, 3b an FDC3 `raiseIntent`, both
+  through resolver → dispatcher → ingress gate → router → app and back, with every validation gate
+  and error mapping named by class; checked against the code, file by file.) FLOWS.md's sequences stop
   at component granularity (kernel → router → app). This one goes inside: frame codec →
   session registry → catalog/projection → `ProviderResolver` → `IInvocationDispatcher` →
   bus → `kernel.ingress` → router → app, and the return leg including where validation and

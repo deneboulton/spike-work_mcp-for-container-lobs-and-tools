@@ -1,7 +1,9 @@
 # Flows
 
 Sequence and flow diagrams for the moving parts. [ARCHITECTURE.md](../ARCHITECTURE.md)
-explains *why* things are shaped this way; this document shows *what actually moves*.
+explains *why* things are shaped this way; this document shows *what actually moves*, one feature
+at a time and at component granularity. [DIAGRAMS.md](DIAGRAMS.md) is the other altitude: the whole
+system on one page, and a single request followed *inside* the libraries.
 Diagrams are Mermaid — GitHub and VS Code render them inline.
 
 Everything below rides one wire shape: every bus message is an **Envelope**
