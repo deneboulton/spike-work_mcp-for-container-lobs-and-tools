@@ -900,9 +900,11 @@ repeated to you on that channel. On the generic envelope `RequestSource` is a
 `oneOf [AppIdentifier, DesktopAgentIdentifier]` (`bridging/common.schema.json`), so an agent-only
 source is accepted — but note that of the exchanges this bridge forwards, every one except
 `findIntent` narrows it to `AppRequestSource`, an `AppIdentifier`, in its own base schema
-(`findInstances` and `getAppMetadata` keep the wide form, and are answered here, not forwarded). This bridge does not refuse an
-agent-only source on those; it forwards it as it is, and the agent you raised at then receives a
-frame its schema rejects. **Send an app identity.**
+(`findInstances` and `getAppMetadata` keep the wide form, and are answered here, not forwarded).
+Under the default `warn` posture this bridge does not refuse an agent-only source on those; it
+forwards it as it is, and the agent you raised at then receives a frame its schema rejects. Under
+`refuse` it is refused here instead ([5.3](#53-malformed-frames-two-different-treatments)). Either
+way: **send an app identity.**
 
 **`meta.destination` is the routing key — set it.** The standard asks a Desktop Agent to copy
 an API call's target into `meta.destination`:
@@ -1919,10 +1921,11 @@ Three consequences for your client:
    honest, and is not a reason to kill an otherwise healthy agent.
 
 **And one thing that happens alongside all four tiers: every frame you send is evaluated against
-its vendored schema, and a violation is logged and counted — never refused.** The tiers above are
-hand-written checks and they decide; the schema check only *reports* (`Fdc3:InboundSchemaCheck`,
-`warn` by default, `off` to skip it; the count is
-`mcpbridge.fdc3.inbound.schema_violations`, by frame type). So a `raiseIntentRequest` whose
+its vendored schema, and what that verdict is *for* is a deployment's choice
+(`Fdc3:InboundSchemaCheck`, on `/readyz`).** Under the default `warn` a violation is logged and
+counted (`mcpbridge.fdc3.inbound.schema_violations`, by frame type) and **never refused** — the
+tiers above are hand-written checks and they alone decide; `off` skips the evaluation; `refuse`
+acts on it, per the table below. So under `warn` a `raiseIntentRequest` whose
 `meta.source` names only an agent is accepted and forwarded, and the bridge's log says its
 schema wanted an `AppIdentifier` there. The refusal the standard's MUST asks for is a decision
 about forward compatibility as much as conformance — an agent built for a later FDC3 revision

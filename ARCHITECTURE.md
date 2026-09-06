@@ -1974,8 +1974,9 @@ surfaced them live in git history):
   originating app *augmented* with the bridge's `desktopAgent` stamp, never replaced by it,
   and a forwarded raise carries the `meta.destination` its schema requires. The same
   catalog (`BridgingSchemaCatalog`, over the one embedded set `Fdc3SpecSchemas.Embedded`)
-  reports every inbound frame's verdict warn-only and answers `POST /fdc3/validate` for
-  integrators; `SpecSchemaSet` is the one `$ref` registry for vendored schema sets, private
+  judges every inbound frame — reporting off the receive loop under the default
+  `Fdc3:InboundSchemaCheck=warn`, refusing on it under `refuse` — and answers
+  `POST /fdc3/validate` for integrators; `SpecSchemaSet` is the one `$ref` registry for vendored schema sets, private
   and network-refusing, and `Fdc3SchemaDialect` is where the three draft-07 constructs a
   2020-12 evaluator cannot honour are rewritten, once, with their reasons.
 
