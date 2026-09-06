@@ -1288,6 +1288,16 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   `IAgentChannelFactory` is now a seam and the test parks the wedged agent's channel for real.
   Both are the same lesson: a test that relies on "the background task got there first" is a
   test of the scheduler, not of the code.
+  **A third, found by CI on the diagrams PR** (2026-09-06):
+  `A_slow_consumer_hitting_the_queue_bound_is_degraded_then_closed` connects six healthy agents
+  against `OutboundQueueDepth = 4` and awaited only each NEWCOMER's two frames — but every join
+  fans out to everyone, so by the seventh join an agent that joined early held six undrained
+  broadcasts against a bound of four, degraded, and failed the isolation assertion describing a
+  leak that never happened. It now waits for every connected healthy channel to take delivery of
+  each join's announcement, which is the last frame that iteration produces and therefore an
+  emptiness barrier. **The reproduction recipe is the durable part** — see CLAUDE.md's gotchas:
+  pinning the test process to one core reproduced it 5 times in 6, and the fix then passed 8 of 8.
+  Guessing at these from a green multi-core run is what let three of them ship.
 - [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
   (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
   otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item
