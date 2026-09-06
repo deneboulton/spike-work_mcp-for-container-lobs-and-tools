@@ -469,6 +469,67 @@ side is pinned by a Theory over all three types
 asserts the socket survives — one bad frame is that agent's problem with that request, not the end of
 its connection.
 
+**And to everything the bridge itself emits, mechanically — and to everything it receives, as a
+report.** `BridgingSchemaCatalog` (`Fdc3.Core/Protocol/`) evaluates a frame against the vendored
+v2.2.3 schema for its `type` in the direction it travelled: the `*Bridge{Request,Response,
+ErrorResponse}` and connection-step schemas for what the bridge sends, the `*Agent*` twins and
+`handshake` for what an agent sends, never the wrong twin, with `format: date-time` asserted on every
+timestamp and a `type` the protocol does not define for that direction a violation in itself. Three
+uses. **Outbound, in tests:** the golden tests pin bytes against *our own* expectations, which cannot
+notice a member the schema forbids, so the recording socket every `Fdc3.Core.Tests` scenario drives
+(`FakeAgentChannel`) holds each sent frame to the catalog and fails the test at its next look at the
+wire; the refusal of an unimplemented exchange is asserted directly and the historic stray `type`
+inside a `PrivateChannel.broadcast` payload is re-introduced as a mutation and must be refused
+(`OutboundFrameSchemaTests`). **Inbound, on the socket, warn-only:** every frame an agent sends is
+evaluated — off the receive loop, on a bounded drop-oldest queue (`InboundSchemaReporter`), because a
+full evaluation measures ≈180 µs and a diagnostic must not change the bridge's timing — and a
+violation is logged (naming agent, type and the first violations) and counted
+(`mcpbridge.fdc3.inbound.schema_violations`, by frame type — `unknown` for a type the protocol does
+not define, so a scanner cannot mint series). It changes no outcome: the hand-written checks in
+FDC3-WIRE-SPEC §5.3 remain the refusal gate. **Or refusing, when a deployment chooses it:**
+`Fdc3:InboundSchemaCheck=refuse` takes the verdict synchronously on the receive loop and acts on it
+through the spec's own two refusal shapes (`SchemaRefusals`) — `MalformedMessage` on the exchange's
+response type for a request that has one, and on the generic `bridgeErrorResponse` typed as the
+request for a Request-only exchange (*"the generic Bridge Error Response Message schema should be
+used for such messages (with the type set to match the request message type)"*,
+`agent-bridging/spec.md`) — plus a drop for a request with no `requestUuid`, a close for a
+schema-invalid `handshake`, and responses passed through to the waiter that judges them. The default stays `warn`, because the spec's MUST is a
+forward-compatibility decision as much as a conformance one (the v2.2.3 schemas close most payloads
+against a later revision's members) and `warn` lets a deployment watch the counter go flat on its
+actual agents before making it. **On
+demand, for integrators:** `POST /fdc3/validate` returns the same verdict for a frame in either
+direction (FDC3-WIRE-SPEC §8.1). Three constructs in the vendored schemas are normalised at load
+(`Fdc3SchemaDialect`) because a 2020-12 evaluator cannot honour them as a draft-07 one would:
+`unevaluatedProperties: false` is dropped — the boolean form only, since the context schemas use the
+schema-valued form as a type rule on `id` members, which is kept — (not a draft-07 keyword;
+evaluated, it closes `DesktopAgentIdentifier` so the schema's own `allOf` merges with
+`AppIdentifier` can never match),
+`oneOf` becomes `anyOf` (`ErrorMessages` and `BridgeParticipantIdentifier` have overlapping branches —
+`ResolverUnavailable` is in two enums, which is exactly what `UnsupportedExchanges` relies on), and
+the single-element tuple `items: [S]` on `BridgeResponseSources` becomes `items: S`. The identity
+nodes the first rewrite leaves open are re-closed by hand. The vendored files stay verbatim; a test
+pins that each construct is still there, so a spec bump that fixes one deletes its rewrite rather than
+outliving it. **Posture on `additionalProperties: false`, recorded:** it is *reported*, never
+enforced, for the reason above — the answer to "permissive by omission" is "permissive on purpose,
+and visible".
+
+What that check settled about forwarded frames, each now the bridge's behaviour: a forwarded request's
+`meta.source` is the originating **app** with `desktopAgent` added — *"Augment request messages with
+`meta.source.desktopAgent` information"* (`agent-bridging/spec.md`), augment rather than replace, and
+every exchange this bridge forwards except `findIntent` types the field as an `AppIdentifier`
+(`findInstances` and `getAppMetadata` keep the wide `RequestSource` too, but are refused, never
+forwarded); a forwarded
+`raiseIntentRequest` carries `meta.destination` (its base schema requires it) and a `payload.app`
+whose `desktopAgent` is the target's assigned name even when the origin routed by destination alone;
+and a channel a remote handler created is recorded against the app phase 1 named, so every
+`PrivateChannel.*` frame attributed to that creator carries the `AppRequestSource` its schema demands.
+The container-origin direction supplies the same identity through an optional `source` on the
+`fdc3.remote.findIntent` / `findIntentsByContext` requests (TS ↔ C#, golden parity). **Recorded
+deviation:** a `raiseIntentRequest` whose `meta.source` names only an agent is still accepted, although
+`raiseIntentAgentRequest.schema.json` narrows the field to `AppRequestSource`; what is then forwarded
+and repeated to that holder is agent-only, which a strict peer may refuse. Refusing it is the inbound
+validation item's decision, not this one's.
+
 *Mind the spelling.* The TypeScript enum key is `ResponseTimedOut` and the wire value is
 `"ResponseToBridgeTimedOut"` (`agent-bridging/spec.md`: `ResponseTimedOut =
 'ResponseToBridgeTimedOut'`). Bridging prose cites the key; `api.schema.json` and every generated

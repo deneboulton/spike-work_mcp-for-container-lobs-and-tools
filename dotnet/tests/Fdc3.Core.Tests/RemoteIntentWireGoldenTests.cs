@@ -33,6 +33,7 @@ public sealed class RemoteIntentWireGoldenTests
           "intent": "ViewChart",
           "context": { "type": "fdc3.instrument", "ticker": "AAPL" },
           "resultType": "fdc3.chart",
+          "source": { "appId": "fx-trader" },
           "route": [ "openfin-container" ]
         }
         """;
@@ -42,6 +43,7 @@ public sealed class RemoteIntentWireGoldenTests
         Assert.Equal("ViewChart", request.Intent);
         Assert.Equal("fdc3.instrument", request.Context!.Value.GetProperty("type").GetString());
         Assert.Equal("fdc3.chart", request.ResultType);
+        Assert.Equal("fx-trader", request.Source!.AppId);
         Assert.Equal("openfin-container", Assert.Single(request.Route!));
     }
 

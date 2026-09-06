@@ -231,6 +231,20 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
         unit: "{frame}",
         description: "Frames not queued for an agent because its bounded outbound queue rejected them.");
 
+    /// <summary>
+    /// Inbound frames that failed the vendored bridging schema for their <c>type</c>, tagged by
+    /// that type — a bounded set, because a type the protocol does not define is tagged
+    /// <c>unknown</c> rather than with the caller's string. The conformance signal an operator
+    /// reads before turning refusal on: a series that is flat is a desktop whose agents speak the
+    /// schema, and a series that is not names the exchange to look at. Not tagged by agent, for
+    /// the same cardinality reason <see cref="RequestsRejected"/> is not; the warning log names it.
+    /// </summary>
+    public Counter<long> InboundSchemaViolations { get; } = platform.Meter.CreateCounter<long>(
+        "mcpbridge.fdc3.inbound.schema_violations",
+        unit: "{frame}",
+        description: "Inbound frames that violated the vendored bridging schema for their type (warn-only), by type. "
+            + "Not tagged by agent (unbounded cardinality) — the warning log names the agent.");
+
     private readonly ActivitySource _source = platform.ActivitySource;
 
     // --- recording helpers ---------------------------------------------------
@@ -275,6 +289,10 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
 
     public void OutboundDropped(string agent) =>
         OutboundDrops.Add(1, new KeyValuePair<string, object?>(DiagnosticTags.Agent, agent));
+
+    /// <summary><paramref name="type"/> must already be bounded by the caller — a defined protocol type, or <c>"unknown"</c>.</summary>
+    public void InboundSchemaViolation(string type) =>
+        InboundSchemaViolations.Add(1, new KeyValuePair<string, object?>("mcpbridge.fdc3.frame_type", type));
 
     public void PeerAnswered(string agent, string operation, double elapsedMs) =>
         PeerAnswerDuration.Record(elapsedMs,

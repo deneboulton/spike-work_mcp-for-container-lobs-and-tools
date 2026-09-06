@@ -1,0 +1,43 @@
+# The unit gate, on every push and pull request. This is exactly `npm run check`, split into
+# jobs so a TypeScript failure and a .NET failure are reported as two facts rather than one.
+#
+# What it deliberately does NOT run: the `*.live.test.ts` suites (they skip themselves without a
+# bridge on :7346), `npm run capture:wire -- --check` (needs a browser desk), and anything under
+# a real OpenFin runtime. Those are the orchestrator's job, by hand, per CLAUDE.md — this
+# workflow proves wire shapes and logic, never what the container does.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typescript:
+    name: typescript (typecheck + vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  dotnet:
+    name: dotnet (xunit, all four test projects)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # The FDC3 tests read the vendored spec tree under spec/ off disk (schema conformance),
+      # so the checkout must be the full repository — it is; noted so nobody ever sparse-checks it.
+      - run: dotnet test dotnet --nologo

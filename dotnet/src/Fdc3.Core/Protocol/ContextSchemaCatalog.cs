@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using Json.Schema;
 using Platform.Core.Bridge;
@@ -34,7 +33,8 @@ namespace Fdc3.Core.Protocol;
 //   schema — the one rule every context obeys — and passes.
 //
 // WHERE THE FILES COME FROM. They are embedded resources, taken straight out of the
-// vendored spec tree by Fdc3.Core.csproj (see the comment there). A missing set is a
+// vendored spec tree by Fdc3.Core.csproj (see the comment there), and loaded through
+// SpecSchemaSet — the private, network-refusing `$ref` registry. A missing set is a
 // startup failure, deliberately: silently validating nothing is the one outcome worse than
 // refusing to start, because every raise would then be waved through by a bridge still
 // claiming in its docs to check them.
@@ -52,114 +52,46 @@ namespace Fdc3.Core.Protocol;
 /// </summary>
 public sealed class ContextSchemaCatalog
 {
-    /// <summary>The manifest-resource prefix set by <c>Fdc3.Core.csproj</c>'s <c>LogicalName</c>.</summary>
-    private const string ResourcePrefix = "Fdc3.Core.SpecSchemas.";
-    private const string BaseSchemaResource = ResourcePrefix + "context.schema.json";
+    private const string ContextDirectory = "context/";
+    private const string BaseSchema = ContextDirectory + "context.schema.json";
 
     private readonly JsonSchema _base;
     private readonly Dictionary<string, JsonSchema> _byType;
     private readonly EvaluationOptions _options;
 
     /// <summary>
-    /// Load and index every embedded standard context schema. Throws if the set is absent or
+    /// Index every standard context schema in the embedded set. Throws if the set is absent or
     /// unusable — see the class remarks for why that is a startup failure rather than a
     /// degradation.
     /// </summary>
-    public ContextSchemaCatalog()
+    public ContextSchemaCatalog() : this(Fdc3SpecSchemas.Embedded) { }
+
+    /// <summary>The same catalog over a caller-supplied set — a checkout rather than the assembly, in tests.</summary>
+    public ContextSchemaCatalog(SpecSchemaSet set)
     {
-        var assembly = typeof(ContextSchemaCatalog).Assembly;
-        _options = new EvaluationOptions { OutputFormat = OutputFormat.List };
+        _options = new EvaluationOptions { OutputFormat = OutputFormat.Hierarchical };
 
-        // Text and `$id` for every embedded document, indexed BEFORE anything is built. The
-        // ordering matters: JsonSchema.Net resolves `$ref` eagerly at BUILD time, so a document
-        // built before its dependency would send the registry looking for an id nobody has yet.
-        var texts = assembly.GetManifestResourceNames()
-            .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal))
-            .ToDictionary(n => n, n => ReadResource(assembly, n), StringComparer.Ordinal);
-        var byId = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (resource, text) in texts)
-        {
-            if (IdOf(text) is { } id && !byId.TryAdd(id, resource))
-            {
-                throw new InvalidOperationException($"two embedded FDC3 schemas both declare `$id` '{id}' ('{resource}' and '{byId[id]}')");
-            }
-        }
-
-        // A private schema registry, not SchemaRegistry.Global: these documents are this
-        // catalog's business, and publishing ~30 spec `$id`s process-wide would let an unrelated
-        // caller's `$ref` resolve against them by accident — and would make a second catalog in
-        // the same process collide with the first.
-        //
-        // `Fetch` carries the load-bearing part. The registry DOWNLOADS an unresolved `$id` when
-        // given a fetcher, and every id in this set is a live https URL on fdc3.finos.org — so a
-        // missing document could quietly become a network call validating a raise against
-        // whatever the website serves today. Instead the fetcher resolves out of the embedded set
-        // and refuses everything else: the vendored copy is the only source, and this is also
-        // exactly the demand-driven build order the eager `$ref` resolution needs, since a
-        // reference to a not-yet-built sibling arrives here and builds it on the spot.
-        var build = new BuildOptions { SchemaRegistry = new SchemaRegistry() };
-        var built = new Dictionary<string, JsonSchema>(StringComparer.Ordinal);
-        var building = new HashSet<string>(StringComparer.Ordinal);
-
-        JsonSchema Load(string resource)
-        {
-            if (built.TryGetValue(resource, out var already)) return already;
-            if (!building.Add(resource))
-            {
-                // Unreachable for the vendored set (its reference graph is acyclic), and a
-                // deliberate throw rather than a stack overflow if a future spec revision makes
-                // it otherwise.
-                throw new InvalidOperationException($"circular `$ref` while building embedded FDC3 schema '{resource}'");
-            }
-            try
-            {
-                var schema = JsonSchema.FromText(texts[resource], build);
-                built[resource] = schema;
-                return schema;
-            }
-            catch (Exception ex) when (ex is not InvalidOperationException)
-            {
-                throw new InvalidOperationException($"embedded FDC3 schema '{resource}' could not be built", ex);
-            }
-            finally
-            {
-                building.Remove(resource);
-            }
-        }
-
-        build.SchemaRegistry.Fetch = (uri, _) =>
-        {
-            // The registry asks by absolute id; a fragment (`context.schema.json#/definitions/
-            // BaseContext`) addresses a location INSIDE the document, so the document is keyed by
-            // the id without it.
-            var id = uri.GetLeftPart(UriPartial.Query);
-            if (byId.TryGetValue(id, out var resource)) return Load(resource);
-            throw new InvalidOperationException(
-                $"FDC3 schema '{uri}' is referenced by the vendored context schemas but is not embedded in {assembly.GetName().Name}, " +
-                "and this catalog does not fetch schemas over the network");
-        };
-
-        if (!texts.ContainsKey(BaseSchemaResource))
+        if (!set.Names.Contains(BaseSchema))
         {
             throw new InvalidOperationException(
-                $"the FDC3 standard context schemas are missing from {assembly.GetName().Name}: no embedded resource '{BaseSchemaResource}'. " +
+                $"the FDC3 standard context schemas are missing: no schema '{BaseSchema}' in the set {set.Origin}. " +
                 "They are embedded from spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/ — check that tree exists in the build.");
         }
-        _base = Load(BaseSchemaResource);
+        _base = set.Get(BaseSchema);
 
         _byType = new Dictionary<string, JsonSchema>(StringComparer.Ordinal);
-        foreach (var (resource, text) in texts)
+        foreach (var name in set.Names.Where(n => n.StartsWith(ContextDirectory, StringComparison.Ordinal)))
         {
-            if (StandardTypeOf(text) is not { } type) continue;
-            if (!_byType.TryAdd(type, Load(resource)))
+            if (StandardTypeOf(set.Text(name)) is not { } type) continue;
+            if (!_byType.TryAdd(type, set.Get(name)))
             {
-                throw new InvalidOperationException($"two embedded FDC3 context schemas both declare type '{type}' (second: '{resource}')");
+                throw new InvalidOperationException($"two embedded FDC3 context schemas both declare type '{type}' (second: '{name}')");
             }
         }
         if (_byType.Count == 0)
         {
             throw new InvalidOperationException(
-                $"no typed FDC3 context schemas were embedded in {assembly.GetName().Name} — only the base schema was found");
+                $"no typed FDC3 context schemas in the set {set.Origin} — only the base schema was found");
         }
     }
 
@@ -216,15 +148,6 @@ public sealed class ContextSchemaCatalog
     /// <c>fdc3.transactionResult</c>, and a file-name rule would index it under a type no app
     /// will ever send.</para>
     /// </summary>
-    /// <summary>The document's absolute <c>$id</c> — the key every cross-file <c>$ref</c> resolves onto.</summary>
-    private static string? IdOf(string schemaText)
-    {
-        using var doc = JsonDocument.Parse(schemaText);
-        return doc.RootElement.TryGetProperty("$id", out var id) && id.ValueKind == JsonValueKind.String
-            ? id.GetString()
-            : null;
-    }
-
     private static string? StandardTypeOf(string schemaText)
     {
         using var doc = JsonDocument.Parse(schemaText);
@@ -243,13 +166,5 @@ public sealed class ContextSchemaCatalog
             }
         }
         return null;
-    }
-
-    private static string ReadResource(Assembly assembly, string resource)
-    {
-        using var stream = assembly.GetManifestResourceStream(resource)
-            ?? throw new InvalidOperationException($"embedded resource '{resource}' disappeared between enumeration and read");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
     }
 }

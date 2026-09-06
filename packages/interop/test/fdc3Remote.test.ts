@@ -18,15 +18,17 @@ import {
  * two suites fails — which is the whole point of maintaining the shape twice.
  */
 describe('remote-intent wire — golden parity with the C# records', () => {
-  it('parses a findIntent request with a context, resultType and route', () => {
+  it('parses a findIntent request with a context, resultType, source and route', () => {
     const request = RemoteFindIntentSchema.parse({
       type: 'fdc3.remote.findIntent',
       intent: 'ViewChart',
       context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       resultType: 'fdc3.chart',
+      source: { appId: 'fx-trader' },
       route: ['openfin-container'],
     });
     expect((request.context?.id as Record<string, unknown>).ticker).toBe('AAPL');
+    expect(request.source?.appId).toBe('fx-trader');
     expect(request.route).toEqual(['openfin-container']);
   });
 

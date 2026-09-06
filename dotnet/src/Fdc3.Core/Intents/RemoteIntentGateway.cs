@@ -72,7 +72,7 @@ public sealed class RemoteIntentGateway(
             ResultType = request.ResultType,
         };
 
-        await peers.FanOutAsync(IntentMessageTypes.FindIntentRequest, payload, Ask(), collation, (resp, agent) =>
+        await peers.FanOutAsync(IntentMessageTypes.FindIntentRequest, payload, Ask(request.Source), collation, (resp, agent) =>
         {
             if (!Fdc3Json.TryBind<FindIntentSuccessResponsePayload>(resp.Payload, out var body)) return false;
             if (body.AppIntent.Apps is { } peerApps) apps.AddRange(PeerIntentBroker.Stamp(peerApps, agent));
@@ -101,7 +101,7 @@ public sealed class RemoteIntentGateway(
         var collation = new IntentCollation();
         var payload = new FindIntentsByContextRequestPayload { Context = request.Context, ResultType = request.ResultType };
 
-        await peers.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, payload, Ask(), collation, (resp, agent) =>
+        await peers.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, payload, Ask(request.Source), collation, (resp, agent) =>
         {
             if (!Fdc3Json.TryBind<FindIntentsByContextSuccessResponsePayload>(resp.Payload, out var body)) return false;
             foreach (var ai in body.AppIntents)
@@ -244,23 +244,28 @@ public sealed class RemoteIntentGateway(
 
         var relay = new CollectingRelay();
         var forward = new RaiseIntentRequestPayload { Intent = request.Intent, Context = request.Context, App = request.App };
-        await peers.ForwardRaiseAsync(target, forward, Ask(), relay, ct).ConfigureAwait(false);
+        await peers.ForwardRaiseAsync(target, forward, Ask(request.Source), relay, ct).ConfigureAwait(false);
         var response = relay.Settle(PeerIntentBroker.Agent(targetAgent));
 
         // The Channel arm, and the one moment this bridge sees both ends of the handover: the peer
         // that created the channel, and the container about to hold it. Recorded BEFORE the response
         // settles, for the same reason the socket-origin relay records before its frame goes out — a
         // holder that takes the channel and listens immediately would otherwise race the bookkeeping.
+        // The creator is recorded as the APP phase 1 named, so the frames later attributed to it
+        // carry the app identity their schemas require.
         if (response.Result?.Channel is { } channel && resultChannels is not null)
         {
-            var key = resultChannels.RecordAgentCreated(channel.Id, response.Source?.DesktopAgent ?? targetAgent);
+            var key = resultChannels.RecordAgentCreated(channel.Id, response.Source?.DesktopAgent ?? targetAgent, response.Resolution?.Source);
             resultChannels.BindContainerHolder(key, request.Source);
         }
         return response;
     }
 
-    /// <summary>The container is the asker: its own agent name is stamped, and it excludes no session.</summary>
-    private PeerAsk Ask() => new(agents, options.ContainerAgentName, ExcludeSessionId: null);
+    /// <summary>
+    /// The container is the asker: its own agent name is stamped, the container app that asked
+    /// rides along as the forwarded <c>meta.source</c>'s app half, and it excludes no session.
+    /// </summary>
+    private PeerAsk Ask(AppIdentifier? sourceApp) => new(agents, options.ContainerAgentName, ExcludeSessionId: null, sourceApp);
 
     /// <summary>
     /// The container-origin relay: it does not forward each phase as it arrives (there is no

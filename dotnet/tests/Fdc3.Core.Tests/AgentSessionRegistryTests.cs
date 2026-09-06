@@ -76,7 +76,13 @@ public class AgentSessionRegistryTests
     [Fact]
     public async Task A_second_agent_claiming_a_live_name_is_refused_under_the_strict_policy()
     {
-        var options = TestOptions.Default with { DuplicateNamePolicy = "reject" };
+        // A real drain budget, unlike the suite default of zero: the promise under test is that the
+        // refusal FRAME reaches the agent before the close, and that promise is kept by the drain
+        // (RejectAsync queues the frame, then the teardown flushes it). With a zero budget the
+        // teardown cancels the pump immediately, and whether the frame got out first is a race the
+        // pump loses on a cold run. Against a reading channel the drain returns as soon as the
+        // pump finishes, so the fake clock never has to be advanced.
+        var options = TestOptions.Default with { DuplicateNamePolicy = "reject", DrainTimeoutMs = 2_000 };
         await using var registry = Frames.Registry(options, NewClock());
         await Frames.ConnectAsync(registry, "acme");
 
@@ -117,17 +123,20 @@ public class AgentSessionRegistryTests
     public async Task Merges_and_publishes_channel_state_on_join()
     {
         await using var registry = Frames.Registry(TestOptions.Default, NewClock());
+        // `id` is an object on every FDC3 context (context.schema.json), and the bridge re-emits
+        // channel state verbatim in step 6 — so the fixture has to be a legal context or the
+        // announcement it provokes fails the schema check every sent frame goes through.
         var (_, first) = await Frames.ConnectAsync(registry, "acme",
-            channelsState: """{"red":[{"type":"fdc3.instrument","id":"incumbent"}]}""");
+            channelsState: """{"red":[{"type":"fdc3.instrument","id":{"ticker":"incumbent"}}]}""");
         await first.WaitForSendsAsync(2);
 
         var (_, second) = await Frames.ConnectAsync(registry, "zenith", requestUuid: "req-2",
-            channelsState: """{"red":[{"type":"fdc3.instrument","id":"newcomer"},{"type":"fdc3.contact"}]}""");
+            channelsState: """{"red":[{"type":"fdc3.instrument","id":{"ticker":"newcomer"}},{"type":"fdc3.contact"}]}""");
         await second.WaitForSendsAsync(2);
 
         var update = second.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1];
         var red = update.GetProperty("payload").GetProperty("channelsState").GetProperty("red");
-        Assert.Equal("incumbent", red[0].GetProperty("id").GetString());
+        Assert.Equal("incumbent", red[0].GetProperty("id").GetProperty("ticker").GetString());
         Assert.Equal("fdc3.contact", red[1].GetProperty("type").GetString());
     }
 
@@ -242,7 +251,9 @@ public class AgentSessionRegistryTests
     {
         // The dangerous configuration is the one that looks secure and is not, so the default
         // authenticator refuses everyone rather than silently staying open.
-        var options = TestOptions.Default with { AuthRequired = true };
+        // Drain budget for the same reason as the strict-policy refusal above: the frame must
+        // beat the close, and only the drain makes that a guarantee rather than a race.
+        var options = TestOptions.Default with { AuthRequired = true, DrainTimeoutMs = 2_000 };
         await using var registry = Frames.Registry(options, NewClock());
         var channel = new FakeAgentChannel();
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
@@ -440,6 +451,7 @@ public class AgentSessionRegistryTests
         // everything after that accumulates in the bounded queue and nowhere else.
         var slowChannel = new FakeAgentChannel { Block = true };
         var slow = await registry.AcceptAsync(slowChannel, CancellationToken.None);
+        await slowChannel.WaitForParkAsync();
         await registry.DeliverAsync(slow, Frames.Handshake("slow"), CancellationToken.None);
         Assert.Equal(AgentConnectionState.Active, slow.State);
 
@@ -522,6 +534,7 @@ public class AgentSessionRegistryTests
         // in the bounded queue and nowhere else.
         var channel = new FakeAgentChannel { Block = true };
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await channel.WaitForParkAsync();
         await registry.DeliverAsync(session, Frames.Handshake("deaf"), CancellationToken.None);
 
         // Fill the queue past its bound. The refusal is what demotes the session — the verdict
@@ -561,6 +574,7 @@ public class AgentSessionRegistryTests
 
         var channel = new FakeAgentChannel { Block = true };
         var session = await registry.AcceptAsync(channel, CancellationToken.None);
+        await channel.WaitForParkAsync();
         await registry.DeliverAsync(session, Frames.Handshake("quiet"), CancellationToken.None);
 
         await BlockUntilQueueRefusesAsync(session);
@@ -609,9 +623,17 @@ public class AgentSessionRegistryTests
     /// <summary>Queue frames until the bound refuses one, so the test never guesses at capacity.</summary>
     private static async Task BlockUntilQueueRefusesAsync(AgentSession session)
     {
+        // A CONFORMANT filler, because the channel holds every frame it eventually receives to
+        // the bridging schema, and a filler that happens to reach the wire must not be what fails
+        // the test. `hello` is the smallest bridge → agent frame there is.
+        var filler = new HelloMessage
+        {
+            Payload = new HelloPayload { DesktopAgentBridgeVersion = "0", SupportedFdc3Versions = ["2.2"], AuthRequired = false },
+            Meta = new HelloMeta { Timestamp = DateTimeOffset.UnixEpoch },
+        };
         for (var i = 0; i < 100; i++)
         {
-            if (!session.TrySend(new { type = "noop", payload = new { }, meta = new { } })) return;
+            if (!session.TrySend(filler)) return;
             await Task.Yield();
         }
         Assert.Fail("the outbound bound never refused a frame");

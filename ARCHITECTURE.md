@@ -1965,6 +1965,17 @@ surfaced them live in git history):
   `Envelope` type and on no wire schema, so zod strips any a sender writes and only a
   transport can set one from what the runtime told it; every transport strips it again on
   `send`. A validated field would be a claim; an unvalidatable one is a fact.
+- **What we emit is held to the external schema, not to our own records** — golden-JSON
+  tests pin bytes against our expectations and so cannot see a member the schema forbids.
+  The FDC3 test double evaluates every frame the bridge sends against the vendored
+  bridge-direction schema for its `type`; a forwarded request's `meta.source` is the
+  originating app *augmented* with the bridge's `desktopAgent` stamp, never replaced by it,
+  and a forwarded raise carries the `meta.destination` its schema requires. The same
+  catalog (`BridgingSchemaCatalog`, over the one embedded set `Fdc3SpecSchemas.Embedded`)
+  reports every inbound frame's verdict warn-only and answers `POST /fdc3/validate` for
+  integrators; `SpecSchemaSet` is the one `$ref` registry for vendored schema sets, private
+  and network-refusing, and `Fdc3SchemaDialect` is where the three draft-07 constructs a
+  2020-12 evaluator cannot honour are rewritten, once, with their reasons.
 
 ## The broker is an instance, not an address
 

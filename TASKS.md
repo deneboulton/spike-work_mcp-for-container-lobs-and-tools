@@ -1174,8 +1174,8 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   successful run) and warns when a raise captured `IntentHandlerRejected` because the desk was left
   dirty by the previous run.
   *Standing rule: run `npm run capture:wire -- --check` after changing anything on the wire.*
-- [ ] **Validate inbound bridging frames against the vendored schemas, not just against our
-  records.** Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
+- [x] **Validate inbound bridging frames against the vendored schemas, not just against our
+  records.** (done 2026-09-06 as a **warn-only report**, resolution at the end of this item.) Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
   record marks `required` and a type mismatch, and it catches nothing else. It cannot catch a member
   the schema forbids (`additionalProperties: false` appears throughout, and unknown members are
   silently ignored by `System.Text.Json`), a constraint we did not model, or — the raise-meta case —
@@ -1195,26 +1195,105 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   schema is refused with the same literal the hand-written checks use today, every existing test
   still passes unchanged (they send conformant frames), and at least one test proves a
   previously-accepted malformation is now refused.
-- [ ] **Validate our OUTBOUND frames against the vendored schemas, in tests.** The golden tests pin
-  bytes against *our own expectations*, which is why
-  `PrivateChannelBroadcastPayload`'s stray serialized `type` survived until a human wrote the wire
-  doc and noticed — it round-tripped inbound bytes and never asserted what we emit. A test that
-  runs every frame the bridge can send through its schema would have caught it mechanically, and is
-  cheap once the previous item has embedded the schemas. Definition of done: one test per emitted
-  frame type (both response envelopes, `bridgeRequest`, the four connection steps, the
-  `PrivateChannel.*` bridge requests), each asserting schema-valid; mutation-check by reintroducing
-  the `type` member that bug added. **This is the higher-value of the two** if only one gets done —
-  what we emit is what an integrator parses, and we currently have no mechanical guarantee about it.
-- [ ] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
+  **Resolution.** The machinery landed in full — `Fdc3.Core.csproj` embeds all three schema
+  directories as one set (`Fdc3SpecSchemas.Embedded`, keyed `directory/file` because two directories
+  each have a `common.schema.json`), `Fdc3SchemaDialect` rewrites the three draft-07 constructs
+  JsonSchema.Net cannot honour, `BridgingSchemaCatalog` maps every `type` to its schema in BOTH
+  directions and is built eagerly at `AddFdc3Surface` — and the three decisions were taken as: (1)
+  **no refusal yet.** `Fdc3:InboundSchemaCheck` is `warn` (default) or `off`; a violation is logged
+  with agent, type and the first violations, and counted on
+  `mcpbridge.fdc3.inbound.schema_violations` by type (`unknown` for an undefined type, so a scanner
+  cannot mint series). The hand-written binds remain the refusal gate, so the pre-`Active` close
+  asymmetry is untouched. (2) **Cost:** measured at ≈180 µs per frame (Debug build, this machine) —
+  enough that evaluating on the receive loop tipped the host-level outbound-bound test, whose burst
+  could no longer outrun a pump. So the evaluation runs OFF the loop: `InboundSchemaReporter` takes a
+  clone (microseconds) onto a bounded, drop-oldest queue and one consumer evaluates and logs, with
+  any dropped reports counted on the next warning. The receive loop's cost is unchanged by the
+  posture. (3) The `$ref`
+  reach is settled by embedding all of `bridging/`, `api/` and `context/`. `InboundSchemaCheckTests`
+  proves a violation is counted and the frame's outcome unchanged. The DoD's "refused with the same
+  literal" is therefore NOT met and is now its own item:
+- [x] **`Fdc3:InboundSchemaCheck=refuse`.** (done 2026-09-06.) `SchemaRefusals` builds the
+  `MalformedMessage` refusal on the exchange's own response type for the six Request/Response
+  exchanges; `AgentSessionRegistry.RefuseAsync` takes the verdict synchronously (the ≈200 µs is the
+  posture's price) and: answers a request that has a `requestUuid` — on the exchange's response
+  type, or for a Request-only exchange on the generic `bridgeErrorResponse` typed as the request,
+  which is spec.md's explicit instruction for exactly that case (the first draft dropped those and
+  called it the spec's silence; the review quoted the sentence that says otherwise); drops uuid-less
+  requests; closes on a schema-invalid `handshake` exactly as an
+  unbindable one; and passes responses through to the waiter that asked, which already applies
+  bind-or-`MalformedMessage` — refusing them at the registry would only turn a named verdict into
+  a silent timeout. `InboundSchemaCheckTests` covers each consequence with a malformation only the
+  schema can see (a stray member the binds ignore), so the tests prove the gate and not the bind.
+  Default stays `warn`; the forward-compatibility decision is now the deployment's, stated in the
+  option's docs and FDC3-WIRE-SPEC §5.3's table.
+- [x] **Validate our OUTBOUND frames against the vendored schemas, in tests.** (done 2026-09-06)
+  Not one test per frame type but every frame of every test: `FakeAgentChannel` evaluates each send
+  against the bridge-direction schema for its `type` (`BridgingSchemas` in `TestHelpers.cs`, loaded
+  from `spec/` on disk through the production `SpecSchemaSet`), and a type with no such schema is a
+  violation. `OutboundFrameSchemaTests` covers the map's integrity, the unsupported-exchange refusal
+  (the one builder no `Fdc3.Core.Tests` scenario drives over a socket), the stray-`type` mutation and a
+  non-date-time timestamp. **It found four defects on day one**, all fixed in the same commit: forwarded
+  `meta.source` replaced the origin's app identity with an agent-only stamp (spec.md:537 says augment);
+  forwarded `raiseIntentRequest` omitted the `meta.destination` its base schema requires; a
+  destination-routed raise forwarded `payload.app` without the `desktopAgent` that `AppDestination`
+  requires; and channels a remote handler created were recorded by agent only, so every
+  `PrivateChannel.*` frame attributed to the creator lacked the `AppRequestSource` app identity. The
+  container-origin direction needed `source` on `fdc3.remote.findIntent`/`findIntentsByContext`
+  (TS+C#, golden parity, kernel sends it) to be conformant on the socket.
+  **Gotchas for the inbound item below, learnt here:** JsonSchema.Net 9 evaluates every document under
+  2020-12 rules regardless of `$schema: draft-07`, and three vendored constructs then reject conformant
+  frames — `unevaluatedProperties` (not a draft-07 keyword; evaluated, it makes the schema's own
+  `allOf [DesktopAgentIdentifier, AppIdentifier]` unsatisfiable), `oneOf` unions with overlapping
+  branches (`ErrorMessages`, `BridgeParticipantIdentifier`), and the tuple-form `items: [S]` on
+  `BridgeResponseSources`, which the library refuses to build at all. `BridgingSchemas.Normalise`
+  rewrites all three at load, with a test pinning that each is still present in the raw text. An
+  inbound validator must do the same or it will refuse the spec's own examples.
+  **Capture refreshed live (2026-09-06)** against the dev bridge and a browser desk; `capture:wire
+  --check` passes. The raw capture agent sends discovery requests with no `meta.source`, so the
+  forwarded frames there still show the agent-only stamp — legal on `findIntent`. The same run was
+  the warn-only inbound check's first live outing, and it found the harness's own raise sending an
+  agent-only `meta.destination` where the raise schema wants `AppDestination` (`appId` +
+  `desktopAgent`); the harness, the wire doc's raise table and its request example were all
+  corrected. The first thing the check found in the wild was our own fixture — which is the point.
+  **One flake introduced and removed in the same session, recorded because the shape recurs:** the
+  first frame any test sent paid for loading ~150 schema files and resolving their `$ref` graph,
+  inside a send pump and under the set's lock, while every other class's pump queued behind it — on a
+  cold run that outlived a `WaitForSendsAsync` budget in a queue-bound test that never mentions
+  schemas. `BridgingSchemas.WarmUp` is a module initializer now, so the cost is paid at assembly load
+  where no timer runs. Anything else that lazily builds something expensive on a pump thread will
+  flake the same way. A second, older member of the family was fixed on the same day: the two
+  refusal tests (strict duplicate-name policy, auth-required-with-no-verifier) asserted that the
+  `authenticationFailed` frame arrives before the close while running with the suite's zero drain
+  budget — under which teardown cancels the pump immediately and the frame's escape is a race.
+  They now set `DrainTimeoutMs`, which against a reading channel returns as soon as the pump has
+  flushed and never touches the fake clock. The rule: a test that asserts a frame beats a close
+  needs a drain budget, because the drain IS that promise.
+  **And CI's two-core Linux runner found two more on its first run** (PR #59): (a) every
+  blocked-channel test assumed the pump had already parked in `hello` when the handshake arrived;
+  on a slow box it had not, so `hello` still sat in the depth-1 queue, the announcement was refused
+  as overflow, and every count was off by one — `FakeAgentChannel.WaitForParkAsync` now makes the
+  precondition explicit, and the queue filler is a conformant `hello` rather than a `noop` the
+  schema check rightly refuses when it reaches the wire; (b) `SlowConsumerTests` reached the
+  outbound bound only by out-producing a pump that TestServer's backpressure-free socket never
+  slows (measured: 40 KB frames 5 ms apart, zero drops), which a two-core runner loses — so
+  `IAgentChannelFactory` is now a seam and the test parks the wedged agent's channel for real.
+  Both are the same lesson: a test that relies on "the background task got there first" is a
+  test of the scheduler, not of the code.
+- [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
+  (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
+  otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item
+  above. Recorded in FDC3-COVERAGE as "permissive on purpose, and visible".)
   Falls out of the first item and is a genuine judgement call rather than a bug: strictly, a frame
   carrying an undeclared member is malformed and MUST be refused; pragmatically, refusing unknown
   members makes this bridge brittle against agents built for a later FDC3 revision. The standard
   gives no forward-compatibility guidance for bridging. Whatever is chosen, it belongs in
   FDC3-COVERAGE as a stated posture — right now we are permissive **by omission**, which is the
   worst version of either answer.
-- [ ] **Precision: `findInstances` is "Request Response (collated) *or* (single)".** Its ref page
-  offers both; ARCHITECTURE and this file call it "collated". Not in the wire doc (which does not
-  classify it), so this is internal-doc tidying only.
+- [x] **Precision: `findInstances` is "Request Response (collated) *or* (single)".** (closed
+  2026-09-06) Its ref page offers both. Checked every in-repo mention: ARCHITECTURE, CAPABILITIES,
+  FDC3-COVERAGE and PRODUCTION-READINESS all say "Request/Response" without the qualifier, so
+  nothing misclassifies it and nothing needed changing.
 - [ ] **Capture close code `1000` over a raw socket.** The other five are captured; `1000` is proven
   by `ShutdownTests` driving the real drain over a real `WebSocketClient`, which is arguably better
   evidence — but the session that tried could not deliver Ctrl+C to a detached process. Worth ten
@@ -1245,8 +1324,11 @@ blocked** — two items sat open for batches on error-vocabulary decisions that 
 dissolved; and **mutation-check every new test**, because several of these fixes were in code paths
 where nothing failed when the guard was removed.*
 
-- [ ] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
-  agent.** Noticed while live-verifying the result-channel keying, and recorded rather than fixed
+- [x] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
+  agent.** (fixed 2026-09-06: the widened-result-type test now asserts "no candidates" in either
+  shape the bridge's rule can produce — the `NoAppsFound` rejection when nobody else is connected,
+  or a success with an empty `apps` when another agent became an `errorSource`. The raise-side
+  `NoAppsFound` at line 140 is targeted at the container and never fans out, so it stays literal.) Noticed while live-verifying the result-channel keying, and recorded rather than fixed
   because it is a different test's design. The bridge answers `NoAppsFound` only when there are **no
   candidates AND no failed peers**; any other connected agent that does not answer a fan-out becomes
   an `errorSource`, which turns the same request into a success-with-empty-apps. The reference agent
@@ -1256,9 +1338,9 @@ where nothing failed when the guard was removed.*
   the new four-agent test present — but it passes because of timing, not because of a barrier. Fix
   by asserting on what makes the claim (no candidates for that intent) rather than on a literal that
   encodes an assumption about the rest of the desktop.
-- [ ] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** `DemoteOnRefusal`'s
-  `<summary>` sits immediately above `TryRecoverDrainedQueue`'s, so one member carries two summaries
-  and the other none. Harmless today; emits CS1571 if XML doc generation is ever turned on.
+- [x] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** (fixed 2026-09-06)
+  `DemoteOnRefusal`'s `<summary>` sat immediately above `TryRecoverDrainedQueue`'s; it now sits on
+  its own member.
 
 - [x] **A production-grade integration spec for the localhost FDC3 API** (done 2026-07-30).
   `docs/FDC3-WIRE-SPEC.md` — 2100 lines, 8 Mermaid diagrams (6 sequence, a connection state

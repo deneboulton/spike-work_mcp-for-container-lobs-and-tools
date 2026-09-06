@@ -107,6 +107,33 @@ public sealed record Fdc3BridgeOptions
     public string DuplicateNamePolicy { get; init; } = "derive";
 
     /// <summary>
+    /// What the vendored bridging schema's verdict on an inbound frame is FOR
+    /// (<see cref="Protocol.BridgingSchemaCatalog"/>).
+    ///
+    /// <para><c>"warn"</c> (default) evaluates every frame off the receive loop, logs each
+    /// violation and counts it (<c>mcpbridge.fdc3.inbound.schema_violations</c>), and changes
+    /// nothing about how the frame is then handled. <c>"off"</c> skips the evaluation.</para>
+    ///
+    /// <para><c>"refuse"</c> is the spec's posture — "when a request message is malformed the
+    /// bridge MUST send a bridge error response message with `BridgingError.MalformedMessage`" —
+    /// and it costs two things a deployment should choose with its eyes open. First, the
+    /// evaluation (≈200 µs per frame) runs ON the receive loop, because a verdict that gates
+    /// handling cannot be taken later. Second, forward compatibility: the v2.2.3 schemas close
+    /// most payloads with <c>additionalProperties: false</c>, so an agent built for a later FDC3
+    /// revision is refused wholesale on the first member it adds. What refusal does, by
+    /// exchange (<see cref="Protocol.SchemaRefusals"/>): a request with a response type is
+    /// answered <c>MalformedMessage</c> on that type; a Request-only frame (<c>broadcastRequest</c>,
+    /// every <c>PrivateChannel.*</c>) on the generic error shape typed as the request, per the
+    /// spec; a request with no <c>requestUuid</c> is dropped; a schema-invalid <c>handshake</c>
+    /// closes the socket exactly as an unbindable one does; and a response an agent sends to the
+    /// bridge's own request is NOT judged here — the waiter that asked applies the
+    /// bind-or-MalformedMessage rule. The default stays <c>"warn"</c>: watch the counter go flat
+    /// on the agents actually connected, then switch.</para>
+    /// </summary>
+    [Required, AllowedValues("off", "warn", "refuse")]
+    public string InboundSchemaCheck { get; init; } = "warn";
+
+    /// <summary>
     /// How long a socket may sit between <c>hello</c> and <c>handshake</c>. The spec sets no
     /// bound; we do, because an accepted socket that never handshakes is a free slot held by
     /// anyone who can open a TCP connection.

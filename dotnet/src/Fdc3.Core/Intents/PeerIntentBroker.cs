@@ -25,9 +25,9 @@ namespace Fdc3.Core.Intents;
 // ============================================================================
 
 /// <summary>
-/// Who is asking, in the only two terms the peer machinery needs: the agent name to stamp on
-/// <c>meta.source</c> (the anti-impersonation rule in wire form — a peer cannot forge who asked)
-/// and the session to exclude from a fan-out.
+/// Who is asking, in the terms the peer machinery needs: the agent name to stamp on
+/// <c>meta.source</c> (the anti-impersonation rule in wire form — a peer cannot forge who asked),
+/// the app that asked as the origin disclosed it, and the session to exclude from a fan-out.
 /// </summary>
 /// <param name="Peers">The connected-agent set, passed per call so the registry can own the
 /// router without a DI cycle.</param>
@@ -35,7 +35,16 @@ namespace Fdc3.Core.Intents;
 /// name when the container is asking.</param>
 /// <param name="ExcludeSessionId">The asker's own session, so an agent is never asked its own
 /// question. Null when the asker holds no socket (the container).</param>
-public readonly record struct PeerAsk(IAgentPeers Peers, string AskerAgentName, string? ExcludeSessionId);
+/// <param name="AskerApp">The originating APP, when the origin said which one: carried through
+/// onto the forwarded <c>meta.source</c> beside the bridge's own agent stamp. The spec forwards
+/// the source and adds to it — "the `desktopAgent` properties of the `meta.source` field MUST be
+/// provided, and should be overwritten by the Bridge" (agent-bridging/spec.md) — and of the
+/// exchanges this bridge forwards, every one except <c>findIntent</c> types that source as an
+/// <c>AppIdentifier</c> (<c>findInstances</c> and <c>getAppMetadata</c> also keep the wide
+/// form, but those are refused here, never forwarded), so an agent-only stamp is a frame a
+/// strict peer rejects. Null when the origin sent no app identity,
+/// which only a non-conformant origin does.</param>
+public readonly record struct PeerAsk(IAgentPeers Peers, string AskerAgentName, string? ExcludeSessionId, AppIdentifier? AskerApp = null);
 
 /// <summary>
 /// Where a forwarded raise's two-phase answer goes. Implementations must tolerate being called
@@ -201,7 +210,7 @@ public sealed class PeerIntentBroker(
         {
             var agentName = peer.AssignedName!;
             var agentId = Agent(agentName);
-            var (resp, sent) = await AskPeerAsync(peer, requestType, payload!, ask.AskerAgentName, deadline, operation, ct).ConfigureAwait(false);
+            var (resp, sent) = await AskPeerAsync(peer, requestType, payload!, ask, deadline, operation, ct).ConfigureAwait(false);
             lock (collation.Gate)
             {
                 if (resp is null || resp.IsError || !onSuccess(resp, agentId))
@@ -297,14 +306,14 @@ public sealed class PeerIntentBroker(
 
     /// <summary>Send one request to one peer and await its single response.</summary>
     private async Task<PeerAskResult> AskPeerAsync<TPayload>(
-        AgentSession peer, string requestType, TPayload payload, string askerName, TimeSpan deadline, string operation, CancellationToken ct)
+        AgentSession peer, string requestType, TPayload payload, PeerAsk ask, TimeSpan deadline, string operation, CancellationToken ct)
     {
         var uuid = Guid.NewGuid().ToString();
         var agentName = peer.AssignedName!;
         var tcs = new TaskCompletionSource<AgentResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = peer.AwaitResponses(uuid, resp => { tcs.TrySetResult(resp); return true; });
 
-        if (!peer.TrySend(BridgeRequest(requestType, payload, uuid, askerName)))
+        if (!peer.TrySend(BridgeRequest(requestType, payload, uuid, ask)))
         {
             // Queue full — an errorSource, not a stall. Deliberately NOT recorded as a latency:
             // nothing was ever asked, so a zero here would drag the peer's distribution down and
@@ -415,7 +424,20 @@ public sealed class PeerIntentBroker(
             return false;
         });
 
-        if (!target.TrySend(BridgeRequest(IntentMessageTypes.RaiseIntentRequest, payload, fwdUuid, ask.AskerAgentName)))
+        // `meta.destination` rides along, rebuilt from the target the raise names. The raise
+        // exchange is the one whose meta REQUIRES it — raiseIntentAgentRequest.schema.json:
+        // `required: ["requestUuid","timestamp","destination","source"]` — and the spec's own
+        // example forwards it untouched ("duplicates the app argument so that the message is
+        // routed like any other", agent-bridging/ref/raiseIntent.md). Stamped with the target's
+        // ASSIGNED name rather than copied from the origin's frame, for the same reason source is:
+        // routing facts on a forwarded frame are the bridge's to state.
+        var destination = new BridgeParticipantIdentifier
+        {
+            AppId = payload.App.AppId,
+            InstanceId = payload.App.InstanceId,
+            DesktopAgent = agentName,
+        };
+        if (!target.TrySend(BridgeRequest(IntentMessageTypes.RaiseIntentRequest, payload, fwdUuid, ask, destination)))
         {
             diagnostics?.PeerFailed(agentName, IntentOperations.RaiseIntent, PeerFailureReasons.QueueFull);
             activity?.SetStatus(ActivityStatusCode.Error, "target agent queue full");
@@ -442,17 +464,25 @@ public sealed class PeerIntentBroker(
         }
     }
 
-    private BridgeRequestMessage BridgeRequest<TPayload>(string type, TPayload payload, string requestUuid, string sourceAgent) => new()
+    private BridgeRequestMessage BridgeRequest<TPayload>(
+        string type, TPayload payload, string requestUuid, PeerAsk ask, BridgeParticipantIdentifier? destination = null) => new()
     {
         Type = type,
         Payload = JsonSerializer.SerializeToElement(payload, Fdc3Json.Options),
-        // A bridgeRequest's meta.source is REQUIRED and stamped by the bridge with the ORIGINATING
-        // agent — the anti-impersonation rule in wire form (a peer cannot forge who asked).
+        // A bridgeRequest's meta.source is REQUIRED and its `desktopAgent` is stamped by the bridge
+        // with the ORIGINATING agent — the anti-impersonation rule in wire form (a peer cannot
+        // forge who asked). The app half is the origin's own claim, forwarded as the spec says
+        // ("Augment request messages with `meta.source.desktopAgent` information" — augment, not
+        // replace): it is what a peer sees as the asking app, and what the schemas type the field
+        // as on every forwarded exchange but findIntent.
         Meta = new BridgeRequestMeta
         {
             RequestUuid = requestUuid,
             Timestamp = time.GetUtcNow(),
-            Source = BridgeParticipantIdentifier.ForAgent(sourceAgent),
+            Source = ask.AskerApp is { } app
+                ? new BridgeParticipantIdentifier { AppId = app.AppId, InstanceId = app.InstanceId, DesktopAgent = ask.AskerAgentName }
+                : BridgeParticipantIdentifier.ForAgent(ask.AskerAgentName),
+            Destination = destination,
         },
     };
 

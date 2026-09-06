@@ -205,11 +205,21 @@ export type Fdc3IntentResult = z.infer<typeof Fdc3IntentResultSchema>;
  */
 export const RemoteRouteSchema = z.array(z.string()).optional();
 
+/**
+ * The container app asking, as the kernel's broker learnt it from the runtime's client identity.
+ * It becomes the app half of `meta.source` on the request the bridge fans out to peers: the
+ * bridging schemas type that field as an `AppIdentifier` on `findIntentsByContext` (and merely
+ * permit one on `findIntent`), so a peer that validates strictly refuses a fan-out that names
+ * only an agent.
+ */
+const RemoteSourceSchema = Fdc3AppIdentifierSchema.optional();
+
 export const RemoteFindIntentSchema = z.object({
   type: z.literal(RemoteIntentMessageTypes.findIntent),
   intent: z.string().min(1),
   context: Fdc3ContextSchema.optional(),
   resultType: z.string().optional(),
+  source: RemoteSourceSchema,
   route: RemoteRouteSchema,
 });
 export type RemoteFindIntent = z.infer<typeof RemoteFindIntentSchema>;
@@ -218,6 +228,7 @@ export const RemoteFindIntentsByContextSchema = z.object({
   type: z.literal(RemoteIntentMessageTypes.findIntentsByContext),
   context: Fdc3ContextSchema,
   resultType: z.string().optional(),
+  source: RemoteSourceSchema,
   route: RemoteRouteSchema,
 });
 export type RemoteFindIntentsByContext = z.infer<typeof RemoteFindIntentsByContextSchema>;

@@ -27,6 +27,7 @@ The only HTTP this server exposes is:
 |---|---|
 | `GET /healthz` | Liveness. `200 {"status":"ok"}` if the process is up. |
 | `GET /readyz` | Readiness **verdict plus the live configuration**, including `fdc3Agents` (every connected agent's assigned name, state and last-seen) and `fdc3Limits` (every bound and timeout as this process is actually running them). `503` when the surface is misconfigured — see [Readiness](#8-readiness-and-what-it-tells-you). |
+| `POST /fdc3/validate` | **For you, while building.** Send one frame as the body; get the vendored schema's verdict back as JSON — `valid`, the schema(s) it was held to, and the first violations when it failed. `?direction=bridge-to-agent` checks a frame you *parse* instead. See [8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect). |
 | `POST/GET/DELETE /mcp` | An unrelated surface: Model Context Protocol over streamable HTTP, for AI clients. Nothing in this document applies to it. |
 | `GET /fdc3` **without** an `Upgrade: websocket` header | `400 Bad Request`, body `expected a websocket upgrade`. This is the whole of `/fdc3`'s HTTP behaviour. |
 
@@ -858,10 +859,16 @@ validation a MUST — *"It is the Bridge's responsibility to validate all messag
 from Desktop Agents. When a request message is malformed the bridge MUST send a bridge error
 response message with `BridgingError.MalformedMessage` error to the sender."*
 
-Presence is what is checked, not shape: `source` is a `oneOf [AppIdentifier,
-DesktopAgentIdentifier]`, so an agent-only source is fine; and a `destination` without a
-`desktopAgent` is accepted, because `:531` makes that member a SHOULD (such a request is then
-answered locally — see [2.2](#22-meta-fields-by-direction)).
+Presence is what is checked, not shape. On the generic envelope `source` is a `oneOf
+[AppIdentifier, DesktopAgentIdentifier]`, so an agent-only source is accepted; a `destination`
+without a `desktopAgent` is accepted, because `:531` makes that member a SHOULD (such a request is
+then answered locally — see [2.2](#22-meta-fields-by-direction)); and a `destination` without an
+`appId` is accepted too. Know, though, that the raise's **own** base schema narrows both:
+`meta.source` to `AppRequestSource` (an `AppIdentifier`) and `meta.destination` to
+`AppDestination` — `allOf [DesktopAgentIdentifier, AppIdentifier]`, so **both** `appId` and
+`desktopAgent` (`bridging/common.schema.json`). Send them that way. The schema check
+([5.3](#53-malformed-frames-two-different-treatments)) reports the narrower violation under the
+default `warn` posture and refuses it under `refuse`; the enforcement described here does neither.
 
 The other two tightened exchanges are ones this bridge does not serve at all, so their `source`
 requirement never bites you here.
@@ -882,13 +889,19 @@ authoritative:
 > prevent spoofing of request message origins."
 > — `agent-bridging/spec.md`
 
-So **you cannot forge who asked, and you should not try to.** The one thing this bridge *does*
-read from your `meta.source` is the app identity on a `raiseIntentRequest`: if you send
-`source: { appId, instanceId? }`, that app is recorded as the holder of any result channel the
-raise returns, and becomes the `meta.destination` on frames repeated to you on that channel.
-`RequestSource` is a `oneOf [AppIdentifier, DesktopAgentIdentifier]`
-(`bridging/common.schema.json`), so an agent-only source is legitimate and not a malformation —
-it just means the bridge addresses you by agent alone.
+So **you cannot forge who asked, and you should not try to.** What the bridge forwards is your
+`meta.source` **augmented**, not replaced: the `appId` and `instanceId` you sent, with `desktopAgent`
+set to your assigned name — *"Augment request messages with `meta.source.desktopAgent`
+information"* (`agent-bridging/spec.md`). That app identity is also what the bridge reads from a
+`raiseIntentRequest`: if you send `source: { appId, instanceId? }`, that app is recorded as the
+holder of any result channel the raise returns, and becomes the `meta.destination` on frames
+repeated to you on that channel. On the generic envelope `RequestSource` is a
+`oneOf [AppIdentifier, DesktopAgentIdentifier]` (`bridging/common.schema.json`), so an agent-only
+source is accepted — but note that of the exchanges this bridge forwards, every one except
+`findIntent` narrows it to `AppRequestSource`, an `AppIdentifier`, in its own base schema
+(`findInstances` and `getAppMetadata` keep the wide form, and are answered here, not forwarded). This bridge does not refuse an
+agent-only source on those; it forwards it as it is, and the agent you raised at then receives a
+frame its schema rejects. **Send an app identity.**
 
 **`meta.destination` is the routing key — set it.** The standard asks a Desktop Agent to copy
 an API call's target into `meta.destination`:
@@ -931,8 +944,10 @@ what makes a drift on our side your test failure rather than your silent misread
 
 The one asymmetry worth knowing on the **inbound** side: `bridgeRequest` (what the bridge sends
 *you* when it fans out or forwards) has `meta` `required: ["requestUuid","timestamp","source"]` —
-`source` is **always** present and is the bridge's own stamp of who asked. `destination` is present
-only when the original request carried one.
+`source` is **always** present: the asking app as it disclosed itself, with `desktopAgent` the
+bridge's own stamp of which agent it came from. `destination` is present on every forwarded
+`raiseIntentRequest` — its schema requires it, and the bridge rebuilds it from the target it resolved,
+so `desktopAgent` there is the target's assigned name — and absent on forwarded discovery requests.
 
 **`meta.errorDetails` items are error *literals*, not messages.** See
 [5.1](#51-the-closed-24-member-error-union). The schema types them
@@ -978,10 +993,12 @@ metadata the *bridge* publishes must.
 - **Field names are literal.** `supportedFDC3Versions`, `OriginatingAppMetadata`,
   `UserChannelMembershipAPIs`, `DesktopAgentBridging` — no naming policy derives these. The
   bridge is **case-sensitive**; `supportedFdc3Versions` is a different, unrecognised field.
-- **`additionalProperties: false` is nearly universal** in these schemas. This bridge does not
-  *reject* your extra fields (a peer implementing a later experimental revision should not be
-  refused wholesale over one key) but it never round-trips them either: it re-emits only what
-  it models. Do not use an extra field as a channel for anything.
+- **`additionalProperties: false` is nearly universal** in these schemas. Under the default
+  `warn` posture this bridge does not *reject* your extra fields (a peer implementing a later
+  experimental revision should not be refused wholesale over one key) — it reports them — and
+  under `refuse` it does reject them ([5.3](#53-malformed-frames-two-different-treatments)).
+  Either way it never round-trips them: it re-emits only what it models. Do not use an extra
+  field as a channel for anything.
 - **Omit optionals; do not send `null`.** The bridge omits null members rather than writing
   `null`. Mirror that. The **one exception** is
   `PrivateChannel.onAddContextListener` / `.onUnsubscribe`, whose `contextType` is
@@ -1291,7 +1308,8 @@ instance of the target application'"*.
   "meta": {
     "requestUuid": "7c11a2e3-4b5d-4f60-a718-9d0e1f2a3b4c",
     "timestamp": "2026-07-30T09:18:44.010Z",
-    "source": { "appId": "acme-blotter", "instanceId": "blotter-1" }
+    "source": { "appId": "acme-blotter", "instanceId": "blotter-1" },
+    "destination": { "appId": "fx-trader", "instanceId": "inst-7c1a", "desktopAgent": "openfin-container" }
   }
 }
 ```
@@ -1300,9 +1318,9 @@ instance of the target application'"*.
 |---|---|---|---|
 | `payload.intent` | string | ✔ | |
 | `payload.context` | `Context` | ✔ | Must be an object with a string `type`. Validated — see below. |
-| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. |
-| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. Its `appId`/`instanceId` also become your identity as a result-channel holder. |
-| `meta.destination` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | Same: required by the raise schema and **enforced**. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
+| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. If you route by `meta.destination` and leave `desktopAgent` off `app`, the forwarded `payload.app` carries the target's assigned name — its schema (`AppDestination`) requires one. |
+| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. The same schema types it `AppRequestSource`, an `AppIdentifier`; an agent-only source is accepted here but forwarded as it is, which a strict target refuses (see [2.2](#22-meta-fields-by-direction)). Its `appId`/`instanceId` also become your identity as a result-channel holder. |
+| `meta.destination` | `AppDestination` = `appId` **and** `desktopAgent` | **✔** | Required by the raise schema and its presence **enforced**. Its shape is `AppDestination` (`allOf [DesktopAgentIdentifier, AppIdentifier]`, `bridging/common.schema.json`), so send **both** members — the standard's own example duplicates the `app` argument here. An agent-only destination is accepted and routed, and reported by the warn-only schema check. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
 
 **Where your raise goes**, decided from `meta.destination.desktopAgent` when you set one and from
 `payload.app.desktopAgent` otherwise. The table reads on whichever applied:
@@ -1899,6 +1917,31 @@ Three consequences for your client:
    above: dropping a frame for a feature the bridge advertises no support for is judged
    honest, and is not a reason to kill an otherwise healthy agent.
 
+**And one thing that happens alongside all four tiers: every frame you send is evaluated against
+its vendored schema, and a violation is logged and counted — never refused.** The tiers above are
+hand-written checks and they decide; the schema check only *reports* (`Fdc3:InboundSchemaCheck`,
+`warn` by default, `off` to skip it; the count is
+`mcpbridge.fdc3.inbound.schema_violations`, by frame type). So a `raiseIntentRequest` whose
+`meta.source` names only an agent is accepted and forwarded, and the bridge's log says its
+schema wanted an `AppIdentifier` there. The refusal the standard's MUST asks for is a decision
+about forward compatibility as much as conformance — an agent built for a later FDC3 revision
+carries members these schemas close against — so it is a deployment's choice:
+`Fdc3:InboundSchemaCheck=refuse`. Under it the schema's verdict is taken on the receive loop and
+acted on, and **what a refusal looks like does not change** — only what counts as malformed widens
+to the whole schema:
+
+| Under `refuse`, a schema-invalid… | Gets |
+|---|---|
+| request of an exchange that has a response (`findIntent*`, `raiseIntent`, `open`, `findInstances`, `getAppMetadata`) | `bridgeErrorResponse`, `payload.error: "MalformedMessage"`, `type` matching your request, your `requestUuid` quoted; socket **survives** |
+| Request-only frame (`broadcastRequest`, every `PrivateChannel.*`) | the **generic** `bridgeErrorResponse` shape with `type` set to **your request's type**, `payload.error: "MalformedMessage"`, your `requestUuid` quoted — *"For 'request only' message exchanges, no specific error response schema is provided. Hence, the generic Bridge Error Response Message schema should be used for such messages (with the type set to match the request message type)"* (`agent-bridging/spec.md`); socket **survives** |
+| request with no `requestUuid` | **dropped**, logged — nothing to correlate a refusal to; socket survives |
+| `handshake` | close `1002`, reason `MalformedMessage` — the same as an unbindable one |
+| response to a request the bridge made | **not judged here**: routed to the waiter that asked, which applies bind-or-`MalformedMessage` |
+
+Check `fdc3Limits.inboundSchemaCheck` on `/readyz` to know which posture you are talking to;
+[8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect) gives you the same verdict on
+demand, before you connect, whichever it is.
+
 One more thing that will not happen: **a late response is discarded, not delivered.** If a
 peer answers after its deadline, the bridge drops it — *"discard the response message (as it is
 a delayed to a request that has timed out or is otherwise invalid)"*. So your collated response
@@ -2451,6 +2494,84 @@ Two things to know about the verdict:
 
 Nothing secret is published here: `authRequired` is a boolean posture, not a credential.
 
+`fdc3Limits.inboundSchemaCheck` is one more posture, and the one that changes what you get back:
+`warn` (the default) means every frame you send is evaluated against its vendored schema and a
+violation is **logged and counted, never refused**; `refuse` means a schema-invalid request is
+answered `MalformedMessage` — see [5.3](#53-malformed-frames-two-different-treatments) for the
+exact table; `off` means neither.
+
+### 8.1 `POST /fdc3/validate`: the schema's verdict before you connect
+
+The same catalog the bridge holds your frames to, as an HTTP call you can make from a test, a
+script or a terminal while you are still building. It touches no bridge state, needs no socket
+and no authentication, and it discloses nothing but the spec.
+
+**Request.** The body is **one bridging frame**, exactly as you would send it on the socket. The
+optional `direction` query selects the schema family:
+
+| `direction` | Checks the frame as | Use it for |
+|---|---|---|
+| `agent-to-bridge` (default) | something **you send** — the `*AgentRequest` / `*AgentResponse` / `handshake` schemas | your client's outbound frames |
+| `bridge-to-agent` | something **you receive** — the `*BridgeRequest` / `*BridgeResponse` / connection-step schemas | a captured frame you are writing a parser against |
+
+```bash
+curl -s -X POST http://localhost:7346/fdc3/validate \
+  -H 'content-type: application/json' \
+  -d '{ "type": "raiseIntentRequest",
+        "payload": { "intent": "CreateFxOrder", "context": { "type": "demo.fx.order" }, "app": { "appId": "fx-trader" } },
+        "meta": { "requestUuid": "r-1", "timestamp": "2026-09-06T10:00:00Z", "source": { "appId": "acme-blotter" } } }'
+```
+
+**Response** — always `200` when the request itself was well-formed; the verdict is in the body:
+
+```json
+{
+  "valid": false,
+  "direction": "agent-to-bridge",
+  "type": "raiseIntentRequest",
+  "schemas": ["bridging/raiseIntentAgentRequest.schema.json"],
+  "detail": "`raiseIntentRequest` frame failed bridging/raiseIntentAgentRequest.schema.json: /payload/app: Required properties [\"desktopAgent\"] are not present; /meta: Required properties [\"destination\"] are not present"
+}
+```
+
+That response is a verbatim capture from a running bridge (2026-09-06), pretty-printed. A stray
+member inside an identity node is reported in its own words rather than as a schema path:
+
+```json
+{ "valid": false, "direction": "agent-to-bridge", "type": "findIntentRequest",
+  "schemas": ["bridging/findIntentAgentRequest.schema.json"],
+  "detail": "`findIntentRequest` frame carries undeclared member(s) [type] in `meta.source`, which the schema closes with unevaluatedProperties: false" }
+```
+
+`schemas` names the vendored file(s) the frame was held to, under
+`spec/fdc3/v2.2.3/packages/fdc3-schema/schemas/` — a response `type` lists its success and error
+shapes, and the frame passes if either accepts it. `detail` is `null` on success and otherwise the
+first few violations, each as a JSON-pointer path and the rule it broke. A `type` the protocol does
+not define for that direction is itself a failure (`hello` sent *to* the bridge, say).
+
+**What is `400`, and what is not.** A body that is not JSON, or not a single object, or a
+`direction` other than the two above, is `400` with a one-line reason — those are faults in the
+request, not in the frame. A frame that fails its schema is *never* `400`: that is the answer you
+came for, and it is `200 { "valid": false, … }`. The body is bounded by the same
+[frame ceiling](#56-the-frame-size-ceiling) as the socket.
+
+**Three things this verdict is not.**
+
+- It is not what the bridge will *do* with the frame. The socket refuses on the hand-written
+  checks in [5.3](#53-malformed-frames-two-different-treatments), which are narrower than the
+  schema; a frame can be `valid: false` here and still be answered, and a scanner-shaped `type`
+  is `valid: false` here and silently dropped there. Conformance and behaviour are two lists.
+- It is not the standard's own validator. Three constructs in the vendored v2.2.3 schemas are
+  normalised so a 2020-12 evaluator honours them as a draft-07 one would (`unevaluatedProperties:
+  false` dropped, `oneOf` read as `anyOf`, tuple-form `items` read as every-item) — each documented in
+  `Fdc3SchemaDialect` with the schema line it answers to, and each strictly *more* permissive than
+  the raw text except on `sources` arrays, where every element is checked rather than only the
+  first. The identity objects (`meta.source`, `meta.destination`, `payload.app`) are then
+  re-closed by hand, so a stray member inside one is still reported.
+- It is not a substitute for the reference client's own validation. `packages/fdc3-agent` rejects
+  a malformed frame *it receives* rather than stripping it; this endpoint is the same rule offered
+  to a client written in anything.
+
 ---
 
 ## 9. A working reference client
@@ -2461,7 +2582,9 @@ discovers, raises, consumes result channels, and — in provider mode — answer
 bridge forwards to it. It validates every frame against a mirror of the vendored schemas, so it
 is also the repo's independent check that this wire is genuinely FDC3-shaped.
 
-If you have access to it, three files answer most "what exactly do I send?" questions:
+If you have access to it, its [README](../packages/fdc3-agent/README.md) is the ten-minute
+version — connect, discover, raise, stream, provide — and three files answer most "what exactly do
+I send?" questions:
 
 | File | What it settles |
 |---|---|

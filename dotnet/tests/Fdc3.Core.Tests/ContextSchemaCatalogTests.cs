@@ -160,14 +160,20 @@ public sealed class ContextSchemaCatalogTests
     public void A_non_object_or_typeless_context_is_refused(string json) =>
         Assert.Equal("context must be an object with a non-empty string `type`", Catalog.Validate(Json(json)));
 
-    private static string RepoRoot()
+    /// <summary>
+    /// The schema-valued <c>unevaluatedProperties</c> is a TYPE rule, and it must survive the
+    /// dialect rewrite: <c>context.schema.json</c> types every member of <c>id</c> as a string
+    /// (<c>"unevaluatedProperties": { "type": "string" }</c>), so a numeric ticker is not an
+    /// instrument. <see cref="Fdc3SchemaDialect"/> drops only the boolean <c>false</c> form; this
+    /// is the mutation that proves it did not drop this one.
+    /// </summary>
+    [Fact]
+    public void An_identifier_map_member_that_is_not_a_string_is_refused()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "spec", "fdc3", "v2.2.3")))
-        {
-            dir = dir.Parent;
-        }
-        Assert.NotNull(dir);
-        return dir!.FullName;
+        var detail = Catalog.Validate(Json("""{"type":"fdc3.instrument","id":{"ticker":42}}"""));
+        Assert.NotNull(detail);
+        Assert.Contains("/id/ticker", detail);
     }
+
+    private static string RepoRoot() => Spec.RepoRoot();
 }

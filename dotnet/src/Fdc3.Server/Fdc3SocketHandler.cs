@@ -16,6 +16,7 @@ namespace Fdc3.Server;
 /// </summary>
 public sealed class Fdc3SocketHandler(
     IAgentSessionRegistry registry,
+    IAgentChannelFactory channels,
     Fdc3BridgeOptions options,
     ILogger<Fdc3SocketHandler> log)
 {
@@ -31,7 +32,7 @@ public sealed class Fdc3SocketHandler(
 
     public async Task HandleAsync(WebSocket socket, CancellationToken ct)
     {
-        var session = await registry.AcceptAsync(new WebSocketAgentChannel(socket), ct).ConfigureAwait(false);
+        var session = await registry.AcceptAsync(channels.Create(socket), ct).ConfigureAwait(false);
         var closeReason = AgentCloseReason.Normal;
         var closeDescription = "bye";
         try

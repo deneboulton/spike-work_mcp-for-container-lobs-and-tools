@@ -12,6 +12,15 @@ namespace Fdc3.Core.Tests;
 /// our own record types — which is the whole point when the contract under test is an
 /// external schema.
 ///
+/// <para>And every frame is held to that external schema on arrival. What the bridge emits is
+/// what an integrator parses, and the golden tests pin bytes against OUR expectations — which is
+/// how a stray serialized <c>type</c> inside a <c>PrivateChannel.broadcast</c> payload survived
+/// until a human wrote the wire doc and noticed. So each send is evaluated against the vendored
+/// bridge-direction schema for its <c>type</c> (<see cref="BridgingSchemas"/>), and the first
+/// violation fails the test the moment it next looks at <see cref="Sent"/>. Recorded rather than
+/// thrown from <see cref="SendAsync"/>, because a throw there reads to the session as a dead
+/// socket and turns a conformance finding into a teardown test.</para>
+///
 /// <see cref="Block"/> makes it a slow consumer: sends park until <see cref="Release"/>,
 /// which is how the bounded-queue behaviour is exercised without a sleep anywhere. The park
 /// observes the cancellation token, so disposing a session never hangs a test.
@@ -21,6 +30,7 @@ internal sealed class FakeAgentChannel : IAgentChannel
     private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _sendCount = new(0);
     private readonly List<JsonElement> _sent = [];
+    private readonly List<string> _violations = [];
     private readonly Lock _gate = new();
 
     public bool Block { get; init; }
@@ -29,20 +39,64 @@ internal sealed class FakeAgentChannel : IAgentChannel
 
     public IReadOnlyList<JsonElement> Sent
     {
-        get { lock (_gate) return [.. _sent]; }
+        get
+        {
+            AssertConformant();
+            lock (_gate) return [.. _sent];
+        }
     }
 
     public IReadOnlyList<JsonElement> SentOfType(string type) =>
         [.. Sent.Where(e => e.GetProperty("type").GetString() == type)];
 
+    /// <summary>Every schema violation among the frames sent so far, in send order.</summary>
+    public IReadOnlyList<string> SchemaViolations
+    {
+        get { lock (_gate) return [.. _violations]; }
+    }
+
+    private readonly TaskCompletionSource _parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Resolves once the pump has entered its first send and parked there (requires
+    /// <see cref="Block"/>). A test that fills the queue behind a parked pump must wait for this
+    /// first: the pump is a background task, and on a slow runner it can still be between
+    /// AcceptAsync and its first dequeue when the test delivers the handshake — at which point
+    /// `hello` is still IN the queue, the announcement the handshake provokes is refused as
+    /// overflow, and every count the test goes on to assert is off by one.
+    /// </summary>
+    public async Task WaitForParkAsync()
+    {
+        Assert.True(Block, "WaitForParkAsync is only meaningful on a blocking channel");
+        Assert.True(await Task.WhenAny(_parked.Task, Task.Delay(TimeSpan.FromSeconds(5))) == _parked.Task, "the pump never parked in its first send");
+    }
+
     public async ValueTask SendAsync(ReadOnlyMemory<byte> utf8, CancellationToken ct)
     {
-        if (Block) await _released.Task.WaitAsync(ct).ConfigureAwait(false);
+        if (Block)
+        {
+            _parked.TrySetResult();
+            await _released.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
         // Clone out of the document so the element outlives it, exactly as production code
         // must when it holds onto anything a frame carried.
         var element = JsonDocument.Parse(utf8).RootElement.Clone();
-        lock (_gate) _sent.Add(element);
+        var violation = BridgingSchemas.Check(element);
+        lock (_gate)
+        {
+            _sent.Add(element);
+            if (violation is not null) _violations.Add(violation);
+        }
         _sendCount.Release();
+    }
+
+    private void AssertConformant()
+    {
+        string[] violations;
+        lock (_gate) violations = [.. _violations];
+        if (violations.Length == 0) return;
+        throw new Xunit.Sdk.XunitException(
+            "the bridge sent a frame that violates the vendored FDC3 bridging schema:\n  " + string.Join("\n  ", violations));
     }
 
     /// <summary>
@@ -62,6 +116,7 @@ internal sealed class FakeAgentChannel : IAgentChannel
         {
             Assert.True(await _sendCount.WaitAsync(TimeSpan.FromSeconds(5)), $"only {Sent.Count} of {count} frames were sent");
         }
+        AssertConformant();
     }
 
     /// <summary>
@@ -78,7 +133,11 @@ internal sealed class FakeAgentChannel : IAgentChannel
     {
         for (var i = 0; i < 250; i++)
         {
-            if (ClosedWith is { } reason) return reason;
+            if (ClosedWith is { } reason)
+            {
+                AssertConformant();
+                return reason;
+            }
             await Task.Delay(20);
         }
         Assert.Fail("the socket was never closed");
@@ -128,6 +187,82 @@ internal sealed class FakeAgentChannel : IAgentChannel
         IsOpen = false;
         ClosedWith = reason;
     }
+}
+
+/// <summary>Where the vendored spec tree is, for tests that read it straight off disk.</summary>
+internal static class Spec
+{
+    /// <summary>The repository root — the directory that contains <c>spec/fdc3/v2.2.3</c>.</summary>
+    public static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "spec", "fdc3", "v2.2.3")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+        return dir!.FullName;
+    }
+
+    /// <summary><c>spec/fdc3/v2.2.3</c> itself.</summary>
+    public static string Fdc3Root() => Path.Combine(RepoRoot(), "spec", "fdc3", "v2.2.3");
+}
+
+
+/// <summary>
+/// The production <see cref="BridgingSchemaCatalog"/>, as the checker <see cref="FakeAgentChannel"/>
+/// holds every sent frame to. A thin wrapper on purpose: the tests must exercise the catalog the
+/// bridge ships with, not a test-side twin of it — a twin was how the loader and the dialect
+/// normalisation first lived here, and moving them into the product is what made them a
+/// guarantee rather than a test fixture.
+/// </summary>
+internal static class BridgingSchemas
+{
+    /// <summary>
+    /// One catalog for the suite. Its constructor builds and evaluates every mapped schema, which
+    /// is deliberately the expensive part: done here, once, at assembly load, no send pump or
+    /// receive loop ever pays for it under a timer — on a cold run that used to expire a
+    /// <see cref="FakeAgentChannel.WaitForSendsAsync"/> budget in a test that never mentioned schemas.
+    /// </summary>
+    public static readonly BridgingSchemaCatalog Catalog = new();
+
+    /// <summary>The schema(s) governing each frame type the bridge sends.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> ByType => Catalog.SchemasFor(FrameDirection.BridgeToAgent);
+
+    /// <summary>The built schema for a <c>directory/file.schema.json</c> name in the embedded set.</summary>
+    public static Json.Schema.JsonSchema Get(string name) => Fdc3SpecSchemas.Embedded.Get(name);
+
+    /// <summary>Null when <paramref name="frame"/> is a conformant bridge → agent frame, else the detail.</summary>
+    public static string? Check(JsonElement frame)
+    {
+        try
+        {
+            return Catalog.Validate(frame, FrameDirection.BridgeToAgent);
+        }
+        catch (Exception ex)
+        {
+            // A catalog fault is a finding about the checker, and it has to surface as one:
+            // thrown from the send pump it would read as a dead socket.
+            return $"could not be checked: {ex.Message}{(ex.InnerException is { } inner ? " — " + inner.Message : "")}";
+        }
+    }
+
+    /// <summary>The VENDORED text of one document, verbatim from the checkout — for the tests that pin the dialect's defects.</summary>
+    public static string RawText(string name)
+    {
+        var parts = name.Split('/');
+        var dir = parts[0] switch
+        {
+            "bridging" => Path.Combine("packages", "fdc3-schema", "schemas", "bridging"),
+            "api" => Path.Combine("packages", "fdc3-schema", "schemas", "api"),
+            "context" => Path.Combine("packages", "fdc3-context", "schemas", "context"),
+            var other => throw new ArgumentException($"unknown schema directory '{other}'"),
+        };
+        return File.ReadAllText(Path.Combine(Spec.Fdc3Root(), dir, parts[1]));
+    }
+
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void WarmUp() => _ = Catalog;
 }
 
 internal static class Frames

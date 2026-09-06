@@ -136,7 +136,8 @@ public sealed class IntentRequestRouter(
                     var intent = payload.Intent;
                     var context = payload.Context?.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, destination, ctk), scope, ct);
+                    var askerApp = AppSourceOf(frame);
+                    Background(session, IntentMessageTypes.FindIntentResponse, IntentOperations.FindIntent, requestUuid, ctk => RunFindIntentAsync(session, requestUuid, intent, context, resultType, peers, destination, askerApp, ctk), scope, ct);
                     handedOff = true;
                     break;
                 }
@@ -150,7 +151,8 @@ public sealed class IntentRequestRouter(
                     }
                     var context = payload.Context.Clone();
                     var resultType = payload.ResultType;
-                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, destination, ctk), scope, ct);
+                    var askerApp = AppSourceOf(frame);
+                    Background(session, IntentMessageTypes.FindIntentsByContextResponse, IntentOperations.FindIntentsByContext, requestUuid, ctk => RunFindIntentsByContextAsync(session, requestUuid, context, resultType, peers, destination, askerApp, ctk), scope, ct);
                     handedOff = true;
                     break;
                 }
@@ -357,7 +359,7 @@ public sealed class IntentRequestRouter(
         return new DiscoveryRoute(AskContainer: false, AskPeers: true, Peer: peer);
     }
 
-    private async Task RunFindIntentAsync(AgentSession session, string requestUuid, string intent, JsonElement? context, string? resultType, IAgentPeers peers, string? destination, CancellationToken ct)
+    private async Task RunFindIntentAsync(AgentSession session, string requestUuid, string intent, JsonElement? context, string? resultType, IAgentPeers peers, string? destination, AppIdentifier? askerApp, CancellationToken ct)
     {
         if (RouteDiscovery(session, IntentMessageTypes.FindIntentResponse, requestUuid, destination, peers) is not { } route) return;
 
@@ -372,7 +374,7 @@ public sealed class IntentRequestRouter(
         var find = new FindIntentRequestPayload { Intent = intent, Context = context, ResultType = resultType };
         if (route.AskPeers)
         {
-            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers), collation, (resp, agent) =>
+            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentRequest, find, Ask(session, peers, askerApp), collation, (resp, agent) =>
             {
                 // A peer whose answer does not bind is not consumed (false), so it collates as an
                 // errorSource like any other unusable reply — one malformed peer never costs the
@@ -393,7 +395,7 @@ public sealed class IntentRequestRouter(
             requestUuid, collation);
     }
 
-    private async Task RunFindIntentsByContextAsync(AgentSession session, string requestUuid, JsonElement context, string? resultType, IAgentPeers peers, string? destination, CancellationToken ct)
+    private async Task RunFindIntentsByContextAsync(AgentSession session, string requestUuid, JsonElement context, string? resultType, IAgentPeers peers, string? destination, AppIdentifier? askerApp, CancellationToken ct)
     {
         if (RouteDiscovery(session, IntentMessageTypes.FindIntentsByContextResponse, requestUuid, destination, peers) is not { } route) return;
 
@@ -418,7 +420,7 @@ public sealed class IntentRequestRouter(
         var find = new FindIntentsByContextRequestPayload { Context = context, ResultType = resultType };
         if (route.AskPeers)
         {
-            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers), collation, (resp, agent) =>
+            await peerBroker.FanOutAsync(IntentMessageTypes.FindIntentsByContextRequest, find, Ask(session, peers, askerApp), collation, (resp, agent) =>
             {
                 // Same contract as findIntent's collation above: an unbindable peer answer is not
                 // consumed, so it becomes an errorSource rather than an exception out of the fan-out.
@@ -436,9 +438,13 @@ public sealed class IntentRequestRouter(
             new FindIntentsByContextSuccessResponsePayload { AppIntents = appIntents }, requestUuid, collation);
     }
 
-    /// <summary>This session as an asker: its assigned name is stamped on peer requests, and it is excluded from its own fan-out.</summary>
-    private static PeerAsk Ask(AgentSession asker, IAgentPeers peers) =>
-        new(peers, asker.AssignedName ?? "unknown", asker.SessionId);
+    /// <summary>
+    /// This session as an asker: its assigned name is stamped on peer requests, the app it
+    /// disclosed in <c>meta.source</c> is forwarded beside that stamp, and it is excluded from its
+    /// own fan-out.
+    /// </summary>
+    private static PeerAsk Ask(AgentSession asker, IAgentPeers peers, AppIdentifier? askerApp) =>
+        new(peers, asker.AssignedName ?? "unknown", asker.SessionId, askerApp);
 
     // --- raiseIntent: local or forwarded -------------------------------------
 
@@ -536,9 +542,18 @@ public sealed class IntentRequestRouter(
                 return;
             }
             var relay = new SocketRelay(this, session, requestUuid, originApp);
-            var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = app };
+            // `payload.app` on a bridged raise is an `AppDestination` — `desktopAgent` required
+            // (raiseIntentAgentRequest.schema.json → common.schema.json#/$defs/AppDestination), and
+            // what leaves this bridge names the agent the raise was RESOLVED to — the target's
+            // assigned name — unconditionally. Routing reads `meta.destination` first (above), so an
+            // origin may legally have named agent X there and left `desktopAgent` off its app, or
+            // written a different name on it; either way the forwarded `app` and the forwarded
+            // `meta.destination` must agree, and the resolved target is the one fact here the bridge
+            // owns.
+            var forwardApp = app with { DesktopAgent = targetAgent };
+            var forward = new RaiseIntentRequestPayload { Intent = payload.Intent, Context = context, App = forwardApp };
             _ = Task.Run(() => MeasureRaiseAsync(targetAgent, relay, lease,
-                () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers), relay, ct)), CancellationToken.None);
+                () => peerBroker.ForwardRaiseAsync(target, forward, Ask(session, peers, originApp), relay, ct)), CancellationToken.None);
             return;
         }
 
@@ -650,8 +665,21 @@ public sealed class IntentRequestRouter(
                 ResolveError.ResolverUnavailable, originUuid, "the raise ended without an answer");
         }
 
+        /// <summary>
+        /// Phase 1's <c>intentResolution.source</c> — the app that took the intent, and therefore
+        /// the creator of any channel phase 2 hands over. Kept so the channel is recorded against
+        /// an app and not just an agent: every PrivateChannel frame the bridge later attributes to
+        /// the creator is typed <c>AppRequestSource</c>, an app identity, and an agent-only source
+        /// on those frames is what a strict holder rejects.
+        /// </summary>
+        private AppIdentifier? _creatorApp;
+
         public void Resolution(JsonElement payload, DesktopAgentIdentifier source)
         {
+            if (Fdc3Json.TryBind<RaiseIntentSuccessResponsePayload>(payload, out var body))
+            {
+                Volatile.Write(ref _creatorApp, body.IntentResolution.Source);
+            }
             MarkResolved();
             router.SendRaw(origin, IntentMessageTypes.RaiseIntentResponse, payload, originUuid, source);
         }
@@ -667,7 +695,7 @@ public sealed class IntentRequestRouter(
             {
                 // The key rather than the id: two agents may mint the same id, and binding the holder
                 // by id alone is what used to attach it to whichever channel answered to that id last.
-                var key = channels.RecordAgentCreated(channelId, source.DesktopAgent);
+                var key = channels.RecordAgentCreated(channelId, source.DesktopAgent, Volatile.Read(ref _creatorApp));
                 channels.BindHolder(key, origin, originApp);
             }
             TrySettle();

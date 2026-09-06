@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Fdc3.Core.Connection;
 using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Intents;
@@ -6,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Platform.Hosting;
@@ -54,6 +56,12 @@ public static class Fdc3SurfaceExtensions
         // alternative — a lazy singleton — would surface the same fault as a single failed raise
         // in the middle of a working day, or worse, as a silent decision to validate nothing.
         services.AddSingleton(new ContextSchemaCatalog());
+        // The bridging message schemas, built the same eager way and for the same reason. Both
+        // catalogs index the one embedded set (Fdc3SpecSchemas.Embedded), so this is one load;
+        // the constructor also evaluates every mapped schema once, so the receive loop never
+        // pays for a first evaluation. Applied to the socket per Fdc3:InboundSchemaCheck (warn by
+        // default, refuse when chosen) and the engine behind POST /fdc3/validate.
+        services.AddSingleton(new BridgingSchemaCatalog());
         // The intent surface (outside → in): the FDC3 projection over the same neutral registry
         // (IntentCatalog) and its wire face (IntentRequestRouter). The catalog resolves and
         // dispatches through the host-registered IProviderResolver / IInvocationDispatcher — one
@@ -88,6 +96,10 @@ public static class Fdc3SurfaceExtensions
         services.AddSingleton<IAgentPeers>(sp => sp.GetRequiredService<AgentSessionRegistry>());
         services.AddSingleton<IRemoteIntentGateway, RemoteIntentGateway>();
         services.AddSingleton<IRemoteIntentCoordinator, RemoteIntentCoordinator>();
+        // TryAdd, like the host's TimeProvider: the composition root states a default, and the
+        // assembled-host suite replaces it with a channel that can be made to stop draining — the
+        // one behaviour an in-memory test socket cannot produce on its own.
+        services.TryAddSingleton<IAgentChannelFactory, WebSocketAgentChannelFactory>();
         services.AddSingleton<Fdc3SocketHandler>();
         services.AddHostedService<Fdc3SweepWorker>();
         services.AddHostedService<Fdc3RemoteIntentWorker>();
@@ -105,6 +117,7 @@ internal sealed class Fdc3ProtocolSurface(
     Fdc3BridgeOptions options,
     IAgentSessionRegistry agents,
     IAgentAuthenticator auth,
+    BridgingSchemaCatalog schemas,
     ILogger<Fdc3ProtocolSurface> logger) : IProtocolSurface
 {
     public string Name => "fdc3";
@@ -159,6 +172,63 @@ internal sealed class Fdc3ProtocolSurface(
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             await handler.HandleAsync(socket, context.RequestAborted);
         });
+
+        // The one piece of HTTP on this surface that is FOR the integrator: hand it a frame, get
+        // the vendored schema's verdict back, before ever opening a socket. Nothing here touches
+        // bridge state — it is the same catalog the receive loop reports against, answering a
+        // question a team building an agent otherwise answers by reading 2,000 lines of wire doc
+        // and guessing. Read-only, unauthenticated, bounded by the same frame ceiling as the
+        // socket; the only thing it discloses is the spec.
+        endpoints.MapPost("/fdc3/validate", async context =>
+        {
+            var direction = context.Request.Query["direction"].ToString() switch
+            {
+                "" or "agent-to-bridge" => FrameDirection.AgentToBridge,
+                "bridge-to-agent" => FrameDirection.BridgeToAgent,
+                _ => (FrameDirection?)null,
+            };
+            if (direction is null)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsync("direction must be agent-to-bridge (default) or bridge-to-agent");
+                return;
+            }
+
+            var sizeLimit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+            if (sizeLimit is { IsReadOnly: false }) sizeLimit.MaxRequestBodySize = options.MaxFrameBytes;
+
+            JsonDocument frame;
+            try
+            {
+                frame = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            }
+            catch (JsonException ex)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsync($"body is not JSON: {ex.Message}");
+                return;
+            }
+            using (frame)
+            {
+                if (frame.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync("body must be one bridging frame: a JSON object { type, payload, meta }");
+                    return;
+                }
+                var type = frame.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                var detail = schemas.Validate(frame.RootElement, direction.Value);
+                var against = type is not null && schemas.SchemasFor(direction.Value).TryGetValue(type, out var names) ? names : [];
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    valid = detail is null,
+                    direction = direction.Value == FrameDirection.AgentToBridge ? "agent-to-bridge" : "bridge-to-agent",
+                    type,
+                    schemas = against,
+                    detail,
+                });
+            }
+        });
     }
 
     public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
@@ -189,6 +259,7 @@ internal sealed class Fdc3ProtocolSurface(
             // discloses nothing the caller does not already know about itself.
             ["allowedOrigins"] = options.AllowedOrigins,
             ["duplicateNamePolicy"] = options.DuplicateNamePolicy,
+            ["inboundSchemaCheck"] = options.InboundSchemaCheck,
             ["maxFrameBytes"] = options.MaxFrameBytes,
             ["outboundQueueDepth"] = options.OutboundQueueDepth,
             ["maxInFlightRequestsPerAgent"] = options.MaxInFlightRequestsPerAgent,

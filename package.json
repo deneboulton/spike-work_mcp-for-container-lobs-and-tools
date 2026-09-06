@@ -19,9 +19,13 @@
     "build": "npm run build -ws --if-present",
     "typecheck": "npm run typecheck -ws --if-present",
     "test": "npm run test -ws --if-present",
+    "check": "npm run typecheck && npm test && dotnet test dotnet --nologo",
     "up": "node scripts/up.mjs",
     "up:openfin": "node scripts/up.mjs --openfin",
     "capture:wire": "node scripts/capture-wire-examples.mjs"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

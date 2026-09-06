@@ -247,13 +247,6 @@ public sealed class AgentSession : IAsyncDisposable
     }
 
     /// <summary>
-    /// The liveness verdict a refused enqueue carries. Only from <see cref="AgentConnectionState.Active"/>:
-    /// a session already <see cref="AgentConnectionState.Degraded"/> keeps its
-    /// <see cref="DegradedSince"/>, so the grace clock that eventually closes it is not reset by
-    /// every further refusal, and a draining or terminal session is leaving under someone else's
-    /// decision. Test-and-set under the one lock, because fan-out and the receive loop race here.
-    /// </summary>
-    /// <summary>
     /// Sweep-side recovery for an overflow-degraded session whose queue has since emptied. True
     /// only when this call performed the transition, so the sweep can log it once.
     ///
@@ -274,6 +267,13 @@ public sealed class AgentSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The liveness verdict a refused enqueue carries. Only from <see cref="AgentConnectionState.Active"/>:
+    /// a session already <see cref="AgentConnectionState.Degraded"/> keeps its
+    /// <see cref="DegradedSince"/>, so the grace clock that eventually closes it is not reset by
+    /// every further refusal, and a draining or terminal session is leaving under someone else's
+    /// decision. Test-and-set under the one lock, because fan-out and the receive loop race here.
+    /// </summary>
     private void DemoteOnRefusal()
     {
         lock (_gate)
