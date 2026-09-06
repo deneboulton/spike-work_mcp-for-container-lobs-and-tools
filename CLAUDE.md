@@ -74,9 +74,14 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   per-component inventory (owns / refuses / does not own / gaps): update the affected entry
   whenever a component's surface, refusals or boundaries change — a stale boundary claim
   there is worse than no entry, because the file is written to be trusted as a lookup.
-- Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): stable =
-  2025-11-25 on SDK 1.4.1; the 2026-07-28 RC reshapes tasks/elicitation/sampling —
-  build those behind our own seams so migration is a leaf change.
+- Mind the **MCP spec status** callouts (README/ARCHITECTURE/TASKS.md): implemented =
+  2025-11-25 on SDK 1.4.1; **2026-07-28 is final** (vendored in `spec/mcp/2026-07-28/`;
+  C# SDK 2.2.0 serves both eras on one endpoint via `StatefulForInitializeClients`).
+  Elicitation and tasks migrate behind their seams; sampling, resource subscriptions and
+  logging do not (deprecated / reshaped to `subscriptions/listen` / per-request `_meta`).
+  The staged plan is TASKS.md Stage 6 — every phase is gated by the assembled-host MCP
+  suite in `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`, which goes red before
+  production code moves.
 - **One MCP revision at a time**: everything in this repo implements exactly ONE MCP
   revision (currently 2025-11-25 — docs/SPEC-COVERAGE.md is the anchor). When a
   migration forces two shapes of the same feature to coexist temporarily, label BOTH

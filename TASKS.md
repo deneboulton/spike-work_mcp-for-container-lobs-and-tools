@@ -68,31 +68,16 @@ Adopt every 2025-11-25 MCP feature that earns its keep desktop-side, each proven
 end to end (app → kernel → bridge → MCP client) — because in this repo "end to end"
 means the feature exercises the topology, not just the bridge's HTTP edge.
 
-### ⚠️ Spec landscape — read before building any item below
+### ⚠️ Spec landscape — as it stood when Stage 3 was built
 
-The current stable spec is **2025-11-25**; our `ModelContextProtocol.AspNetCore`
-**1.4.1** supports it fully. The **2026-07-28 revision is a locked release
-candidate** (final 28 July 2026) and reshapes three things on this plan's radar
-(the first two are features this plan builds; the third is SDK-owned):
-
-- **tasks** move from experimental core to an official extension
-  (`io.modelcontextprotocol/tasks`, SEP-2663);
-- server-initiated flows (**elicitation**, **sampling**) are rebuilt as stateless
-  **Multi Round-Trip Requests** (SEP-2322): the server returns an
-  `InputRequiredResult` + opaque state and the client re-issues the call, instead
-  of the server calling the client;
-- the **core goes stateless**: no initialize handshake —
-  protocol version and client capabilities ride `_meta` on every request, and a
-  new `server/discover` method serves capability discovery.
-
-The C# SDK tracks the RC as `v2.0.0-preview.3` (2026-07-15), which already splits
-tasks into a separate `ModelContextProtocol.Extensions.Tasks` package — the
-extension shape our `ITaskStore`/`McpTaskExecutor` seams anticipate. Official
-beta SDKs for the RC (Python/TS/Go/C#) are published. **House rule for every
-item**: build on 1.4.1 now, but keep the feature behind our own seam (the
-`IInvocationDispatcher` discipline) so the wire migration is a leaf change — and
-say so in that item's docs. This warning is mirrored prominently in README
-("MCP spec status") and ARCHITECTURE.md; keep all three in sync as the RC finals.
+Stage 3 was built against **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1**,
+while **2026-07-28** was a locked release candidate. Every item was built behind its own
+seam on the stated expectation that the migration would be a leaf change. That
+expectation held for elicitation and tasks and **did not** for sampling, resource
+subscriptions and logging — the final revision (now vendored in `spec/mcp/2026-07-28/`)
+deprecates sampling and logging and replaces `resources/subscribe` with a
+`subscriptions/listen` stream. The current status and the adoption plan are **Stage 6**
+below; the "MCP spec status" callouts in README and ARCHITECTURE.md carry the same facts.
 
 ### Definition of done — applies to every item
 
@@ -169,13 +154,11 @@ Still open:
   Tools-in-sampling exists in 1.4.1 but deliberately not carried (recorded
   choice). Verified live both topologies with a scripted sampling client as
   the LLM. Design notes: ARCHITECTURE "Sampling: the inverted arrow".
-- [ ] **2026-07-28 migration readiness (standing watch item)** — track
-  `csharp-sdk` v2 previews; when the revision finals: adopt the new protocol
-  version negotiation, migrate tasks to the official extension and
-  elicitation/sampling to MRTR, and evaluate **MCP Apps** (`ui://` server-rendered
-  UI — the order ticket embedded *inside* the MCP client) as a Stage 4 headline.
-  Docs: keep the "MCP spec status" callouts in README/ARCHITECTURE/this file in
-  lockstep — they are the first thing a reviewer should hit.
+- [x] **2026-07-28 migration readiness (standing watch item)** — closed 2026-09-06:
+  the revision finalled on 28 July 2026 and the C# SDK went stable (2.0.0 the same
+  day, 2.2.0 on 13 August). The watch's actions became **Stage 6** below; MCP Apps
+  stays a Stage 4+ candidate, now as the official `io.modelcontextprotocol/ui`
+  extension.
 
 ## Demo spectrum (added 2026-07-13): the capability ladder
 
@@ -1540,11 +1523,110 @@ system diagram shows what exists (ARCHITECTURE.md/FLOWS.md), while FDC3 internal
 `docs/plans/fdc3-agent-bridge.md` until that surface lands, moving into FLOWS.md as part of
 the batch that builds it.
 
+## Stage 6: MCP 2026-07-28 adoption (opened 2026-09-06)
+
+**Where we stand.** The bridge implements 2025-11-25 on SDK 1.4.1. The 2026-07-28
+revision is final (vendored, 44 files, blob-SHA verified) and the C# SDK is stable at
+2.2.0, whose `HttpServerSessionMode.StatefulForInitializeClients` "tracks a long-lived
+session for clients that use the `initialize` handshake and serves clients using the
+`2026-07-28` or later protocol revision statelessly on the same endpoint". Claude Code's
+v2 runtime asks HTTP servers for 2026-07-28 and falls back to `initialize` otherwise, so
+nothing is broken today — the exposure is a superseded SDK and a demo whose headline
+features (sampling, the logging channel, session-scoped subscriptions) are Deprecated or
+reshaped in the revision the clients are moving to.
+
+**Rules for this stage.** TDD: the assembled-host MCP suite goes red before any
+production code moves, and `Mcp.Server` / `Mcp.Core` / `Platform.Core` change only behind
+green. Every wire claim is quoted from `spec/mcp/2026-07-28/`. Docs ship with each phase
+(SPEC-COVERAGE deltas table, FLOWS, README, CAPABILITIES entry). The orchestrator runs the
+live e2e; implementation agents run unit suites only.
+
+### Phase 0 — make the migration measurable
+- [x] **Vendor the final 2026-07-28 spec** (2026-09-06): `spec/mcp/2026-07-28/` — the
+  normative `schema.ts`/`schema.json`, the specification prose, and the extension pages
+  the revision moved tasks and MCP Apps into (`docs/extensions/`). Per-type JSON examples
+  deliberately excluded. MANIFEST records tag, commit and every blob SHA.
+- [x] **Correct the stale "release candidate" callouts** (2026-09-06) in README,
+  ARCHITECTURE (the callout and six per-feature migration notes), CLAUDE.md,
+  SPEC-COVERAGE, CAPABILITIES, this file, and the seven source doc-comments at the seams
+  (`McpSamplingBroker`, `ISamplingBroker`, `ITaskStore`, `McpElicitationGate`,
+  `IInteractionGate`, `McpTaskStoreAdapter`, the surface wiring) — including withdrawing
+  the two claims the final revision falsified (sampling and resource subscriptions as leaf
+  changes). Comment-only in `dotnet/src`; no behaviour change.
+- [x] **Assembled-host MCP conformance suite** (2026-09-06; 25 tests in `McpToolTests`,
+  `McpResourceTests`, `McpInteractionTests` over a shared `McpHarness` — 71 in the server
+  suite, 507 xunit overall; five guard tests mutation-checked against `src/`; run six times
+  pinned to one core without a flake; no `dotnet/src` change) —
+  `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`: the SDK's own `McpClient` over
+  streamable HTTP against the real composition root, a fake app seated on the in-process
+  bus. Pins every ✅ row of SPEC-COVERAGE as a client-observable behaviour: list/call,
+  argument validation before dispatch, outputSchema enforcement, resource links, the
+  scalar-degrade rule, resources list/read/subscribe/updated/unsubscribe and session
+  drop, templates + completions (the spec-fixed 100), the logging channel, elicitation
+  pick/decline/no-capability, tasks (immediate value un-augmented; working → completed via
+  `task.complete`; spoof ignored; cancel), sampling (handler reached; `NO_HANDLER` with no
+  capable client), readiness session count. Mutation-checked where a guard is asserted.
+
+### Phase 1 — SDK 2.2.0, hybrid mode, one handler shape
+- [ ] **Tag `v0.8-mcp-2025-11-25`** — the last complete single-revision state — before
+  the upgrade commit (the single-revision policy's tag-then-migrate rule).
+- [ ] **Upgrade** `ModelContextProtocol.AspNetCore` 1.4.1 → 2.2.0 and add
+  `ModelContextProtocol.Extensions.Tasks` 2.2.0; `SessionMode =
+  StatefulForInitializeClients`. The Phase 0 suite must stay green for a client pinned to
+  2025-11-25 with **no test changes** beyond the client package version; a second client
+  configuration on 2026-07-28 is added and its expected differences are asserted, not
+  skipped.
+- [ ] **Elicitation as MRTR**, one handler shape for both eras: the gate answers from
+  the retry's `inputResponses` when present, otherwise raises a neutral *input required*
+  signal that the Server converts to `InputRequiredException`; the SDK's backward-
+  compatibility resolver serves 2025-11-25 sessions from the same code. No `requestState`
+  (the retry re-resolves; the picked id is validated against live candidates). Design
+  note in ARCHITECTURE "Elicitation" is already written to this shape.
+- [ ] **Tasks on `Extensions.Tasks`**: `McpTaskStoreAdapter` re-targeted to the 2.x
+  `IMcpTaskStore` (`CreateTaskAsync` / `GetTaskAsync` / `SetCompletedAsync` /
+  `SetFailedAsync` / `SetCancelledAsync`); `tasks/result` and `tasks/list` gone,
+  `tasks/get` polling; `Bridge:TaskRetentionMs` → `ttlMs`; `McpTaskExecutor` keeps
+  driving the lifecycle for the dynamic surface. `ITaskStore` (Core) unchanged.
+- [ ] **Result plumbing the revision requires**: `resultType` on every result;
+  `ttlMs`/`cacheScope` on `tools/list`, `resources/list`, `resources/read`,
+  `resources/templates/list` (`ttlMs: 0` + `listChanged: true` — "A server **MAY**
+  advertise `listChanged: true` **and** provide `ttlMs`"); deterministic `tools/list`
+  order; the SEP-2106 `structuredContent` rule decided per era at `McpSurfaceMap`.
+- [ ] **Live e2e** against Claude Code v2 (2026-07-28 path) and a pinned 2025-11-25
+  client, both topologies; `docs/USING-WITH-CLAUDE.md` and SPEC-COVERAGE updated.
+
+### Phase 2 — the modern era served properly
+- [ ] **`subscriptions/listen`** for `resources/updated` and the listChanged family to
+  2026-07-28 clients (`WithSubscriptionsListenHandler`); `ResourceCoordinator` keyed by
+  subscription rather than session; the 0→1/→0 producer lifecycle preserved across both
+  keyings. The 2025-11-25 `resources/subscribe` path stays for sessions.
+- [ ] **Per-request log level** (`io.modelcontextprotocol/logLevel` in `_meta`) as a
+  request-scoped lens over `SessionLogRouter`; `logging/setLevel` remains session-only.
+  Both labelled by revision.
+- [ ] **Trace context in**: read `traceparent`/`tracestate` from `_meta` (SEP-414) into
+  the `mcpbridge.mcp.tool_call` span — the client half of the propagation gap
+  `docs/PRODUCTION-READINESS.md` records.
+- [ ] **Sampling, honestly**: `[MCP 2025-11-25]` label on `McpSamplingBroker`; served
+  on sessions only; the existing `NO_HANDLER` answer otherwise; deprecation and the
+  spec's migration path recorded in the README "The desk asks the agent" example.
+  Decide whether the demo keeps the button or replaces it with a provider-backed tool.
+
+### Phase 3 — single-revision again
+- [ ] When the clients this bridge serves no longer open with `initialize`:
+  `SessionMode = Stateless`, delete the session-keyed paths and the sampling broker,
+  retire the 2025-11-25 anchor to its tag. Earliest removal of the deprecated features
+  is "First revision released on or after 2027-07-28"; the client population, not the
+  calendar, decides.
+
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
-- [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** When the 2026-07-28
-  revision finals: the order ticket rendered *inside* the MCP client. (Carried from
-  the Stage 3 migration-watch item.) The wider
+- [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** The 2026-07-28 revision
+  is final and MCP Apps is an official extension (`io.modelcontextprotocol/ui`; the
+  vendored `docs/extensions/client-matrix.mdx` lists Claude web and Claude Desktop as
+  supporting it; the C# SDK ships `ModelContextProtocol.Extensions.Apps`): the order
+  ticket rendered *inside* the MCP client. Trigger: after Stage 6 phase 1 — it needs
+  the 2.x SDK and a 2026-07-28-capable client. (Carried from the Stage 3
+  migration-watch item.) The wider
   OpenFin feature mapping (attested identity, interop-broker override, lifecycle
   liveness, manifest intents as launch directory, snapshots for compound launch) is
   in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an

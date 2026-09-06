@@ -21,9 +21,12 @@ namespace Mcp.Server;
 /// <see cref="System.InvalidOperationException"/> for an unsupporting client, so this
 /// pre-check is both the degradation contract and the guard that avoids that throw.</para>
 ///
-/// <para><b>Migration seam.</b> The 2026-07-28 RC turns server-initiated elicitation into a
-/// stateless Multi Round-Trip Request (SEP-2322). Only THIS class changes then; the
-/// catalog's decision logic behind <see cref="IInteractionGate"/> does not.</para>
+/// <para><b>Migration seam.</b> The final 2026-07-28 revision turns server-initiated
+/// elicitation into a stateless Multi Round-Trip Request (SEP-2322): the handler answers
+/// <c>input_required</c> and the client retries with <c>inputResponses</c>. Only THIS class
+/// changes then — it answers from the retry's responses when present and otherwise raises the
+/// neutral "input required" signal — and the catalog's decision logic behind
+/// <see cref="IInteractionGate"/> does not.</para>
 /// </summary>
 public sealed class McpElicitationGate(McpServer server) : IInteractionGate
 {

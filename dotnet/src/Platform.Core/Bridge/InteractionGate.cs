@@ -48,7 +48,7 @@ public sealed record CandidatePick(PickResult Result, string? PickedId)
 /// candidates", "confirm this launch" — in neutral terms and never knows how the answer
 /// was obtained.</para>
 ///
-/// <para><b>The 2026-07-28 RC replaces the wire shape.</b> Server-initiated elicitation
+/// <para><b>The final 2026-07-28 revision replaces the wire shape.</b> Server-initiated elicitation
 /// becomes a stateless Multi Round-Trip Request (SEP-2322): the server returns an
 /// InputRequired result and the client re-issues the call, rather than the server
 /// calling the client. Keeping the need behind this one interface means that migration

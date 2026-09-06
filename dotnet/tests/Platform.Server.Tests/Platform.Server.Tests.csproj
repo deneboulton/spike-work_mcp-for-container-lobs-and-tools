@@ -5,6 +5,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- MCPEXP001: the experimental MCP tasks surface (CallToolAsTaskAsync, GetTask*,
+         CancelTaskAsync, McpTask*, CallToolResult.Task). The same opt-in Mcp.Server makes,
+         made here for the same reason and no further: this suite drives the shipped surface
+         with the SDK's own client, so it can only reach the tasks feature through the API a
+         real client would. Tasks move to an official extension in 2026-07-28 (SEP-2663) —
+         when they do, these call sites are part of what the migration has to keep green. -->
+    <NoWarn>$(NoWarn);MCPEXP001</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

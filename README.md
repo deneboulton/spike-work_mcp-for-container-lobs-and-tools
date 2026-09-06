@@ -32,21 +32,50 @@ streaming, and the self-healing flows.
 
 ## MCP spec status — read before extending
 
-Built against the current stable MCP revision **2025-11-25**
-(`ModelContextProtocol.AspNetCore` 1.4.1 supports it fully). The next revision,
-**2026-07-28**, is a **locked release candidate** (final 28 July 2026) that reshapes
-features on our roadmap: the **core goes stateless** (no initialize handshake —
-protocol version and client capabilities ride `_meta` on every request, with a new
-`server/discover` method), **tasks** move from experimental core to an official
-extension, and server-initiated flows (**elicitation**, **sampling**) become
-stateless *Multi Round-Trip Requests* (SEP-2322). The C# SDK tracks it as
-`v2.0.0-preview.3` (2026-07-15), which already splits tasks into a separate
-`ModelContextProtocol.Extensions.Tasks` package — the shape our `ITaskStore` /
-`McpTaskExecutor` seams were built to absorb.
+Built against MCP revision **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1**
+(full support for that revision). That is no longer the current revision. **2026-07-28
+is final** — released 28 July 2026 and vendored verbatim in `spec/mcp/2026-07-28/` — and
+the C# SDK that implements it is stable: `2.0.0` on 28 July, **`2.2.0`** on 13 August
+2026, with a hybrid `HttpServerSessionMode.StatefulForInitializeClients` that "tracks a
+long-lived session for clients that use the `initialize` handshake and serves clients
+using the `2026-07-28` or later protocol revision statelessly on the same endpoint" (SDK
+API docs). Claude Code's v2 runtime already asks HTTP servers for 2026-07-28 and falls
+back to `initialize` with servers that only speak 2025-11-25 — which is why this bridge
+keeps working today.
 
-House rule: build new MCP features on 1.4.1 now, but behind our own seams (the
-`IInvocationDispatcher` discipline) so the wire migration is a leaf change. The
-Stage 3 plan in [TASKS.md](TASKS.md) carries this warning per item.
+What the final revision changes for this bridge, from the vendored changelog and prose:
+
+- **Stateless core** (SEP-2575, SEP-2567): no `initialize`, no `Mcp-Session-Id`;
+  protocol version and client capabilities ride `_meta` on every request; servers
+  "MUST implement" `server/discover`. The SDK owns all of that — but our notification
+  fan-out and subscription cleanup key on `server.SessionId`, which a 2026-07-28
+  request does not have.
+- **`resources/subscribe` is gone.** A `subscriptions/listen` stream "replaces the
+  former `resources/subscribe` RPC and the HTTP GET" — the blotter subscription
+  model is reshaped, not remapped.
+- **Elicitation → Multi Round-Trip Requests** (SEP-2322): the server answers
+  `resultType: "input_required"` and the client retries the same call with
+  `inputResponses`. Contained behind `IInteractionGate`; the SDK serves both eras
+  from one MRTR-shaped handler.
+- **Tasks → official extension** `io.modelcontextprotocol/tasks` (SEP-2663): polling
+  via `tasks/get`, `tasks/result` and `tasks/list` removed, `tasks/update` added.
+  Contained behind `ITaskStore`; shipped as `ModelContextProtocol.Extensions.Tasks`.
+- **Sampling and Logging are Deprecated** (SEP-2577; earliest removal "First revision
+  released on or after 2027-07-28"). Under MRTR a sampling request can only travel
+  inside a client's own request, so the desk-initiated "inverted arrow" has **no
+  2026-07-28 shape** and survives only on 2025-11-25 sessions. The logging channel
+  becomes a per-request `_meta` level: "The server **MUST NOT** emit
+  `notifications/message` for a request that does not include this field."
+- Also: every result carries a required `resultType`; list and read results carry
+  `ttlMs`/`cacheScope` (SEP-2549); `structuredContent` may be any JSON value
+  (SEP-2106); `_meta` may carry `traceparent` (SEP-414) — the trace-propagation gap
+  [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names.
+
+The adoption plan — an assembled-host MCP conformance suite first, then SDK 2.2.0 in
+hybrid mode, then the modern-era features — is [TASKS.md](TASKS.md) "Stage 6". Until
+it lands, [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) stays the 2025-11-25 anchor
+and its "2026-07-28 deltas" table is the per-feature verdict on what the seams do and
+do not contain.
 
 ## Two topologies, one protocol
 

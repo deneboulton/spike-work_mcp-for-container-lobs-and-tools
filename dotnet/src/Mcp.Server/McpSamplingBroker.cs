@@ -21,8 +21,14 @@ namespace Mcp.Server;
 /// <see cref="SamplingOutcome.NoCapableClient"/> — a clean result the coordinator turns into
 /// the desk's honest in-UI error, never an exception.</para>
 ///
-/// <para><b>Migration seam.</b> The 2026-07-28 RC turns server-initiated sampling into a
-/// stateless Multi Round-Trip Request (SEP-2322). Only THIS class changes then.</para>
+/// <para><b>Migration seam — and its limit.</b> The final 2026-07-28 revision deprecates
+/// sampling (SEP-2577) and allows a sampling request only as a Multi Round-Trip Request
+/// (SEP-2322) carried inside a client's own in-flight request. A desk-initiated request has
+/// no such request to ride, so the flow has no 2026-07-28 shape: it is served only to clients
+/// holding a 2025-11-25 session, where <c>SampleAsync</c> still works. This is still the only
+/// class that changes — what changes is that it stops being able to promise an answer, and
+/// <see cref="SamplingOutcome.NoCapableClient"/> becomes the honest answer for every
+/// stateless client. See ARCHITECTURE "Sampling: the inverted arrow" (migration note).</para>
 ///
 /// <para><b>Text-only (SEP-1577 gap, documented).</b> The 1.4.1 surface does expose
 /// <c>CreateMessageRequestParams.Tools</c>/<c>ToolChoice</c>, but the blotter-summary use case

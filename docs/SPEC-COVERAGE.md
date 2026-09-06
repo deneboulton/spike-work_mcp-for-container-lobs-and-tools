@@ -15,12 +15,14 @@ proven. Legend: ✅ showcased end to end · 🔜 planned (see TASKS.md) ·
 > about a field name, its required-ness or a fixed bound is checkable there rather than recalled
 > — the house rule in CLAUDE.md → *Spec fidelity*.
 
-Built against stable **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1**
-(full support). The repo implements exactly **one revision at a time** — on migration
-the old-revision shapes are tagged then deleted, never carried in parallel (policy in
-ARCHITECTURE.md "Single-revision policy"). The **2026-07-28** revision is a locked release candidate that reshapes
-a few planned items — see the [RC deltas](#2026-07-28-rc-deltas) section. Every ✅ below
-carries a real, verified file pointer.
+Built against **2025-11-25** on `ModelContextProtocol.AspNetCore` **1.4.1** (full
+support). The repo implements exactly **one revision at a time** — on migration the
+old-revision shapes are tagged then deleted, never carried in parallel (policy in
+ARCHITECTURE.md "Single-revision policy"). The **2026-07-28** revision is **final** (28
+July 2026; vendored in `spec/mcp/2026-07-28/`) and the C# SDK is stable at 2.2.0; its
+adoption is TASKS.md Stage 6 and the per-feature verdict is the
+[2026-07-28 deltas](#2026-07-28-deltas) section below. Until that lands this file
+describes 2025-11-25, and every ✅ below carries a real, verified file pointer.
 
 ## Coverage
 
@@ -46,22 +48,29 @@ carries a real, verified file pointer.
 | **roots** | ❌ | Out of scope — `roots` is a **client-side** capability (the client exposes filesystem/URI roots to the server). The bridge is a desktop capability broker with no need to consume client roots; it advertises none and requests none. |
 | **pagination** | ❌ | Not implemented — the list handlers (`tools/list`, `resources/list`) return the full set with no `nextCursor` (`Program.cs`: `catalog.List()` / `coordinator.List()` mapped straight to results). Honest reason: the surface is a handful of desk capabilities; cursoring would be ceremony with nothing to page. Would become warranted if a deployment aggregated many apps. |
 
-## 2026-07-28 RC deltas
+## 2026-07-28 deltas
 
-The **2026-07-28** revision (locked release candidate, final 28 July 2026; C# SDK
-tracks it as `v2.0.0-preview.3`, 2026-07-15) reshapes the wire shape of the items
-below. Per the house rule, each is being built behind our own seam so the migration
-is a leaf change. These deltas are mirrored in the "MCP spec status" callouts in
-[README.md](../README.md), [ARCHITECTURE.md](../ARCHITECTURE.md), and
-[TASKS.md](../TASKS.md) — keep all four in lockstep.
+The **2026-07-28** revision is final (28 July 2026) and vendored in
+`spec/mcp/2026-07-28/`; every quotation below is from that copy (`changelog.mdx` unless
+named). The C# SDK implements it from `2.0.0` (28 July) and is at **2.2.0** (13 August
+2026), whose `HttpServerSessionMode.StatefulForInitializeClients` serves 2025-11-25
+`initialize` clients with a session and 2026-07-28 clients statelessly on one endpoint.
+The **Verdict** column is the honest containment call per feature: *leaf* means the seam
+built for it absorbs the change; *reshaped* means the change reaches past the seam. These
+deltas are mirrored in the "MCP spec status" callouts in [README.md](../README.md),
+[ARCHITECTURE.md](../ARCHITECTURE.md) and [TASKS.md](../TASKS.md) (Stage 6) — keep all
+four in lockstep.
 
-| Feature | RC delta |
-|---|---|
-| **core lifecycle** | The core goes **stateless**: no initialize handshake — protocol version and client capabilities ride `_meta` on every request, and a new `server/discover` method serves capability discovery. Handshake/version-negotiation mechanics are entirely the SDK's (`ModelContextProtocol.AspNetCore`) concern in this repo, so this is an SDK-upgrade item, not a seam migration — with one edge to re-verify at upgrade time: the bridge's notification fan-out and subscription cleanup key off the SDK-provided `server.SessionId` (`McpSessionRegistry`), so confirm how a stateless core surfaces session identity. |
-| **tasks** | Move from experimental core to an **official extension** (`io.modelcontextprotocol/tasks`, **SEP-2663**; already a separate `ModelContextProtocol.Extensions.Tasks` package in SDK `v2.0.0-preview.3`). Containment is built: the `ITaskStore` seam (Core) plus `McpTaskStoreAdapter` (Server) are the only SDK-facing surfaces, so the migration reshapes the adapter + Program.cs wiring and nothing in the dispatch path or the deferral machinery. |
-| **elicitation** | Rebuilt as a stateless **Multi Round-Trip Request** (**MRTR, SEP-2322**): the server returns `InputRequiredResult` + opaque state and the client re-issues the call, instead of the server calling the client. The elicitation call sits behind one interface so the swap is contained. |
-| **sampling** | Same **MRTR (SEP-2322)** reshaping as elicitation; same seam rule. Containment is built: `ISamplingBroker` (Core) is the seam and `McpSamplingBroker` (Server) the only SDK-facing surface, so the migration replaces that one class. |
-
-Annotations, icons, and resource links are **not** reshaped by the RC — they are stable
-registration metadata and ordinary content blocks, mapped in exactly one place
-(`McpSurfaceMap` in `Program.cs`).
+| Feature | 2026-07-28 shape | Verdict |
+|---|---|---|
+| **core lifecycle** | Stateless: "remove the `initialize`/`notifications/initialized` handshake. Every request now carries its protocol version and client capabilities in `_meta`" (SEP-2575); "Remove protocol-level sessions and the `Mcp-Session-Id` header" (SEP-2567); servers "MUST implement" `server/discover`. Version negotiation and the handshake are the SDK's. | **SDK upgrade**, with one consequence that is ours: `McpSessionRegistry`, `BridgeNotifier` and the coordinator's subscription cleanup key on `server.SessionId`, which a 2026-07-28 request never has. Hybrid mode keeps those paths alive for sessions only. |
+| **resources/subscribe** | Removed: `subscriptions/listen` "replaces the former `resources/subscribe` RPC and the HTTP GET" (`basic/patterns/subscriptions.mdx`); the server "MUST send `notifications/subscriptions/acknowledged` as the first message" and tags every notification with `io.modelcontextprotocol/subscriptionId`. | **Reshaped.** The demand-driven 0→1/→0 producer lifecycle survives; its keying moves from session to subscription. `WithSubscriptionsListenHandler` exists in SDK 2.x. |
+| **tasks** | "Move experimental tasks out of the core protocol and into an official extension (`io.modelcontextprotocol/tasks`). The redesigned extension replaces the blocking `tasks/result` method with polling via `tasks/get` and a new `tasks/update` for client-to-server input, removes `tasks/list`, and allows servers to return task handles unsolicited without per-request opt-in" (SEP-2663). Shipped as `ModelContextProtocol.Extensions.Tasks`. | **Leaf.** `ITaskStore` (Core) is unchanged; `McpTaskStoreAdapter` re-targets to the extension's narrower `IMcpTaskStore`; `McpTaskExecutor` keeps driving the dynamic surface. The approval flow is the same in kind, read by polling. |
+| **elicitation** | Multi Round-Trip Requests (SEP-2322): "Servers return an `InputRequiredResult` (`resultType: "input_required"`) whose `inputRequests` field carries the requests… Clients respond with `inputResponses` on a retry of the original request". `notifications/elicitation/complete` and `elicitationId` removed. | **Leaf.** Only `McpElicitationGate` changes: answer from the retry's `inputResponses` when present, else raise a neutral *input required* signal the Server converts. The SDK's backward-compatibility resolver serves 2025-11-25 sessions from the same handler. No `requestState` needed — the retry re-resolves. |
+| **sampling** | **Deprecated** (SEP-2577): "Integrate directly with LLM provider APIs"; earliest removal "First revision released on or after 2027-07-28" (`deprecated.mdx`). Under MRTR a sampling request is "delivered inside `InputRequiredResult.inputRequests`" (`client/sampling.mdx`) and "Servers **MUST NOT** send `InputRequiredResult` responses on any other client requests" (`basic/patterns/mrtr.mdx`). | **Reshaped — no 2026-07-28 form exists.** The desk-initiated request has no client request in flight to ride, so the inverted arrow survives only on 2025-11-25 sessions (`SampleAsync`), labelled `[MCP 2025-11-25]`; otherwise the existing `NO_HANDLER`. `McpSamplingBroker` is still the only class that changes; it stops being able to promise an answer. |
+| **logging** | **Deprecated** (SEP-2577); `logging/setLevel` removed — "Log level is now set per-request via `io.modelcontextprotocol/logLevel` in `_meta`; servers MUST NOT emit `notifications/message` for requests that did not include this field". | **Reshaped.** `SessionLogRouter` (pure filtering) survives; the per-session level in `McpLogForwarder` is a 2025-11-25-session concept and a 2026-07-28 request needs a request-scoped lens. |
+| **progress** | Unchanged: "Request-scoped notifications such as `notifications/progress` and `notifications/message` continue to flow on the response stream of the request they relate to". | **No change.** |
+| **results** | "All results now carry a required `resultType` field" (SEP-2322); "Require `ttlMs` and `cacheScope` fields on results returned by `tools/list`, `prompts/list`, `resources/list`, `resources/read`, and `resources/templates/list`" (SEP-2549); "Servers **SHOULD** return tools from `tools/list` in a deterministic order". | **Mapping-point additions** in the list/read handlers. `ttlMs: 0` with `listChanged: true` is explicitly allowed ("A server **MAY** advertise `listChanged: true` **and** provide `ttlMs`", `server/utilities/caching.mdx`). |
+| **structuredContent** | "Loosen `inputSchema` and `outputSchema` to allow any JSON Schema 2020-12 keywords, and `structuredContent` to allow any JSON value" (SEP-2106). | The call handler's "objects only" degrade becomes a 2025-11-25-era rule at `McpSurfaceMap`; the SDK 2.x also stops wrapping non-object results. |
+| **trace context** | "Document OpenTelemetry trace context propagation conventions for `_meta` keys (`traceparent`, `tracestate`, `baggage`)" (SEP-414). | **New, wanted.** Reading `traceparent` into the `mcpbridge.mcp.tool_call` span closes the client half of the propagation gap in `docs/PRODUCTION-READINESS.md`. |
+| **annotations, icons, resource links** | Not reshaped. | **No change** — stable registration metadata and ordinary content blocks, mapped in exactly one place (`McpSurfaceMap`). |

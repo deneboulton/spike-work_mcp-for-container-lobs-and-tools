@@ -42,10 +42,13 @@ public sealed record SamplingOutcome(SamplingResultKind Kind, string? Text, stri
 /// <c>McpSurfaceMap</c>. <see cref="SamplingCoordinator"/> expresses the NEED neutrally and
 /// never learns which client answered.</para>
 ///
-/// <para><b>The 2026-07-28 RC reshapes the wire.</b> Server-initiated sampling becomes a
-/// stateless Multi Round-Trip Request (SEP-2322). Keeping the need behind this one interface
-/// means that migration replaces only the Server-side implementation — the coordinator's
-/// routing and the capability-gated honest-error behaviour are untouched.</para>
+/// <para><b>The final 2026-07-28 revision removes the wire this need rode on.</b> Sampling is
+/// deprecated (SEP-2577) and survives only as a Multi Round-Trip Request (SEP-2322) inside a
+/// client's own in-flight request — which a desk-initiated request never has. Keeping the need
+/// behind this one interface means the Server-side implementation is still the only code that
+/// changes, but the honest outcome for a stateless client is <see cref="SamplingOutcome.NoCapableClient"/>;
+/// the coordinator's routing and that capability-gated honest-error behaviour are exactly what
+/// make the deprecation survivable.</para>
 /// </summary>
 public interface ISamplingBroker
 {

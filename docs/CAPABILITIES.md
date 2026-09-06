@@ -301,12 +301,12 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 **Gaps and deviations**
 
 - Sampling is **text-only**: `CreateMessageRequestParams.Tools`/`ToolChoice` exist in SDK 1.4.1 and are deliberately never populated (SEP-1577 gap)
-- Elicitation, sampling and tasks are all reshaped by the MCP 2026-07-28 RC (SEP-2322 MRTR, SEP-2663); each is behind exactly one class so migration is a leaf change
+- The final MCP 2026-07-28 revision reshapes elicitation (SEP-2322 MRTR) and tasks (SEP-2663 extension) — each is behind exactly one class, so those two migrate as leaf changes. It does **not** leave the rest of this library a leaf change: `resources/subscribe` is replaced by a `subscriptions/listen` stream, logging becomes a per-request `_meta` level (and is Deprecated), sampling is Deprecated and has no MRTR form for a desk-initiated request, and every session-keyed path (`McpSessionRegistry`, `BridgeNotifier`, the coordinator's session ids) has nothing to key on for a stateless 2026-07-28 request. The per-feature verdicts are `docs/SPEC-COVERAGE.md` "2026-07-28 deltas"; the plan is `TASKS.md` Stage 6
 - The MCP surface can never report not-ready: zero connected sessions is its normal state, and an empty registry is an honest empty `tools/list`
 - The SDK's own task augmentation is bypassed entirely — it keys on `RequestContext.MatchedPrimitive`, which a fully dynamic surface never has
 - `McpProgressRelay` narrows our `double` progress to the SDK's `float` (lossless in practice, since the counter is a small monotonic integer)
 
-**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it; `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs` for the SDK-facing classes, driven by the SDK's own `McpClient` over streamable HTTP against the assembled host with a fake app seated on the in-process bus (tools, validation, resources and subscriptions, templates and completions, logging, elicitation, tasks, sampling); `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
 
 ### Fdc3.Core
 

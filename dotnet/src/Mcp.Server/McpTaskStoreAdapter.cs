@@ -22,8 +22,9 @@ namespace Mcp.Server;
 /// task-augmentation path (that requires a registered McpServerTool; our surface is fully
 /// dynamic — see the spike note in the task docs).</para>
 ///
-/// <para>Migration seam: the 2026-07-28 RC moves tasks to an official extension
-/// (SEP-2663). That reshapes THIS adapter and the SDK wiring in Program.cs — the Core
+/// <para>Migration seam: the final 2026-07-28 revision moves tasks to an official extension
+/// (SEP-2663, shipped as <c>ModelContextProtocol.Extensions.Tasks</c> with a narrower store
+/// interface). That reshapes THIS adapter and the surface wiring — the Core
 /// <see cref="ITaskStore"/> and the deferral machinery are untouched.</para>
 /// </summary>
 internal sealed class McpTaskStoreAdapter(ITaskStore store, BridgeOptions options) : IMcpTaskStore

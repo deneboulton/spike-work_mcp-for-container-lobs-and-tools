@@ -35,8 +35,9 @@ public sealed record TaskRecord
 
 /// <summary>
 /// Durable task state behind a seam, SDK-free. This is the whole point of the seam: the
-/// 2026-07-28 RC moves tasks from experimental core to an official extension
-/// (SEP-2663), and a production deployment wants a persistent store (a bridge restart
+/// final 2026-07-28 revision moves tasks from experimental core to an official extension
+/// (SEP-2663; polling via <c>tasks/get</c>, no <c>tasks/result</c>), and a production
+/// deployment wants a persistent store (a bridge restart
 /// today loses every pending task — see the retention/restart notes in ARCHITECTURE).
 /// Both migrations are a swap of this interface's implementation; nothing in the bridge's
 /// dispatch path or the MCP mapping (the Server adapter) changes.

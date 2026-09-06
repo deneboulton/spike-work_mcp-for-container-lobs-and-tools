@@ -57,7 +57,8 @@ public static class McpSurfaceExtensions
         services.AddSingleton<McpTaskExecutor>();
         // Sampling (the inverted arrow): the SDK-facing broker (session selection + SampleAsync)
         // is the MCP half; the SDK-free SamplingCoordinator that wires the app→bridge request is
-        // the host's. The 2026-07-28 RC (SEP-2322 MRTR) reshapes only McpSamplingBroker.
+        // the host's. The final 2026-07-28 revision deprecates sampling and leaves this flow no
+        // stateless shape (see McpSamplingBroker); it is served to 2025-11-25 sessions only.
         services.AddSingleton<ISamplingBroker, McpSamplingBroker>();
         services.AddSingleton<McpSessionRegistry>();
         services.AddSingleton<BridgeNotifier>();
