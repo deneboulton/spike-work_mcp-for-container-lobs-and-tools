@@ -288,7 +288,10 @@ async function main() {
     const raiseMeta = {
       // Both are `required` on raiseIntentAgentRequest.schema.json and enforced by the bridge.
       source: { appId: 'acme-blotter', instanceId: 'blotter-1' },
-      destination: { desktopAgent: 'openfin-container' },
+      // AppDestination (bridging/common.schema.json): appId AND desktopAgent, as the standard's own
+      // example duplicates the `app` argument here. An agent-only destination is routed but reported
+      // by the bridge's warn-only schema check — the capture must not itself be non-conformant.
+      destination: { appId: 'fx-trader', desktopAgent: 'openfin-container' },
     };
 
     scenario = 'raiseIntent';

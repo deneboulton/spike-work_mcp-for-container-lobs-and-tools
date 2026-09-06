@@ -1245,9 +1245,13 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   `BridgeResponseSources`, which the library refuses to build at all. `BridgingSchemas.Normalise`
   rewrites all three at load, with a test pinning that each is still present in the raw text. An
   inbound validator must do the same or it will refuse the spec's own examples.
-  **Still open from this:** `docs/wire-capture.json` predates the forwarded-frame fixes (its forwarded
-  `findIntentRequest` shows an agent-only `meta.source`); no doc example quotes one, so
-  `capture:wire --check` still passes, but refresh the capture on the next live run.
+  **Capture refreshed live (2026-09-06)** against the dev bridge and a browser desk; `capture:wire
+  --check` passes. The raw capture agent sends discovery requests with no `meta.source`, so the
+  forwarded frames there still show the agent-only stamp — legal on `findIntent`. The same run was
+  the warn-only inbound check's first live outing, and it found the harness's own raise sending an
+  agent-only `meta.destination` where the raise schema wants `AppDestination` (`appId` +
+  `desktopAgent`); the harness, the wire doc's raise table and its request example were all
+  corrected. The first thing the check found in the wild was our own fixture — which is the point.
   **One flake introduced and removed in the same session, recorded because the shape recurs:** the
   first frame any test sent paid for loading ~150 schema files and resolving their `$ref` graph,
   inside a send pump and under the set's lock, while every other class's pump queued behind it — on a

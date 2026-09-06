@@ -859,10 +859,16 @@ validation a MUST — *"It is the Bridge's responsibility to validate all messag
 from Desktop Agents. When a request message is malformed the bridge MUST send a bridge error
 response message with `BridgingError.MalformedMessage` error to the sender."*
 
-Presence is what is checked, not shape: `source` is a `oneOf [AppIdentifier,
-DesktopAgentIdentifier]`, so an agent-only source is fine; and a `destination` without a
-`desktopAgent` is accepted, because `:531` makes that member a SHOULD (such a request is then
-answered locally — see [2.2](#22-meta-fields-by-direction)).
+Presence is what is checked, not shape. On the generic envelope `source` is a `oneOf
+[AppIdentifier, DesktopAgentIdentifier]`, so an agent-only source is accepted; a `destination`
+without a `desktopAgent` is accepted, because `:531` makes that member a SHOULD (such a request is
+then answered locally — see [2.2](#22-meta-fields-by-direction)); and a `destination` without an
+`appId` is accepted too. Know, though, that the raise's **own** base schema narrows both:
+`meta.source` to `AppRequestSource` (an `AppIdentifier`) and `meta.destination` to
+`AppDestination` — `allOf [DesktopAgentIdentifier, AppIdentifier]`, so **both** `appId` and
+`desktopAgent` (`bridging/common.schema.json`). Send them that way. The warn-only schema check
+([5.3](#53-malformed-frames-two-different-treatments)) reports the narrower violation; the
+enforcement here does not.
 
 The other two tightened exchanges are ones this bridge does not serve at all, so their `source`
 requirement never bites you here.
@@ -1300,7 +1306,8 @@ instance of the target application'"*.
   "meta": {
     "requestUuid": "7c11a2e3-4b5d-4f60-a718-9d0e1f2a3b4c",
     "timestamp": "2026-07-30T09:18:44.010Z",
-    "source": { "appId": "acme-blotter", "instanceId": "blotter-1" }
+    "source": { "appId": "acme-blotter", "instanceId": "blotter-1" },
+    "destination": { "appId": "fx-trader", "instanceId": "inst-7c1a", "desktopAgent": "openfin-container" }
   }
 }
 ```
@@ -1311,7 +1318,7 @@ instance of the target application'"*.
 | `payload.context` | `Context` | ✔ | Must be an object with a string `type`. Validated — see below. |
 | `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. If you route by `meta.destination` and leave `desktopAgent` off `app`, the forwarded `payload.app` carries the target's assigned name — its schema (`AppDestination`) requires one. |
 | `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. The same schema types it `AppRequestSource`, an `AppIdentifier`; an agent-only source is accepted here but forwarded as it is, which a strict target refuses (see [2.2](#22-meta-fields-by-direction)). Its `appId`/`instanceId` also become your identity as a result-channel holder. |
-| `meta.destination` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | Same: required by the raise schema and **enforced**. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
+| `meta.destination` | `AppDestination` = `appId` **and** `desktopAgent` | **✔** | Required by the raise schema and its presence **enforced**. Its shape is `AppDestination` (`allOf [DesktopAgentIdentifier, AppIdentifier]`, `bridging/common.schema.json`), so send **both** members — the standard's own example duplicates the `app` argument here. An agent-only destination is accepted and routed, and reported by the warn-only schema check. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
 
 **Where your raise goes**, decided from `meta.destination.desktopAgent` when you set one and from
 `payload.app.desktopAgent` otherwise. The table reads on whichever applied:
