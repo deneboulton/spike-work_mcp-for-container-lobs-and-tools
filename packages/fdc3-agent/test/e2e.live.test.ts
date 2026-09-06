@@ -87,12 +87,19 @@ suite('outside → in: an external FDC3 agent raises into a container desk', () 
       handler: ({ pair }) => ({ pair, streaming: true }),
     });
 
-    // Wait for the registration to reach the bridge (readyz lists it).
-    for (let i = 0; i < 50; i++) {
-      const ready = await fetch(`${BRIDGE_HTTP}/readyz`).then((r) => r.json()).catch(() => ({}));
-      if ((ready.apps ?? []).some((a: { appId?: string }) => a.appId === 'fx-trader')) break;
-      await new Promise((r) => setTimeout(r, 100));
+    // Wait for the registration to reach the bridge WITH its tools — /readyz lists the app the
+    // moment it connects and its tool count as the syncs land, and the first findIntent against a
+    // cold bridge used to run in that window: app listed, no intents yet, "discovery regression".
+    // And FAIL when the wait is exhausted rather than let the first test find out. A freshly
+    // started bridge (CI starts one cold) can take seconds here; the budget matches the hook's.
+    const deadline = Date.now() + 25_000;
+    let ready = false;
+    while (Date.now() < deadline && !ready) {
+      const readyz = await fetch(`${BRIDGE_HTTP}/readyz`).then((r) => r.json()).catch(() => ({}));
+      ready = (readyz.apps ?? []).some((a: { appId?: string; tools?: number; resources?: number }) => a.appId === 'fx-trader' && a.tools === 2 && (a.resources ?? 0) === 0);
+      if (!ready) await new Promise((r) => setTimeout(r, 100));
     }
+    if (!ready) throw new Error("the headless fx-trader desk never appeared in the bridge's /readyz apps list with both its tools");
 
     agent = new Fdc3Agent({ url: FDC3_URL, requestedName: 'acme', requestTimeoutMs: 15000 });
     await agent.connect();
