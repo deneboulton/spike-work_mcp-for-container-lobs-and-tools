@@ -1513,7 +1513,8 @@ actually handled as it crosses the libraries.
   3d's proxy listener and the `fdc3.remote.*` bus leg), T3 the bridged dialect stopping at
   `Fdc3.Core` by compiler-enforced assembly graph, T4 FDC3 → `Invocation` before anything goes
   inward. Includes the visual reading of "the satellite never speaks FDC3": no arrow from the .NET
-  host reaches an app window or the native fabric. Diagrams 1 and 3 remain.
+  host reaches an app window or the native fabric. (Diagrams 1 and 3 followed on 2026-09-06;
+  all three now live in that file.)
   Original spec: The
   container already speaks native FDC3 (Stages 4A/4B), and that mapping lives in several
   places without ever being drawn: the kernel's `interopOverride` broker

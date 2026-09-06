@@ -509,9 +509,12 @@ evaluated, it closes `DesktopAgentIdentifier` so the schema's own `allOf` merges
 the single-element tuple `items: [S]` on `BridgeResponseSources` becomes `items: S`. The identity
 nodes the first rewrite leaves open are re-closed by hand. The vendored files stay verbatim; a test
 pins that each construct is still there, so a spec bump that fixes one deletes its rewrite rather than
-outliving it. **Posture on `additionalProperties: false`, recorded:** it is *reported*, never
-enforced, for the reason above — the answer to "permissive by omission" is "permissive on purpose,
-and visible".
+outliving it. **Posture on `additionalProperties: false`, recorded:** under the default it is
+*reported* rather than enforced, for the reason above — the answer to "permissive by omission" is
+"permissive on purpose, and visible" — and a deployment that wants the standard's MUST sets
+`Fdc3:InboundSchemaCheck=refuse` and gets it, with the same literal on the same response type.
+Tests: `OutboundFrameSchemaTests`, `BridgingSchemaCatalogTests`, `InboundSchemaCheckTests`
+(`Fdc3.Core.Tests`) and `ValidateEndpointTests` (`Platform.Server.Tests`).
 
 What that check settled about forwarded frames, each now the bridge's behaviour: a forwarded request's
 `meta.source` is the originating **app** with `desktopAgent` added — *"Augment request messages with
