@@ -1213,16 +1213,20 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   reach is settled by embedding all of `bridging/`, `api/` and `context/`. `InboundSchemaCheckTests`
   proves a violation is counted and the frame's outcome unchanged. The DoD's "refused with the same
   literal" is therefore NOT met and is now its own item:
-- [ ] **`Fdc3:InboundSchemaCheck=refuse`.** Everything but the verdict's consequence exists. To add
-  it: for a routed request type (`findIntent*`, `raiseIntent`) answer `MalformedMessage` on the
-  matching response type through `IntentRequestRouter.SendError`; for the three refused exchanges,
-  the same literal on their response type via `UnsupportedExchanges`; for Request-only types
-  (`broadcastRequest`, `PrivateChannel.*`) drop, as now; for a response the bridge is awaiting, treat
-  as a peer that answered malformed (`errorSources` + `MalformedMessage`, the path
-  `PeerIntentBroker`'s bind failure already takes); for `handshake`, close as the hand check does.
-  Decide the forward-compatibility posture explicitly before shipping it: the v2.2.3 schemas close
-  most payloads with `additionalProperties: false`, so an agent built for a later revision is
-  refused wholesale. Watch the counter go flat on a real desktop first.
+- [x] **`Fdc3:InboundSchemaCheck=refuse`.** (done 2026-09-06.) `SchemaRefusals` builds the
+  `MalformedMessage` refusal on the exchange's own response type for the six Request/Response
+  exchanges; `AgentSessionRegistry.RefuseAsync` takes the verdict synchronously (the ≈200 µs is the
+  posture's price) and: answers a request that has a `requestUuid` — on the exchange's response
+  type, or for a Request-only exchange on the generic `bridgeErrorResponse` typed as the request,
+  which is spec.md's explicit instruction for exactly that case (the first draft dropped those and
+  called it the spec's silence; the review quoted the sentence that says otherwise); drops uuid-less
+  requests; closes on a schema-invalid `handshake` exactly as an
+  unbindable one; and passes responses through to the waiter that asked, which already applies
+  bind-or-`MalformedMessage` — refusing them at the registry would only turn a named verdict into
+  a silent timeout. `InboundSchemaCheckTests` covers each consequence with a malformation only the
+  schema can see (a stray member the binds ignore), so the tests prove the gate and not the bind.
+  Default stays `warn`; the forward-compatibility decision is now the deployment's, stated in the
+  option's docs and FDC3-WIRE-SPEC §5.3's table.
 - [x] **Validate our OUTBOUND frames against the vendored schemas, in tests.** (done 2026-09-06)
   Not one test per frame type but every frame of every test: `FakeAgentChannel` evaluates each send
   against the bridge-direction schema for its `type` (`BridgingSchemas` in `TestHelpers.cs`, loaded
@@ -1265,6 +1269,17 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   They now set `DrainTimeoutMs`, which against a reading channel returns as soon as the pump has
   flushed and never touches the fake clock. The rule: a test that asserts a frame beats a close
   needs a drain budget, because the drain IS that promise.
+  **And CI's two-core Linux runner found two more on its first run** (PR #59): (a) every
+  blocked-channel test assumed the pump had already parked in `hello` when the handshake arrived;
+  on a slow box it had not, so `hello` still sat in the depth-1 queue, the announcement was refused
+  as overflow, and every count was off by one — `FakeAgentChannel.WaitForParkAsync` now makes the
+  precondition explicit, and the queue filler is a conformant `hello` rather than a `noop` the
+  schema check rightly refuses when it reaches the wire; (b) `SlowConsumerTests` reached the
+  outbound bound only by out-producing a pump that TestServer's backpressure-free socket never
+  slows (measured: 40 KB frames 5 ms apart, zero drops), which a two-core runner loses — so
+  `IAgentChannelFactory` is now a seam and the test parks the wedged agent's channel for real.
+  Both are the same lesson: a test that relies on "the background task got there first" is a
+  test of the scheduler, not of the code.
 - [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
   (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
   otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item

@@ -486,9 +486,17 @@ full evaluation measures ≈180 µs and a diagnostic must not change the bridge'
 violation is logged (naming agent, type and the first violations) and counted
 (`mcpbridge.fdc3.inbound.schema_violations`, by frame type — `unknown` for a type the protocol does
 not define, so a scanner cannot mint series). It changes no outcome: the hand-written checks in
-FDC3-WIRE-SPEC §5.3 remain the refusal gate. `Fdc3:InboundSchemaCheck` is `warn` or `off`; there is
-deliberately no `refuse` yet, because the spec's MUST is a forward-compatibility decision as much as
-a conformance one and this posture lets a deployment watch the counter before making it. **On
+FDC3-WIRE-SPEC §5.3 remain the refusal gate. **Or refusing, when a deployment chooses it:**
+`Fdc3:InboundSchemaCheck=refuse` takes the verdict synchronously on the receive loop and acts on it
+through the spec's own two refusal shapes (`SchemaRefusals`) — `MalformedMessage` on the exchange's
+response type for a request that has one, and on the generic `bridgeErrorResponse` typed as the
+request for a Request-only exchange (*"the generic Bridge Error Response Message schema should be
+used for such messages (with the type set to match the request message type)"*,
+`agent-bridging/spec.md`) — plus a drop for a request with no `requestUuid`, a close for a
+schema-invalid `handshake`, and responses passed through to the waiter that judges them. The default stays `warn`, because the spec's MUST is a
+forward-compatibility decision as much as a conformance one (the v2.2.3 schemas close most payloads
+against a later revision's members) and `warn` lets a deployment watch the counter go flat on its
+actual agents before making it. **On
 demand, for integrators:** `POST /fdc3/validate` returns the same verdict for a frame in either
 direction (FDC3-WIRE-SPEC §8.1). Three constructs in the vendored schemas are normalised at load
 (`Fdc3SchemaDialect`) because a 2020-12 evaluator cannot honour them as a draft-07 one would:

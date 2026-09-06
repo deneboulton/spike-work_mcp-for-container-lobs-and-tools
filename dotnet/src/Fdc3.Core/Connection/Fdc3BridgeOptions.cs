@@ -107,21 +107,30 @@ public sealed record Fdc3BridgeOptions
     public string DuplicateNamePolicy { get; init; } = "derive";
 
     /// <summary>
-    /// Whether every inbound frame is evaluated against the vendored bridging schema for its
-    /// <c>type</c> (<see cref="Protocol.BridgingSchemaCatalog"/>). <c>"warn"</c> logs each
-    /// violation and counts it (<c>mcpbridge.fdc3.inbound.schema_violations</c>) but changes
-    /// nothing about how the frame is then handled; <c>"off"</c> skips the evaluation.
+    /// What the vendored bridging schema's verdict on an inbound frame is FOR
+    /// (<see cref="Protocol.BridgingSchemaCatalog"/>).
     ///
-    /// <para>Deliberately no <c>"refuse"</c> yet. The spec makes refusal a MUST — "when a request
-    /// message is malformed the bridge MUST send a bridge error response message with
-    /// `BridgingError.MalformedMessage`" — but refusing on the schema's say-so is a decision about
-    /// forward compatibility as much as conformance: an agent built for a later FDC3 revision
-    /// carries members the v2.2.3 schemas close against, and would be cut off wholesale. The
-    /// hand-written checks (bind-or-MalformedMessage on the routed exchanges) stay the refusal
-    /// gate; this posture makes every remaining gap visible without choosing for the deployment.
-    /// Recorded in docs/FDC3-COVERAGE.md.</para>
+    /// <para><c>"warn"</c> (default) evaluates every frame off the receive loop, logs each
+    /// violation and counts it (<c>mcpbridge.fdc3.inbound.schema_violations</c>), and changes
+    /// nothing about how the frame is then handled. <c>"off"</c> skips the evaluation.</para>
+    ///
+    /// <para><c>"refuse"</c> is the spec's posture — "when a request message is malformed the
+    /// bridge MUST send a bridge error response message with `BridgingError.MalformedMessage`" —
+    /// and it costs two things a deployment should choose with its eyes open. First, the
+    /// evaluation (≈200 µs per frame) runs ON the receive loop, because a verdict that gates
+    /// handling cannot be taken later. Second, forward compatibility: the v2.2.3 schemas close
+    /// most payloads with <c>additionalProperties: false</c>, so an agent built for a later FDC3
+    /// revision is refused wholesale on the first member it adds. What refusal does, by
+    /// exchange (<see cref="Protocol.SchemaRefusals"/>): a request with a response type is
+    /// answered <c>MalformedMessage</c> on that type; a Request-only frame (<c>broadcastRequest</c>,
+    /// every <c>PrivateChannel.*</c>) on the generic error shape typed as the request, per the
+    /// spec; a request with no <c>requestUuid</c> is dropped; a schema-invalid <c>handshake</c>
+    /// closes the socket exactly as an unbindable one does; and a response an agent sends to the
+    /// bridge's own request is NOT judged here — the waiter that asked applies the
+    /// bind-or-MalformedMessage rule. The default stays <c>"warn"</c>: watch the counter go flat
+    /// on the agents actually connected, then switch.</para>
     /// </summary>
-    [Required, AllowedValues("off", "warn")]
+    [Required, AllowedValues("off", "warn", "refuse")]
     public string InboundSchemaCheck { get; init; } = "warn";
 
     /// <summary>

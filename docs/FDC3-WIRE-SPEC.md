@@ -866,9 +866,9 @@ then answered locally — see [2.2](#22-meta-fields-by-direction)); and a `desti
 `appId` is accepted too. Know, though, that the raise's **own** base schema narrows both:
 `meta.source` to `AppRequestSource` (an `AppIdentifier`) and `meta.destination` to
 `AppDestination` — `allOf [DesktopAgentIdentifier, AppIdentifier]`, so **both** `appId` and
-`desktopAgent` (`bridging/common.schema.json`). Send them that way. The warn-only schema check
-([5.3](#53-malformed-frames-two-different-treatments)) reports the narrower violation; the
-enforcement here does not.
+`desktopAgent` (`bridging/common.schema.json`). Send them that way. The schema check
+([5.3](#53-malformed-frames-two-different-treatments)) reports the narrower violation under the
+default `warn` posture and refuses it under `refuse`; the enforcement described here does neither.
 
 The other two tightened exchanges are ones this bridge does not serve at all, so their `source`
 requirement never bites you here.
@@ -993,10 +993,12 @@ metadata the *bridge* publishes must.
 - **Field names are literal.** `supportedFDC3Versions`, `OriginatingAppMetadata`,
   `UserChannelMembershipAPIs`, `DesktopAgentBridging` — no naming policy derives these. The
   bridge is **case-sensitive**; `supportedFdc3Versions` is a different, unrecognised field.
-- **`additionalProperties: false` is nearly universal** in these schemas. This bridge does not
-  *reject* your extra fields (a peer implementing a later experimental revision should not be
-  refused wholesale over one key) but it never round-trips them either: it re-emits only what
-  it models. Do not use an extra field as a channel for anything.
+- **`additionalProperties: false` is nearly universal** in these schemas. Under the default
+  `warn` posture this bridge does not *reject* your extra fields (a peer implementing a later
+  experimental revision should not be refused wholesale over one key) — it reports them — and
+  under `refuse` it does reject them ([5.3](#53-malformed-frames-two-different-treatments)).
+  Either way it never round-trips them: it re-emits only what it models. Do not use an extra
+  field as a channel for anything.
 - **Omit optionals; do not send `null`.** The bridge omits null members rather than writing
   `null`. Mirror that. The **one exception** is
   `PrivateChannel.onAddContextListener` / `.onUnsubscribe`, whose `contextType` is
@@ -1923,9 +1925,22 @@ hand-written checks and they decide; the schema check only *reports* (`Fdc3:Inbo
 `meta.source` names only an agent is accepted and forwarded, and the bridge's log says its
 schema wanted an `AppIdentifier` there. The refusal the standard's MUST asks for is a decision
 about forward compatibility as much as conformance — an agent built for a later FDC3 revision
-carries members these schemas close against — and it is left to a deployment that has watched
-that counter stay flat. [8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect)
-gives you the same verdict on demand, before you connect.
+carries members these schemas close against — so it is a deployment's choice:
+`Fdc3:InboundSchemaCheck=refuse`. Under it the schema's verdict is taken on the receive loop and
+acted on, and **what a refusal looks like does not change** — only what counts as malformed widens
+to the whole schema:
+
+| Under `refuse`, a schema-invalid… | Gets |
+|---|---|
+| request of an exchange that has a response (`findIntent*`, `raiseIntent`, `open`, `findInstances`, `getAppMetadata`) | `bridgeErrorResponse`, `payload.error: "MalformedMessage"`, `type` matching your request, your `requestUuid` quoted; socket **survives** |
+| Request-only frame (`broadcastRequest`, every `PrivateChannel.*`) | the **generic** `bridgeErrorResponse` shape with `type` set to **your request's type**, `payload.error: "MalformedMessage"`, your `requestUuid` quoted — *"For 'request only' message exchanges, no specific error response schema is provided. Hence, the generic Bridge Error Response Message schema should be used for such messages (with the type set to match the request message type)"* (`agent-bridging/spec.md`); socket **survives** |
+| request with no `requestUuid` | **dropped**, logged — nothing to correlate a refusal to; socket survives |
+| `handshake` | close `1002`, reason `MalformedMessage` — the same as an unbindable one |
+| response to a request the bridge made | **not judged here**: routed to the waiter that asked, which applies bind-or-`MalformedMessage` |
+
+Check `fdc3Limits.inboundSchemaCheck` on `/readyz` to know which posture you are talking to;
+[8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect) gives you the same verdict on
+demand, before you connect, whichever it is.
 
 One more thing that will not happen: **a late response is discarded, not delivered.** If a
 peer answers after its deadline, the bridge drops it — *"discard the response message (as it is
@@ -2479,10 +2494,11 @@ Two things to know about the verdict:
 
 Nothing secret is published here: `authRequired` is a boolean posture, not a credential.
 
-`fdc3Limits.inboundSchemaCheck` is one more posture: `warn` (the default) means every frame you
-send is evaluated against its vendored schema and a violation is **logged and counted, never
-refused** — see [5.3](#53-malformed-frames-two-different-treatments) for what *is* refused, and
-why the two are different lists.
+`fdc3Limits.inboundSchemaCheck` is one more posture, and the one that changes what you get back:
+`warn` (the default) means every frame you send is evaluated against its vendored schema and a
+violation is **logged and counted, never refused**; `refuse` means a schema-invalid request is
+answered `MalformedMessage` — see [5.3](#53-malformed-frames-two-different-treatments) for the
+exact table; `off` means neither.
 
 ### 8.1 `POST /fdc3/validate`: the schema's verdict before you connect
 

@@ -109,12 +109,14 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     // not assert on.
     private readonly Fdc3Diagnostics? _diagnostics;
 
-    // The vendored bridging schemas, applied to every inbound frame in WARN-ONLY mode (see
-    // Fdc3BridgeOptions.InboundSchemaCheck for why not refusal) and OFF the receive loop (see
-    // InboundSchemaReporter for why not inline). Optional like the rest: the connection layer
-    // stands up without it, and the check is a report on conformance, never a gate the
-    // hand-written binds do not already keep.
+    // The vendored bridging schemas, applied to every inbound frame one of two ways, per
+    // Fdc3BridgeOptions.InboundSchemaCheck: "warn" reports OFF the receive loop through the
+    // reporter (see InboundSchemaReporter for why not inline) and gates nothing; "refuse" takes
+    // the verdict synchronously and acts on it (see SchemaRefusals). Exactly one of these two
+    // fields is set, or neither when the check is off or no catalog was supplied — the
+    // connection layer stands up without one, as every optional collaborator here does.
     private readonly InboundSchemaReporter? _schemaReporter;
+    private readonly BridgingSchemaCatalog? _schemaGate;
 
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentSession> _byName = new(StringComparer.Ordinal);
@@ -138,9 +140,15 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         _intents = intents;
         _diagnostics = diagnostics;
         _resultChannels = resultChannels;
-        _schemaReporter = bridgingSchemas is not null && !string.Equals(options.InboundSchemaCheck, "off", StringComparison.Ordinal)
-            ? new InboundSchemaReporter(bridgingSchemas, diagnostics, log)
-            : null;
+        switch (options.InboundSchemaCheck)
+        {
+            case "warn" when bridgingSchemas is not null:
+                _schemaReporter = new InboundSchemaReporter(bridgingSchemas, diagnostics, log);
+                break;
+            case "refuse" when bridgingSchemas is not null:
+                _schemaGate = bridgingSchemas;
+                break;
+        }
     }
 
     public IReadOnlyList<ConnectedAgent> Connected =>
@@ -204,6 +212,17 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         // violations, and a counter an operator can watch go flat before deciding that refusal is
         // safe for the agents actually on this desktop.
         _schemaReporter?.Report(session.SessionId, session.AssignedName ?? AgentSession.UnnamedAgent, bridging.Type, bridging.Document.RootElement);
+
+        // The refusing posture: the same verdict, taken here and now, and acted on. Everything it
+        // does is what the hand-written checks below would do for the malformation THEY can see —
+        // a close before the handshake, MalformedMessage on the exchange's own response type after
+        // it, a drop for a frame that has no response to refuse on — so switching the posture on
+        // widens what counts as malformed and never changes what a refusal looks like.
+        if (_schemaGate is not null
+            && _schemaGate.Validate(bridging.Document.RootElement, FrameDirection.AgentToBridge) is { } violation)
+        {
+            return await RefuseAsync(session, bridging, violation, ct).ConfigureAwait(false);
+        }
 
         switch (session.State)
         {
@@ -689,6 +708,63 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
             .Select(s => DesktopAgentImplementationMetadata.From(s.Metadata!, s.AssignedName!))
             .OrderBy(m => m.DesktopAgent, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>
+    /// Act on a schema violation under the refusing posture. Responses are the one kind of frame
+    /// deliberately passed through: they answer a request the bridge made, and the waiter that
+    /// made it already applies bind-or-MalformedMessage to what comes back — refusing here would
+    /// only turn a named verdict into a silent timeout.
+    /// </summary>
+    private async ValueTask<AgentFrameOutcome> RefuseAsync(AgentSession session, BridgingFrame bridging, string violation, CancellationToken ct)
+    {
+        var agent = session.AssignedName ?? AgentSession.UnnamedAgent;
+        var known = _schemaGate!.Defines(bridging.Type, FrameDirection.AgentToBridge);
+        _diagnostics?.InboundSchemaViolation(known ? bridging.Type : "unknown");
+
+        if (IntentMessageTypes.IsResponse(bridging.Type) && session.State is AgentConnectionState.Active or AgentConnectionState.Degraded)
+        {
+            _log.LogWarning("fdc3 session {Session} (`{Agent}`) sent a `{Type}` that violates its bridging schema; routed to its waiter, which judges it: {Detail}",
+                session.SessionId, agent, bridging.Type, violation);
+            RouteAgentResponse(session, bridging);
+            return AgentFrameOutcome.Accepted;
+        }
+
+        if (session.State == AgentConnectionState.Connecting)
+        {
+            // Pre-handshake there is nothing to correlate a refusal to, and a peer whose very first
+            // frame is malformed is not one to keep a slot open for — the same treatment an
+            // unbindable handshake gets, so the close-code table in the wire doc stays one table.
+            _log.LogWarning("fdc3 session {Session} sent a `{Type}` that violates its bridging schema before handshaking; closing: {Detail}",
+                session.SessionId, bridging.Type, violation);
+            _diagnostics?.ConnectionRejected(ConnectionRejectReasons.ProtocolError);
+            await RemoveAsync(session, AgentCloseReason.ProtocolError, BridgingError.MalformedMessage.Value, ct).ConfigureAwait(false);
+            return AgentFrameOutcome.Closed;
+        }
+
+        var requestUuid = bridging.Meta.ValueKind == JsonValueKind.Object
+            && bridging.Meta.TryGetProperty("requestUuid", out var uuid)
+            && uuid.ValueKind == JsonValueKind.String
+            ? uuid.GetString()
+            : null;
+        if (SchemaRefusals.TryRefusalType(bridging.Type, out var refusalType) && requestUuid is not null)
+        {
+            // A Request/Response exchange is refused on its response type; a Request-only one on
+            // the generic error shape carrying its own type — both per spec.md "Handling
+            // Malformed Messages", and SchemaRefusals says which is which.
+            _log.LogWarning("fdc3 session {Session} (`{Agent}`) sent a `{Type}` that violates its bridging schema; refused `MalformedMessage` on {RefusalType} {RequestUuid}: {Detail}",
+                session.SessionId, agent, bridging.Type, refusalType, requestUuid, violation);
+            session.TrySend(SchemaRefusals.MalformedMessage(refusalType, requestUuid, _options.ContainerAgentName, _time.GetUtcNow()));
+            return AgentFrameOutcome.Accepted;
+        }
+
+        // A request with no requestUuid (nothing to correlate to — "Desktop Agent Bridge
+        // implementations should consider request messages that omit `meta.requestUuid` … to be
+        // invalid and should discard them"), or a type the protocol does not define: dropped, and
+        // said so.
+        _log.LogWarning("fdc3 session {Session} (`{Agent}`) sent a `{Type}` that violates its bridging schema; dropped (no requestUuid to answer on, or not a bridging request): {Detail}",
+            session.SessionId, agent, bridging.Type, violation);
+        return AgentFrameOutcome.Ignored;
+    }
 
     public async ValueTask DisposeAsync()
     {

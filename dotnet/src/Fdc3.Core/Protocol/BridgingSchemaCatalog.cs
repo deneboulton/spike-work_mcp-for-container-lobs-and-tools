@@ -74,21 +74,28 @@ public sealed class BridgingSchemaCatalog
         ["findInstancesResponse"] = [B + "findInstancesBridgeResponse.schema.json", B + "findInstancesBridgeErrorResponse.schema.json"],
         ["getAppMetadataResponse"] = [B + "getAppMetadataBridgeResponse.schema.json", B + "getAppMetadataBridgeErrorResponse.schema.json"],
 
-        [PrivateChannelMessageTypes.Broadcast] = [B + "privateChannelBroadcastBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnAddContextListener] = [B + "privateChannelOnAddContextListenerBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnUnsubscribe] = [B + "privateChannelOnUnsubscribeBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnDisconnect] = [B + "privateChannelOnDisconnectBridgeRequest.schema.json"],
+        // Every Request-only type has TWO bridge → agent shapes: the forwarded request, and the
+        // generic `bridgeErrorResponse` carrying the request's own type — the spec's refusal for a
+        // malformed Request-only message ("the generic Bridge Error Response Message schema should
+        // be used for such messages (with the type set to match the request message type)",
+        // agent-bridging/spec.md), and why that schema leaves `type` a free string.
+        [PrivateChannelMessageTypes.Broadcast] = [B + "privateChannelBroadcastBridgeRequest.schema.json", GenericError],
+        [PrivateChannelMessageTypes.OnAddContextListener] = [B + "privateChannelOnAddContextListenerBridgeRequest.schema.json", GenericError],
+        [PrivateChannelMessageTypes.OnUnsubscribe] = [B + "privateChannelOnUnsubscribeBridgeRequest.schema.json", GenericError],
+        [PrivateChannelMessageTypes.OnDisconnect] = [B + "privateChannelOnDisconnectBridgeRequest.schema.json", GenericError],
 
-        // Defined by the protocol in this direction, never sent by this bridge (it forwards none
-        // of these exchanges). Mapped so the verdict on such a frame is the schema's, not a false
-        // "the protocol has no such message".
-        ["broadcastRequest"] = [B + "broadcastBridgeRequest.schema.json"],
+        // Defined by the protocol in this direction, never forwarded by this bridge. Mapped so the
+        // verdict on such a frame is the schema's, not a false "the protocol has no such message".
+        ["broadcastRequest"] = [B + "broadcastBridgeRequest.schema.json", GenericError],
         ["openRequest"] = [B + "openBridgeRequest.schema.json"],
         ["findInstancesRequest"] = [B + "findInstancesBridgeRequest.schema.json"],
         ["getAppMetadataRequest"] = [B + "getAppMetadataBridgeRequest.schema.json"],
-        ["PrivateChannel.eventListenerAdded"] = [B + "privateChannelEventListenerAddedBridgeRequest.schema.json"],
-        ["PrivateChannel.eventListenerRemoved"] = [B + "privateChannelEventListenerRemovedBridgeRequest.schema.json"],
+        ["PrivateChannel.eventListenerAdded"] = [B + "privateChannelEventListenerAddedBridgeRequest.schema.json", GenericError],
+        ["PrivateChannel.eventListenerRemoved"] = [B + "privateChannelEventListenerRemovedBridgeRequest.schema.json", GenericError],
     }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    /// <summary><c>bridgeErrorResponse.schema.json</c>: the refusal shape for a Request-only exchange, typed as the request.</summary>
+    private const string GenericError = B + "bridgeErrorResponse.schema.json";
 
     /// <summary>
     /// What an agent sends. Wider than what this bridge implements on purpose: a frame of an
