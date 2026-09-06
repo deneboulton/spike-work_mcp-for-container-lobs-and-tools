@@ -692,6 +692,18 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         {
             detail = details[0].GetString();
         }
+        else if (isError
+            && frame.Payload.TryGetProperty("error", out var literal)
+            && literal.ValueKind == JsonValueKind.String)
+        {
+            // The CONFORMANT case, and therefore the usual one: `agentErrorResponse.schema.json`
+            // gives an agent's error response no `errorDetails` at all (its meta is closed to
+            // requestUuid / responseUuid / timestamp), so the only word a conforming peer gets to
+            // say is `payload.error`. The branch above survives for the log's sake on a peer that
+            // sends the bridge-side member anyway; it must not be the only way a peer's verdict
+            // reaches the log.
+            detail = literal.GetString();
+        }
 
         var response = new AgentResponseFrame(frame.Type, frame.Payload.Clone(), isError, detail);
         if (!session.TryRouteResponse(uuid, response))

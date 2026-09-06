@@ -1227,6 +1227,14 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   schema can see (a stray member the binds ignore), so the tests prove the gate and not the bind.
   Default stays `warn`; the forward-compatibility decision is now the deployment's, stated in the
   option's docs and FDC3-WIRE-SPEC §5.3's table.
+  **Second live finding of the warn check (2026-09-06, while wiring the live suites into CI):** the
+  reference TypeScript agent's provider-mode error responses carried `meta.errorDetails`, which
+  `agentErrorResponse.schema.json` closes against (its meta is `AgentResponseMeta`: three members,
+  `additionalProperties: false`) — the member belongs to the bridge's error response, paired with
+  `errorSources`. Fixed in `agent.ts`; the bridge's log detail now falls back to `payload.error`,
+  the only word a conforming peer gets; the one C# fixture that sent the member is conformant too.
+  The "independent second implementation" had the bridge's own shape in its head, and only a
+  schema said so.
 - [x] **Validate our OUTBOUND frames against the vendored schemas, in tests.** (done 2026-09-06)
   Not one test per frame type but every frame of every test: `FakeAgentChannel` evaluates each send
   against the bridge-direction schema for its `type` (`BridgingSchemas` in `TestHelpers.cs`, loaded
