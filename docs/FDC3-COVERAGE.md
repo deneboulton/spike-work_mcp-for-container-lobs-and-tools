@@ -469,6 +469,41 @@ side is pinned by a Theory over all three types
 asserts the socket survives — one bad frame is that agent's problem with that request, not the end of
 its connection.
 
+**And to everything the bridge itself emits, mechanically.** The golden tests pin bytes against *our
+own* expectations, which is a check that cannot notice a member the schema forbids. So the recording
+socket every `Fdc3.Core.Tests` scenario drives (`FakeAgentChannel`) evaluates each frame the bridge
+sends against the vendored **bridge-direction** schema for its `type` — `*Bridge{Request,Response,
+ErrorResponse}` and `connectionStep*`, never the `*Agent*` twin, and a `type` with no such schema is
+itself a failure — with `format: date-time` asserted on every timestamp. A violation fails the test at
+its next look at the wire. The one frame no scenario there sends over a socket, the refusal of an
+unimplemented exchange, is asserted directly; the historic stray `type` inside a
+`PrivateChannel.broadcast` payload is re-introduced as a mutation and must be refused
+(`OutboundFrameSchemaTests`). Three constructs in the vendored v2.2.3 schemas are normalised at load
+because a 2020-12 evaluator cannot honour them as a draft-07 one would: `unevaluatedProperties` is
+dropped (not a draft-07 keyword; evaluated, it closes `DesktopAgentIdentifier` so the schema's own
+`allOf` merges with `AppIdentifier` can never match), `oneOf` becomes `anyOf` (`ErrorMessages` and
+`BridgeParticipantIdentifier` have overlapping branches — `ResolverUnavailable` is in two enums, which
+is exactly what `UnsupportedExchanges` relies on), and the single-element tuple `items: [S]` on
+`BridgeResponseSources` becomes `items: S`. The vendored files stay verbatim; a test pins that each
+construct is still there, so a spec bump that fixes one deletes its rewrite rather than outliving it.
+
+What that check settled about forwarded frames, each now the bridge's behaviour: a forwarded request's
+`meta.source` is the originating **app** with `desktopAgent` added — *"Augment request messages with
+`meta.source.desktopAgent` information"* (`agent-bridging/spec.md`), augment rather than replace, and
+every exchange this bridge forwards except `findIntent` types the field as an `AppIdentifier`
+(`findInstances` and `getAppMetadata` keep the wide `RequestSource` too, but are refused, never
+forwarded); a forwarded
+`raiseIntentRequest` carries `meta.destination` (its base schema requires it) and a `payload.app`
+whose `desktopAgent` is the target's assigned name even when the origin routed by destination alone;
+and a channel a remote handler created is recorded against the app phase 1 named, so every
+`PrivateChannel.*` frame attributed to that creator carries the `AppRequestSource` its schema demands.
+The container-origin direction supplies the same identity through an optional `source` on the
+`fdc3.remote.findIntent` / `findIntentsByContext` requests (TS ↔ C#, golden parity). **Recorded
+deviation:** a `raiseIntentRequest` whose `meta.source` names only an agent is still accepted, although
+`raiseIntentAgentRequest.schema.json` narrows the field to `AppRequestSource`; what is then forwarded
+and repeated to that holder is agent-only, which a strict peer may refuse. Refusing it is the inbound
+validation item's decision, not this one's.
+
 *Mind the spelling.* The TypeScript enum key is `ResponseTimedOut` and the wire value is
 `"ResponseToBridgeTimedOut"` (`agent-bridging/spec.md`: `ResponseTimedOut =
 'ResponseToBridgeTimedOut'`). Bridging prose cites the key; `api.schema.json` and every generated

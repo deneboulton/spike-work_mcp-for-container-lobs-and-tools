@@ -882,13 +882,19 @@ authoritative:
 > prevent spoofing of request message origins."
 > — `agent-bridging/spec.md`
 
-So **you cannot forge who asked, and you should not try to.** The one thing this bridge *does*
-read from your `meta.source` is the app identity on a `raiseIntentRequest`: if you send
-`source: { appId, instanceId? }`, that app is recorded as the holder of any result channel the
-raise returns, and becomes the `meta.destination` on frames repeated to you on that channel.
-`RequestSource` is a `oneOf [AppIdentifier, DesktopAgentIdentifier]`
-(`bridging/common.schema.json`), so an agent-only source is legitimate and not a malformation —
-it just means the bridge addresses you by agent alone.
+So **you cannot forge who asked, and you should not try to.** What the bridge forwards is your
+`meta.source` **augmented**, not replaced: the `appId` and `instanceId` you sent, with `desktopAgent`
+set to your assigned name — *"Augment request messages with `meta.source.desktopAgent`
+information"* (`agent-bridging/spec.md`). That app identity is also what the bridge reads from a
+`raiseIntentRequest`: if you send `source: { appId, instanceId? }`, that app is recorded as the
+holder of any result channel the raise returns, and becomes the `meta.destination` on frames
+repeated to you on that channel. On the generic envelope `RequestSource` is a
+`oneOf [AppIdentifier, DesktopAgentIdentifier]` (`bridging/common.schema.json`), so an agent-only
+source is accepted — but note that of the exchanges this bridge forwards, every one except
+`findIntent` narrows it to `AppRequestSource`, an `AppIdentifier`, in its own base schema
+(`findInstances` and `getAppMetadata` keep the wide form, and are answered here, not forwarded). This bridge does not refuse an
+agent-only source on those; it forwards it as it is, and the agent you raised at then receives a
+frame its schema rejects. **Send an app identity.**
 
 **`meta.destination` is the routing key — set it.** The standard asks a Desktop Agent to copy
 an API call's target into `meta.destination`:
@@ -931,8 +937,10 @@ what makes a drift on our side your test failure rather than your silent misread
 
 The one asymmetry worth knowing on the **inbound** side: `bridgeRequest` (what the bridge sends
 *you* when it fans out or forwards) has `meta` `required: ["requestUuid","timestamp","source"]` —
-`source` is **always** present and is the bridge's own stamp of who asked. `destination` is present
-only when the original request carried one.
+`source` is **always** present: the asking app as it disclosed itself, with `desktopAgent` the
+bridge's own stamp of which agent it came from. `destination` is present on every forwarded
+`raiseIntentRequest` — its schema requires it, and the bridge rebuilds it from the target it resolved,
+so `desktopAgent` there is the target's assigned name — and absent on forwarded discovery requests.
 
 **`meta.errorDetails` items are error *literals*, not messages.** See
 [5.1](#51-the-closed-24-member-error-union). The schema types them
@@ -1300,8 +1308,8 @@ instance of the target application'"*.
 |---|---|---|---|
 | `payload.intent` | string | ✔ | |
 | `payload.context` | `Context` | ✔ | Must be an object with a string `type`. Validated — see below. |
-| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. |
-| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. Its `appId`/`instanceId` also become your identity as a result-channel holder. |
+| `payload.app` | `AppIdentifier` | ✔ | **And `appId` must be non-empty**: a payload with `app: {}` is refused as malformed. Its `desktopAgent` decides where the raise goes, unless `meta.destination.desktopAgent` is set — that wins. Send both, as the standard asks; they should agree. If you route by `meta.destination` and leave `desktopAgent` off `app`, the forwarded `payload.app` carries the target's assigned name — its schema (`AppDestination`) requires one. |
+| `meta.source` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | `raiseIntentAgentRequest.schema.json` makes it `required` and this bridge **enforces** it — omit it and the raise is refused `MalformedMessage`. The same schema types it `AppRequestSource`, an `AppIdentifier`; an agent-only source is accepted here but forwarded as it is, which a strict target refuses (see [2.2](#22-meta-fields-by-direction)). Its `appId`/`instanceId` also become your identity as a result-channel holder. |
 | `meta.destination` | `AppIdentifier` \| `DesktopAgentIdentifier` | **✔** | Same: required by the raise schema and **enforced**. It is also the routing key read first — see [2.2](#22-meta-fields-by-direction). |
 
 **Where your raise goes**, decided from `meta.destination.desktopAgent` when you set one and from

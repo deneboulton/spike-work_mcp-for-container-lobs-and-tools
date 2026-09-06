@@ -117,17 +117,20 @@ public class AgentSessionRegistryTests
     public async Task Merges_and_publishes_channel_state_on_join()
     {
         await using var registry = Frames.Registry(TestOptions.Default, NewClock());
+        // `id` is an object on every FDC3 context (context.schema.json), and the bridge re-emits
+        // channel state verbatim in step 6 — so the fixture has to be a legal context or the
+        // announcement it provokes fails the schema check every sent frame goes through.
         var (_, first) = await Frames.ConnectAsync(registry, "acme",
-            channelsState: """{"red":[{"type":"fdc3.instrument","id":"incumbent"}]}""");
+            channelsState: """{"red":[{"type":"fdc3.instrument","id":{"ticker":"incumbent"}}]}""");
         await first.WaitForSendsAsync(2);
 
         var (_, second) = await Frames.ConnectAsync(registry, "zenith", requestUuid: "req-2",
-            channelsState: """{"red":[{"type":"fdc3.instrument","id":"newcomer"},{"type":"fdc3.contact"}]}""");
+            channelsState: """{"red":[{"type":"fdc3.instrument","id":{"ticker":"newcomer"}},{"type":"fdc3.contact"}]}""");
         await second.WaitForSendsAsync(2);
 
         var update = second.SentOfType(ConnectionStepTypes.ConnectedAgentsUpdate)[^1];
         var red = update.GetProperty("payload").GetProperty("channelsState").GetProperty("red");
-        Assert.Equal("incumbent", red[0].GetProperty("id").GetString());
+        Assert.Equal("incumbent", red[0].GetProperty("id").GetProperty("ticker").GetString());
         Assert.Equal("fdc3.contact", red[1].GetProperty("type").GetString());
     }
 

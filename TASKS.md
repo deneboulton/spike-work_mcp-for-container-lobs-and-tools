@@ -1195,16 +1195,38 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   schema is refused with the same literal the hand-written checks use today, every existing test
   still passes unchanged (they send conformant frames), and at least one test proves a
   previously-accepted malformation is now refused.
-- [ ] **Validate our OUTBOUND frames against the vendored schemas, in tests.** The golden tests pin
-  bytes against *our own expectations*, which is why
-  `PrivateChannelBroadcastPayload`'s stray serialized `type` survived until a human wrote the wire
-  doc and noticed — it round-tripped inbound bytes and never asserted what we emit. A test that
-  runs every frame the bridge can send through its schema would have caught it mechanically, and is
-  cheap once the previous item has embedded the schemas. Definition of done: one test per emitted
-  frame type (both response envelopes, `bridgeRequest`, the four connection steps, the
-  `PrivateChannel.*` bridge requests), each asserting schema-valid; mutation-check by reintroducing
-  the `type` member that bug added. **This is the higher-value of the two** if only one gets done —
-  what we emit is what an integrator parses, and we currently have no mechanical guarantee about it.
+- [x] **Validate our OUTBOUND frames against the vendored schemas, in tests.** (done 2026-09-06)
+  Not one test per frame type but every frame of every test: `FakeAgentChannel` evaluates each send
+  against the bridge-direction schema for its `type` (`BridgingSchemas` in `TestHelpers.cs`, loaded
+  from `spec/` on disk through the production `SpecSchemaSet`), and a type with no such schema is a
+  violation. `OutboundFrameSchemaTests` covers the map's integrity, the unsupported-exchange refusal
+  (the one builder no `Fdc3.Core.Tests` scenario drives over a socket), the stray-`type` mutation and a
+  non-date-time timestamp. **It found four defects on day one**, all fixed in the same commit: forwarded
+  `meta.source` replaced the origin's app identity with an agent-only stamp (spec.md:537 says augment);
+  forwarded `raiseIntentRequest` omitted the `meta.destination` its base schema requires; a
+  destination-routed raise forwarded `payload.app` without the `desktopAgent` that `AppDestination`
+  requires; and channels a remote handler created were recorded by agent only, so every
+  `PrivateChannel.*` frame attributed to the creator lacked the `AppRequestSource` app identity. The
+  container-origin direction needed `source` on `fdc3.remote.findIntent`/`findIntentsByContext`
+  (TS+C#, golden parity, kernel sends it) to be conformant on the socket.
+  **Gotchas for the inbound item below, learnt here:** JsonSchema.Net 9 evaluates every document under
+  2020-12 rules regardless of `$schema: draft-07`, and three vendored constructs then reject conformant
+  frames — `unevaluatedProperties` (not a draft-07 keyword; evaluated, it makes the schema's own
+  `allOf [DesktopAgentIdentifier, AppIdentifier]` unsatisfiable), `oneOf` unions with overlapping
+  branches (`ErrorMessages`, `BridgeParticipantIdentifier`), and the tuple-form `items: [S]` on
+  `BridgeResponseSources`, which the library refuses to build at all. `BridgingSchemas.Normalise`
+  rewrites all three at load, with a test pinning that each is still present in the raw text. An
+  inbound validator must do the same or it will refuse the spec's own examples.
+  **Still open from this:** `docs/wire-capture.json` predates the forwarded-frame fixes (its forwarded
+  `findIntentRequest` shows an agent-only `meta.source`); no doc example quotes one, so
+  `capture:wire --check` still passes, but refresh the capture on the next live run.
+  **One flake introduced and removed in the same session, recorded because the shape recurs:** the
+  first frame any test sent paid for loading ~150 schema files and resolving their `$ref` graph,
+  inside a send pump and under the set's lock, while every other class's pump queued behind it — on a
+  cold run that outlived a `WaitForSendsAsync` budget in a queue-bound test that never mentions
+  schemas. `BridgingSchemas.WarmUp` is a module initializer now, so the cost is paid at assembly load
+  where no timer runs. Anything else that lazily builds something expensive on a pump thread will
+  flake the same way.
 - [ ] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
   Falls out of the first item and is a genuine judgement call rather than a bug: strictly, a frame
   carrying an undeclared member is malformed and MUST be refused; pragmatically, refusing unknown

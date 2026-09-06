@@ -34,7 +34,7 @@ public sealed class RemoteIntentTests
 
         public MintedResultChannel MintForContainerApp(string appId, string instanceId, string busChannelId, string? contextType) =>
             new(Fdc3Channel.PrivateChannel("pc-unused"), new ResultChannelKey(TestOptions.Default.ContainerAgentName, "pc-unused"));
-        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent)
+        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent, AppIdentifier? creatorApp = null)
         {
             Created.Add((channelId, creatorAgent));
             return new ResultChannelKey(creatorAgent, channelId);
@@ -230,7 +230,7 @@ public sealed class RemoteIntentTests
         var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
 
         var pending = h.Gateway.FindIntentsByContextAsync(
-            new RemoteFindIntentsByContextRequest { Context = Context("fdc3.instrument") }, CancellationToken.None);
+            new RemoteFindIntentsByContextRequest { Context = Context("fdc3.instrument"), Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" } }, CancellationToken.None);
 
         var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentsByContextRequest);
         await registry.DeliverAsync(peer, FindByContextResp(RequestUuid(forwarded), "ViewChart", "blotter", "zenith"), CancellationToken.None);
@@ -288,6 +288,7 @@ public sealed class RemoteIntentTests
             // instrument.schema.json requires `id`; a bare top-level ticker is not one.
             Context = JsonDocument.Parse("""{ "type": "fdc3.instrument", "ticker": "AAPL" }""").RootElement.Clone(),
             App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" },
         }, CancellationToken.None);
 
         Assert.Equal(ResolveError.MalformedContext, response.Error);
@@ -312,6 +313,7 @@ public sealed class RemoteIntentTests
             Intent = "CreateFxOrder",
             Context = JsonDocument.Parse("""{ "type": "demo.fx.order", "pair": "EURUSD", "side": "BUY" }""").RootElement.Clone(),
             App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" },
         }, CancellationToken.None);
 
         var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
@@ -330,6 +332,7 @@ public sealed class RemoteIntentTests
             Intent = "ViewChart",
             Context = Context("fdc3.instrument"),
             App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" },
         }, CancellationToken.None);
 
         var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
@@ -504,6 +507,7 @@ public sealed class RemoteIntentTests
             Intent = "ViewChart",
             Context = Context("fdc3.instrument"),
             App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" },
         }, CancellationToken.None);
 
         var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);

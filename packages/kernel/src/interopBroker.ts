@@ -316,11 +316,13 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
 
         let remote: Fdc3AppMetadata[] = [];
         try {
+          const source = callerAppId(clientIdentity);
           const answer = await hooks?.findRemoteIntent?.({
             type: RemoteIntentMessageTypes.findIntent,
             intent,
             ...(context ? { context } : {}),
             ...(resultType ? { resultType } : {}),
+            ...(source ? { source: { appId: source } } : {}),
           });
           remote = answer?.appIntent.apps ?? [];
           if (answer?.errorSources?.length) {
@@ -358,9 +360,11 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
 
         merge(hooks?.localIntentsForContext?.(contextType) ?? []);
         try {
+          const source = callerAppId(clientIdentity);
           const answer = await hooks?.findRemoteIntentsByContext?.({
             type: RemoteIntentMessageTypes.findIntentsByContext,
             context,
+            ...(source ? { source: { appId: source } } : {}),
           });
           merge(answer?.appIntents ?? []);
         } catch (err) {

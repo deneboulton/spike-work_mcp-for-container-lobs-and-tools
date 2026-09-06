@@ -21,6 +21,15 @@ public sealed class ResultChannelTests
 {
     private const string BusChannel = "fx.quotes";
 
+    // App identities for the fixtures. Every PrivateChannel frame the bridge emits types its
+    // `meta.source` (and any `destination`) as an app, so a creator or holder recorded without one
+    // produces frames the vendored schema — which FakeAgentChannel holds every send to — refuses.
+    // A conformant flow always has them: the creator from phase 1's `intentResolution.source`, a
+    // holder from the raise's own `meta.source`.
+    private static readonly AppIdentifier RemoteCreatorApp = new() { AppId = "zenith-quotes", InstanceId = "zq-1" };
+    private static readonly AppIdentifier HolderApp = new() { AppId = "acme-chart", InstanceId = "chart-1" };
+    private static readonly AppIdentifier ContainerHolderApp = new() { AppId = "fx-trader", InstanceId = "inst-1" };
+
     /// <summary>
     /// An in-process stand-in for the platform bus: enough to see what the bridge published and to
     /// feed it what an app would publish. Only the members this surface uses are implemented; the
@@ -202,8 +211,8 @@ public sealed class ResultChannelTests
         var first = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
         var second = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
         Assert.NotEqual(first.Channel.Id, second.Channel.Id); // private to each other
-        h.Channels.BindHolder(first.Key, a, null);
-        h.Channels.BindHolder(second.Key, b, null);
+        h.Channels.BindHolder(first.Key, a, HolderApp);
+        h.Channels.BindHolder(second.Key, b, HolderApp);
 
         h.Channels.Route(a, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, first.Channel.Id, null)));
         h.Channels.Route(b, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, second.Channel.Id, null)));
@@ -245,7 +254,7 @@ public sealed class ResultChannelTests
         var a = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
         var b = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
         h.Channels.BindHolder(a.Key, listening, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
-        h.Channels.BindHolder(b.Key, silent, null);
+        h.Channels.BindHolder(b.Key, silent, HolderApp);
         h.Channels.Route(listening, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, a.Channel.Id, "demo.fx.quote")));
 
         await h.Bus.AppPublishesAsync(BusChannel, """{"pair":"EURUSD","mid":1.0842}""");
@@ -270,7 +279,7 @@ public sealed class ResultChannelTests
         RegisterStreamingApp(h.Registry);
         var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
         var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
-        h.Channels.BindHolder(minted.Key, session, null);
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
         h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Channel.Id, null)));
 
         await h.Bus.AppPublishesAsync(BusChannel, """{"type":"fdc3.instrument","id":{"ticker":"AAPL"}}""");
@@ -290,7 +299,7 @@ public sealed class ResultChannelTests
         RegisterStreamingApp(h.Registry);
         var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
         var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
-        h.Channels.BindHolder(minted.Key, session, null);
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
         h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Channel.Id, null)));
 
         h.Channels.Route(session, Decode(DisconnectFrame(minted.Channel.Id)));
@@ -313,7 +322,7 @@ public sealed class ResultChannelTests
         RegisterStreamingApp(h.Registry);
         var (session, _) = await Frames.ConnectAsync(h.Agents, "acme");
         var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
-        h.Channels.BindHolder(minted.Key, session, null);
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
         h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Channel.Id, null)));
         Assert.Equal(1, h.Bus.ListenerCounts(BusChannel)[^1]);
 
@@ -332,7 +341,7 @@ public sealed class ResultChannelTests
         RegisterStreamingApp(h.Registry);
         var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
         var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
-        h.Channels.BindHolder(minted.Key, session, null);
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
         h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Channel.Id, null)));
 
         h.Registry.Unregister("fx-trader", "inst-1");
@@ -353,7 +362,7 @@ public sealed class ResultChannelTests
         using var h = Build();
         var (creator, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
         var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
         h.Channels.BindHolder(remote, holder, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
 
         h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", "fdc3.instrument")));
@@ -388,7 +397,7 @@ public sealed class ResultChannelTests
         var (creator, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
         var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
         var (stranger, _) = await Frames.ConnectAsync(h.Agents, "meridian", requestUuid: "h-3");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
         h.Channels.BindHolder(remote, holder, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
 
         var frame = type == PrivateChannelMessageTypes.Broadcast
@@ -442,10 +451,10 @@ public sealed class ResultChannelTests
         var (betaHolder, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-4");
 
         // The same id, from two different agents. Nobody is misbehaving.
-        var fromAlpha = h.Channels.RecordAgentCreated("quotes-1", "alpha");
-        var fromBeta = h.Channels.RecordAgentCreated("quotes-1", "beta");
-        h.Channels.BindHolder(fromAlpha, alphaHolder, null);
-        h.Channels.BindHolder(fromBeta, betaHolder, null);
+        var fromAlpha = h.Channels.RecordAgentCreated("quotes-1", "alpha", new AppIdentifier { AppId = "alpha-quotes", InstanceId = "aq-1" });
+        var fromBeta = h.Channels.RecordAgentCreated("quotes-1", "beta", new AppIdentifier { AppId = "beta-quotes", InstanceId = "bq-1" });
+        h.Channels.BindHolder(fromAlpha, alphaHolder, new AppIdentifier { AppId = "acme-chart", InstanceId = "chart-1" });
+        h.Channels.BindHolder(fromBeta, betaHolder, new AppIdentifier { AppId = "zenith-chart", InstanceId = "chart-2" });
 
         h.Channels.Route(alphaHolder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "quotes-1", null)));
         h.Channels.Route(betaHolder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "quotes-1", null)));
@@ -482,8 +491,8 @@ public sealed class ResultChannelTests
         var (_, betaChannel) = await Frames.ConnectAsync(h.Agents, "beta", requestUuid: "h-2");
         var (holder, _) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-3");
 
-        h.Channels.BindHolder(h.Channels.RecordAgentCreated("quotes-1", "alpha"), holder, null);
-        h.Channels.BindHolder(h.Channels.RecordAgentCreated("quotes-1", "beta"), holder, null);
+        h.Channels.BindHolder(h.Channels.RecordAgentCreated("quotes-1", "alpha", new AppIdentifier { AppId = "alpha-quotes", InstanceId = "aq-1" }), holder, null);
+        h.Channels.BindHolder(h.Channels.RecordAgentCreated("quotes-1", "beta", new AppIdentifier { AppId = "beta-quotes", InstanceId = "bq-1" }), holder, null);
 
         Assert.False(h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "quotes-1", null))));
 
@@ -502,8 +511,8 @@ public sealed class ResultChannelTests
         using var h = Build();
         var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
         var (holder, holderChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindHolder(remote, holder, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindHolder(remote, holder, HolderApp);
         h.Channels.Route(holder, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", null)));
 
         Assert.True(h.Channels.Route(creator, Decode(CreatorBroadcast("pc-remote", """{ "type": "demo.fx.quote", "pair": "EURUSD" }"""))));
@@ -522,7 +531,7 @@ public sealed class ResultChannelTests
         RegisterStreamingApp(h.Registry);
         var (session, _) = await Frames.ConnectAsync(h.Agents, "acme");
         var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
-        h.Channels.BindHolder(minted.Key, session, null);
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
 
         var routed = h.Channels.Route(session, Decode(Frames.Utf8($$"""
         {
@@ -542,8 +551,8 @@ public sealed class ResultChannelTests
         using var h = Build();
         var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
         var (holder, holderChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindHolder(remote, holder, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindHolder(remote, holder, HolderApp);
 
         await h.Agents.RemoveAsync(creator, AgentCloseReason.Unresponsive, "socket closed", CancellationToken.None);
 
@@ -577,7 +586,7 @@ public sealed class ResultChannelTests
             "requestUuid": "b-1",
             "timestamp": "2026-07-29T10:00:00.000Z",
             "source": { "appId": "zenith-pricer", "instanceId": "p-1", "desktopAgent": "zenith" }
-            {{(destinationAgent is null ? "" : $$""", "destination": { "desktopAgent": "{{destinationAgent}}" }""")}}
+            {{(destinationAgent is null ? "" : $$""", "destination": { "appId": "acme-chart", "instanceId": "chart-1", "desktopAgent": "{{destinationAgent}}" }""")}}
           }
         }
         """);
@@ -602,7 +611,7 @@ public sealed class ResultChannelTests
         // creating agent can trust it the same way it trusts a peer's.
         using var h = Build();
         var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
         h.Channels.BindContainerHolder(remote, new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" });
 
         var ack = h.Channels.RouteFromContainer(
@@ -623,8 +632,8 @@ public sealed class ResultChannelTests
         // null has to survive the trip through our own message shape.
         using var h = Build();
         var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
 
         h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
 
@@ -637,7 +646,7 @@ public sealed class ResultChannelTests
     {
         using var h = Build();
         var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
         h.Channels.BindContainerHolder(remote, new AppIdentifier { AppId = "fx-trader", InstanceId = "inst-1" });
 
         // Handed over but not listening: demand begins at the LISTENER on this plane too, so nothing
@@ -665,9 +674,9 @@ public sealed class ResultChannelTests
         using var h = Build();
         var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith", requestUuid: "h-1");
         var (peer, peerChannel) = await Frames.ConnectAsync(h.Agents, "acme", requestUuid: "h-2");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
-        h.Channels.BindHolder(remote, peer, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
+        h.Channels.BindHolder(remote, peer, HolderApp);
         h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
         h.Channels.Route(peer, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, "pc-remote", null)));
 
@@ -683,8 +692,8 @@ public sealed class ResultChannelTests
     {
         using var h = Build();
         var (_, creatorChannel) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
         h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));
 
         Assert.True(h.Channels.RouteFromContainer(ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.Disconnect)).Accepted);
@@ -704,8 +713,8 @@ public sealed class ResultChannelTests
         // from broadcasts merely stopping, exactly as a socket holder gets PrivateChannel.onDisconnect.
         using var h = Build();
         var (creator, _) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
 
         await h.Agents.RemoveAsync(creator, AgentCloseReason.Unresponsive, "socket closed", CancellationToken.None);
 
@@ -722,8 +731,8 @@ public sealed class ResultChannelTests
         // the kernel noticing the link came back.
         var h = Build();
         var (_, _) = await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
 
         h.Channels.Dispose();
 
@@ -738,8 +747,8 @@ public sealed class ResultChannelTests
         // only within that agent. Refusing here is what stops a frame reaching the wrong producer.
         using var h = Build();
         await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
-        h.Channels.BindContainerHolder(remote, null);
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
+        h.Channels.BindContainerHolder(remote, ContainerHolderApp);
 
         var ack = h.Channels.RouteFromContainer(
             ContainerEvent("pc-remote", "acme", RemoteChannelEvents.AddContextListener));
@@ -770,7 +779,7 @@ public sealed class ResultChannelTests
         // path enforces for an agent that never received the channel.
         using var h = Build();
         await Frames.ConnectAsync(h.Agents, "zenith");
-        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith");
+        var remote = h.Channels.RecordAgentCreated("pc-remote", "zenith", RemoteCreatorApp);
 
         var ack = h.Channels.RouteFromContainer(
             ContainerEvent("pc-remote", "zenith", RemoteChannelEvents.AddContextListener));

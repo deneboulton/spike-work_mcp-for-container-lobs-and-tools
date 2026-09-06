@@ -160,14 +160,5 @@ public sealed class ContextSchemaCatalogTests
     public void A_non_object_or_typeless_context_is_refused(string json) =>
         Assert.Equal("context must be an object with a non-empty string `type`", Catalog.Validate(Json(json)));
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "spec", "fdc3", "v2.2.3")))
-        {
-            dir = dir.Parent;
-        }
-        Assert.NotNull(dir);
-        return dir!.FullName;
-    }
+    private static string RepoRoot() => Spec.RepoRoot();
 }

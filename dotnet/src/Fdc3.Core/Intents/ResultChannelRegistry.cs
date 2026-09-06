@@ -112,8 +112,12 @@ public abstract record ResultChannelCreator
     public sealed record ContainerApp(string AppId, string InstanceId, string BusChannelId, string? ContextType)
         : ResultChannelCreator;
 
-    /// <summary>Another connected Desktop Agent, addressed down its socket.</summary>
-    public sealed record Agent(string DesktopAgent) : ResultChannelCreator;
+    /// <summary>
+    /// Another connected Desktop Agent, addressed down its socket. <paramref name="App"/> is the
+    /// app on that agent which phase 1 named as the creator — the identity the bridge attributes
+    /// the channel's frames to — or null when the resolution did not say.
+    /// </summary>
+    public sealed record Agent(string DesktopAgent, AppIdentifier? App = null) : ResultChannelCreator;
 }
 
 /// <summary>
@@ -135,8 +139,11 @@ public interface IResultChannelRegistry : IDisposable
     /// Record a channel that a REMOTE agent's handler created, seen on a result this bridge is
     /// relaying. Called before the result reaches the holder, so the first frame the holder sends
     /// back already resolves. Returns the key to bind that holder against.
+    /// <paramref name="creatorApp"/> is the app phase 1 named as having taken the intent — the
+    /// identity every frame attributed to the creator must carry, since the PrivateChannel
+    /// schemas type <c>meta.source</c> as an app. Null only when the resolution did not say.
     /// </summary>
-    ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent);
+    ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent, AppIdentifier? creatorApp = null);
 
     /// <summary>
     /// Note that <paramref name="holder"/> has been handed this channel as an intent result — the
@@ -260,7 +267,7 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         return new MintedResultChannel(Fdc3Channel.PrivateChannel(key.ChannelId), key);
     }
 
-    public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent)
+    public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent, AppIdentifier? creatorApp = null)
     {
         // Two agents may legitimately mint the same id, so this is an add against the PAIR: a second
         // creator gets its own entry rather than overwriting the first's. Same creator, same id is
@@ -269,7 +276,7 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
         _channels[key] = new Entry
         {
             Key = key,
-            Creator = new ResultChannelCreator.Agent(creatorAgent),
+            Creator = new ResultChannelCreator.Agent(creatorAgent, creatorApp),
         };
         _log.LogInformation("fdc3 tracking result channel {Channel} created by agent `{Agent}`", channelId, creatorAgent);
         return key;
@@ -869,6 +876,12 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
             AppId = app.AppId,
             InstanceId = app.InstanceId,
             DesktopAgent = _options.ContainerAgentName,
+        },
+        ResultChannelCreator.Agent { App: { } app } agent => new BridgeParticipantIdentifier
+        {
+            AppId = app.AppId,
+            InstanceId = app.InstanceId,
+            DesktopAgent = agent.DesktopAgent,
         },
         ResultChannelCreator.Agent agent => BridgeParticipantIdentifier.ForAgent(agent.DesktopAgent),
         _ => BridgeParticipantIdentifier.ForAgent(_options.ContainerAgentName),

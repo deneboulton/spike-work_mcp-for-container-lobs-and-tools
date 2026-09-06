@@ -71,6 +71,12 @@ public static class RemoteRaisePhase
 /// Deliberately peers ONLY: the container's own apps are answered by the kernel from its own
 /// registry, natively, and merged with this answer. Asking the bridge for them too would
 /// double-count every container app in the merged <c>AppIntent</c>.
+///
+/// <para><see cref="Source"/> is the container app asking, as the kernel's broker learnt it from
+/// the runtime's client identity. It becomes the app half of <c>meta.source</c> on the request
+/// the bridge fans out — the bridging schemas type that field as an <c>AppIdentifier</c> on
+/// <c>findIntentsByContext</c> (and merely permit one on <c>findIntent</c>), and a peer that
+/// validates strictly refuses a fan-out that names only an agent.</para>
 /// </summary>
 public sealed record RemoteFindIntentRequest
 {
@@ -78,15 +84,20 @@ public sealed record RemoteFindIntentRequest
     [JsonPropertyName("intent")] public required string Intent { get; init; }
     [JsonPropertyName("context")] public JsonElement? Context { get; init; }
     [JsonPropertyName("resultType")] public string? ResultType { get; init; }
+    [JsonPropertyName("source")] public AppIdentifier? Source { get; init; }
     [JsonPropertyName("route")] public IReadOnlyList<string>? Route { get; init; }
 }
 
-/// <summary><c>fdc3.remote.findIntentsByContext</c> — the context-first fan-out. Peers only, for the same reason.</summary>
+/// <summary>
+/// <c>fdc3.remote.findIntentsByContext</c> — the context-first fan-out. Peers only, and
+/// <see cref="Source"/> carried, for the same reasons as <see cref="RemoteFindIntentRequest"/>.
+/// </summary>
 public sealed record RemoteFindIntentsByContextRequest
 {
     [JsonPropertyName("type")] public string Type => RemoteIntentMessageTypes.FindIntentsByContext;
     [JsonPropertyName("context")] public required JsonElement Context { get; init; }
     [JsonPropertyName("resultType")] public string? ResultType { get; init; }
+    [JsonPropertyName("source")] public AppIdentifier? Source { get; init; }
     [JsonPropertyName("route")] public IReadOnlyList<string>? Route { get; init; }
 }
 

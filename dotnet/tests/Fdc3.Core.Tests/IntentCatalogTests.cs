@@ -88,7 +88,7 @@ public sealed class IntentCatalogTests
                 new ResultChannelKey(TestOptions.Default.ContainerAgentName, "pc-test"));
         }
 
-        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent) => new(creatorAgent, channelId);
+        public ResultChannelKey RecordAgentCreated(string channelId, string creatorAgent, AppIdentifier? creatorApp = null) => new(creatorAgent, channelId);
         public void BindHolder(ResultChannelKey key, AgentSession holder, AppIdentifier? holderApp) { }
         public void BindContainerHolder(ResultChannelKey key, AppIdentifier? holderApp) { }
         public RemoteChannelEventAck RouteFromContainer(RemoteChannelEventRequest request) => RemoteChannelEventAck.Ok();
