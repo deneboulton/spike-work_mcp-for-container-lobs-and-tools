@@ -188,261 +188,61 @@ internal static class Spec
     public static string Fdc3Root() => Path.Combine(RepoRoot(), "spec", "fdc3", "v2.2.3");
 }
 
+
 /// <summary>
-/// The vendored Desktop Agent Bridging schemas, as a checker for what the BRIDGE emits.
-///
-/// <para>Loaded from the spec tree on disk rather than embedded, because nothing in production
-/// evaluates them yet — inbound frame validation is a parked TASKS item with three open decisions,
-/// and until it lands there is no reason to ship a hundred schema files in <c>Fdc3.Core.dll</c>.
-/// The loader is the production one (<see cref="SpecSchemaSet"/>), so moving to embedded
-/// resources later is a change of source, not of code.</para>
-///
-/// <para>The map is BRIDGE-DIRECTION ONLY, by construction: each <c>type</c> the bridge can put on
-/// a socket names the <c>*Bridge{Request,Response,ErrorResponse}</c> or <c>connectionStep*</c>
-/// schema that governs it, never the <c>*Agent*</c> twin. A frame whose type is not in the map is
-/// a violation in itself — the bridge emitting a type it has no schema for is exactly the
-/// finding this exists to make.</para>
+/// The production <see cref="BridgingSchemaCatalog"/>, as the checker <see cref="FakeAgentChannel"/>
+/// holds every sent frame to. A thin wrapper on purpose: the tests must exercise the catalog the
+/// bridge ships with, not a test-side twin of it — a twin was how the loader and the dialect
+/// normalisation first lived here, and moving them into the product is what made them a
+/// guarantee rather than a test fixture.
 /// </summary>
 internal static class BridgingSchemas
 {
-    private static readonly Lazy<SpecSchemaSet> Set = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
-
-    // Format assertions ON: the only `format` on this wire is `date-time` on every timestamp, and a
-    // timestamp an agent cannot parse is as much a defect as a missing member.
-    private static readonly Json.Schema.EvaluationOptions Options = new()
-    {
-        OutputFormat = Json.Schema.OutputFormat.List,
-        RequireFormatValidation = true,
-    };
-
     /// <summary>
-    /// The schema(s) governing each frame type the bridge sends. A response type lists its success
-    /// and error shapes, since <c>payload.error</c> selects between two different meta contracts
-    /// (<c>bridgeResponse</c> permits partial collation, <c>bridgeErrorResponse</c> requires the
-    /// error arrays and forbids <c>sources</c>).
+    /// One catalog for the suite. Its constructor builds and evaluates every mapped schema, which
+    /// is deliberately the expensive part: done here, once, at assembly load, no send pump or
+    /// receive loop ever pays for it under a timer — on a cold run that used to expire a
+    /// <see cref="FakeAgentChannel.WaitForSendsAsync"/> budget in a test that never mentioned schemas.
     /// </summary>
-    public static readonly IReadOnlyDictionary<string, string[]> ByType = new Dictionary<string, string[]>(StringComparer.Ordinal)
-    {
-        [ConnectionStepTypes.Hello] = ["bridging/connectionStep2Hello.schema.json"],
-        [ConnectionStepTypes.AuthenticationFailed] = ["bridging/connectionStep4AuthenticationFailed.schema.json"],
-        [ConnectionStepTypes.ConnectedAgentsUpdate] = ["bridging/connectionStep6ConnectedAgentsUpdate.schema.json"],
+    public static readonly BridgingSchemaCatalog Catalog = new();
 
-        [IntentMessageTypes.FindIntentRequest] = ["bridging/findIntentBridgeRequest.schema.json"],
-        [IntentMessageTypes.FindIntentsByContextRequest] = ["bridging/findIntentsByContextBridgeRequest.schema.json"],
-        [IntentMessageTypes.RaiseIntentRequest] = ["bridging/raiseIntentBridgeRequest.schema.json"],
+    /// <summary>The schema(s) governing each frame type the bridge sends.</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> ByType => Catalog.SchemasFor(FrameDirection.BridgeToAgent);
 
-        [IntentMessageTypes.FindIntentResponse] = ["bridging/findIntentBridgeResponse.schema.json", "bridging/findIntentBridgeErrorResponse.schema.json"],
-        [IntentMessageTypes.FindIntentsByContextResponse] = ["bridging/findIntentsByContextBridgeResponse.schema.json", "bridging/findIntentsByContextBridgeErrorResponse.schema.json"],
-        [IntentMessageTypes.RaiseIntentResponse] = ["bridging/raiseIntentBridgeResponse.schema.json", "bridging/raiseIntentBridgeErrorResponse.schema.json"],
-        [IntentMessageTypes.RaiseIntentResultResponse] = ["bridging/raiseIntentResultBridgeResponse.schema.json", "bridging/raiseIntentResultBridgeErrorResponse.schema.json"],
+    /// <summary>The built schema for a <c>directory/file.schema.json</c> name in the embedded set.</summary>
+    public static Json.Schema.JsonSchema Get(string name) => Fdc3SpecSchemas.Embedded.Get(name);
 
-        // The three exchanges the bridge refuses rather than implements (UnsupportedExchanges).
-        ["openResponse"] = ["bridging/openBridgeResponse.schema.json", "bridging/openBridgeErrorResponse.schema.json"],
-        ["findInstancesResponse"] = ["bridging/findInstancesBridgeResponse.schema.json", "bridging/findInstancesBridgeErrorResponse.schema.json"],
-        ["getAppMetadataResponse"] = ["bridging/getAppMetadataBridgeResponse.schema.json", "bridging/getAppMetadataBridgeErrorResponse.schema.json"],
-
-        [PrivateChannelMessageTypes.Broadcast] = ["bridging/privateChannelBroadcastBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnAddContextListener] = ["bridging/privateChannelOnAddContextListenerBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnUnsubscribe] = ["bridging/privateChannelOnUnsubscribeBridgeRequest.schema.json"],
-        [PrivateChannelMessageTypes.OnDisconnect] = ["bridging/privateChannelOnDisconnectBridgeRequest.schema.json"],
-    };
-
-    /// <summary>The built schema for a <c>directory/file.schema.json</c> name under the vendored schema tree.</summary>
-    public static Json.Schema.JsonSchema Get(string name) => Set.Value.Get(name);
-
-    /// <summary>
-    /// Build every mapped schema before any test runs. Without this the first frame any test sends
-    /// pays for reading ~150 files and resolving their <c>$ref</c> graph — inside a send pump, under
-    /// the set's lock, while every other test class's pump queues behind it. On a cold run that
-    /// held long enough for a <see cref="FakeAgentChannel.WaitForSendsAsync"/> budget to expire in a
-    /// test that had nothing to do with schemas. A module initializer runs once, synchronously, at
-    /// assembly load: the cost is paid where no timer is running.
-    /// </summary>
-    [System.Runtime.CompilerServices.ModuleInitializer]
-    internal static void WarmUp()
-    {
-        // Build AND evaluate: the first evaluation through a schema JIT-compiles the keyword
-        // handlers it reaches, and that too used to land on a pump thread. A hello-shaped frame
-        // is enough to touch the evaluator; every schema being evaluated here is the point, not
-        // the verdicts (some will fail — the frame is not their type).
-        var probe = JsonDocument.Parse("""
-            { "type": "hello", "payload": { "desktopAgentBridgeVersion": "0", "supportedFDC3Versions": ["2.2"], "authRequired": false },
-              "meta": { "timestamp": "2026-01-01T00:00:00Z" } }
-            """).RootElement;
-        foreach (var name in ByType.Values.SelectMany(n => n).Distinct())
-        {
-            _ = Platform.Core.Bridge.SchemaCheck.Validate(Get(name), probe, Options);
-        }
-    }
-
-    /// <summary>
-    /// Null when <paramref name="frame"/> satisfies a bridge-direction schema for its <c>type</c>,
-    /// else a detail naming the type and every schema it failed.
-    /// </summary>
+    /// <summary>Null when <paramref name="frame"/> is a conformant bridge → agent frame, else the detail.</summary>
     public static string? Check(JsonElement frame)
     {
-        if (frame.ValueKind != JsonValueKind.Object
-            || !frame.TryGetProperty("type", out var t)
-            || t.ValueKind != JsonValueKind.String)
+        try
         {
-            return "frame is not an object with a string `type`";
+            return Catalog.Validate(frame, FrameDirection.BridgeToAgent);
         }
-        var type = t.GetString()!;
-        if (!ByType.TryGetValue(type, out var candidates))
+        catch (Exception ex)
         {
-            return $"`{type}` is not a type the bridge has a bridge-direction schema for";
+            // A catalog fault is a finding about the checker, and it has to surface as one:
+            // thrown from the send pump it would read as a dead socket.
+            return $"could not be checked: {ex.Message}{(ex.InnerException is { } inner ? " — " + inner.Message : "")}";
         }
-
-        var failures = new List<string>();
-        foreach (var name in candidates)
-        {
-            string? detail;
-            try
-            {
-                detail = Platform.Core.Bridge.SchemaCheck.Validate(Get(name), frame, Options);
-            }
-            catch (Exception ex)
-            {
-                // A schema set that will not load or build is a finding about the checker, and it
-                // has to surface as one: thrown from the send pump it would read as a dead socket.
-                return $"`{type}` could not be checked against {name}: {ex.Message}{(ex.InnerException is { } inner ? " — " + inner.Message : "")}";
-            }
-            if (detail is null) return IdentityNodesAreClosed(frame);
-            failures.Add($"{name}: {detail}");
-        }
-        return $"`{type}` frame {frame.GetRawText()} failed " + string.Join(" | ", failures);
     }
 
-    /// <summary>
-    /// The members `api.schema.json#/definitions/AppIdentifier` declares — <c>appId</c>,
-    /// <c>instanceId</c>, <c>desktopAgent</c> — which is also the superset of
-    /// <c>DesktopAgentIdentifier</c>'s one. Both close themselves with <c>unevaluatedProperties</c>,
-    /// which normalisation (1) drops, so this is that closedness restored by hand on the three
-    /// nodes that are typed as one of the pair.
-    /// </summary>
-    private static readonly HashSet<string> IdentifierMembers = new(StringComparer.Ordinal) { "appId", "instanceId", "desktopAgent" };
-
-    private static string? IdentityNodesAreClosed(JsonElement frame)
-    {
-        foreach (var (parent, member) in new[] { ("meta", "source"), ("meta", "destination"), ("payload", "app") })
-        {
-            if (!frame.TryGetProperty(parent, out var p) || p.ValueKind != JsonValueKind.Object) continue;
-            if (!p.TryGetProperty(member, out var node) || node.ValueKind != JsonValueKind.Object) continue;
-            var stray = node.EnumerateObject().Select(x => x.Name).Where(n => !IdentifierMembers.Contains(n)).ToList();
-            if (stray.Count > 0)
-            {
-                return $"`{frame.GetProperty("type").GetString()}` frame carries undeclared member(s) [{string.Join(", ", stray)}] in `{parent}.{member}`, " +
-                       "which the schema closes with unevaluatedProperties: false";
-            }
-        }
-        return null;
-    }
-
-    /// <summary>The vendored text of one document, untouched — for tests that pin the defects below.</summary>
+    /// <summary>The VENDORED text of one document, verbatim from the checkout — for the tests that pin the dialect's defects.</summary>
     public static string RawText(string name)
     {
         var parts = name.Split('/');
-        return File.ReadAllText(Path.Combine(Spec.Fdc3Root(), DirectoryOf(parts[0]), parts[1]));
-    }
-
-    /// <summary>
-    /// Every schema the bridging set reaches: the bridging directory, the api directory its
-    /// <c>$ref</c>s cross into, and the context base schema that <c>channelsState</c> and every
-    /// context-bearing payload lean on. Keyed by <c>directory/file</c> because both bridging and
-    /// api have a <c>common.schema.json</c>.
-    /// </summary>
-    private static SpecSchemaSet Load()
-    {
-        var root = Spec.Fdc3Root();
-        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var key in new[] { "bridging", "api", "context" })
+        var dir = parts[0] switch
         {
-            foreach (var file in Directory.GetFiles(Path.Combine(root, DirectoryOf(key)), "*.schema.json"))
-            {
-                texts[$"{key}/{Path.GetFileName(file)}"] = Normalise(File.ReadAllText(file));
-            }
-        }
-        return new SpecSchemaSet(texts, "in spec/fdc3/v2.2.3");
+            "bridging" => Path.Combine("packages", "fdc3-schema", "schemas", "bridging"),
+            "api" => Path.Combine("packages", "fdc3-schema", "schemas", "api"),
+            "context" => Path.Combine("packages", "fdc3-context", "schemas", "context"),
+            var other => throw new ArgumentException($"unknown schema directory '{other}'"),
+        };
+        return File.ReadAllText(Path.Combine(Spec.Fdc3Root(), dir, parts[1]));
     }
 
-    private static string DirectoryOf(string key) => key switch
-    {
-        "bridging" => Path.Combine("packages", "fdc3-schema", "schemas", "bridging"),
-        "api" => Path.Combine("packages", "fdc3-schema", "schemas", "api"),
-        "context" => Path.Combine("packages", "fdc3-context", "schemas", "context"),
-        _ => throw new ArgumentException($"unknown schema directory '{key}'"),
-    };
-
-    // ------------------------------------------------------------------------
-    // NORMALISATION — three constructs in the vendored v2.2.3 schemas that a 2020-12 evaluator
-    // cannot honour as written, and what a draft-07 one would have done with them.
-    //
-    // The documents declare `$schema: draft-07`; JsonSchema.Net 9 evaluates every document under
-    // 2020-12 rules and has no draft-07 mode. Three places where the two disagree make a
-    // CONFORMANT frame unvalidatable, so each is rewritten at load, once, here — never in the
-    // vendored files, which stay verbatim. `OutboundFrameSchemaTests` pins that every construct is
-    // still present in the raw text, so a spec bump that fixes one fails a test and the rewrite
-    // is deleted rather than silently outliving its reason.
-    //
-    //   1. `unevaluatedProperties` is DROPPED. It is a 2019-09 keyword; a draft-07 validator does
-    //      not know it and ignores it. Evaluated, it closes `DesktopAgentIdentifier` to its one
-    //      member — and the schema's own `allOf [DesktopAgentIdentifier, AppIdentifier]` merges
-    //      (`AppDestination`, `BridgeParticipantIdentifier`) can then never be satisfied, because
-    //      `appId` is unevaluated from inside the first branch. The authors plainly meant the
-    //      merge to work; the draft-07 reading is the one under which it does. The cost is that
-    //      `AppIdentifier` and `DesktopAgentIdentifier` stop being closed — and those ARE the
-    //      shapes of `meta.source`, `meta.destination` and `payload.app`, which carry no
-    //      `additionalProperties` of their own. So the schema alone would wave a stray member
-    //      through exactly there; `IdentityNodesAreClosed` below checks those three nodes by hand
-    //      against the identifiers' declared members, so the rewrite costs nothing.
-    //
-    //   2. `oneOf` becomes `anyOf`. Two unions have overlapping branches: `ErrorMessages` lists
-    //      five error enums that share literals (`ResolverUnavailable` is in both OpenError and
-    //      ResolveError — the very fact `UnsupportedExchanges` relies on; `MalformedContext` is
-    //      in three), and `BridgeParticipantIdentifier`'s second branch is a superset of its
-    //      first once (1) applies. `oneOf` rejects a value that matches twice, so a literal the
-    //      spec's prose permits fails the spec's schema. Nothing the bridge emits relies on
-    //      exclusivity, so for an emit-side check `anyOf` loses nothing.
-    //
-    //   3. A single-element tuple `items: [S]` becomes `items: S`. Draft-07's array form is
-    //      tuple validation — only element 0 is checked — which JsonSchema.Net 9 refuses to build
-    //      at all. `BridgeResponseSources` and `BridgeResponseErrorSources` are described as
-    //      "Array of DesktopAgentIdentifiers", so every element is held to it. Stricter than the
-    //      letter of the tuple form, and the only reading under which the description is true.
-    // ------------------------------------------------------------------------
-    private static string Normalise(string text)
-    {
-        var node = System.Text.Json.Nodes.JsonNode.Parse(text)!;
-        Normalise(node);
-        return node.ToJsonString();
-    }
-
-    private static void Normalise(System.Text.Json.Nodes.JsonNode node)
-    {
-        switch (node)
-        {
-            case System.Text.Json.Nodes.JsonObject obj:
-                obj.Remove("unevaluatedProperties");
-                if (obj.Remove("oneOf", out var union)) obj["anyOf"] = union;
-                if (obj["items"] is System.Text.Json.Nodes.JsonArray { Count: 1 } tuple)
-                {
-                    var only = tuple[0]!;
-                    tuple.RemoveAt(0);
-                    obj["items"] = only;
-                }
-                foreach (var child in obj.Select(p => p.Value).ToList())
-                {
-                    if (child is not null) Normalise(child);
-                }
-                break;
-            case System.Text.Json.Nodes.JsonArray arr:
-                foreach (var child in arr)
-                {
-                    if (child is not null) Normalise(child);
-                }
-                break;
-        }
-    }
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void WarmUp() => _ = Catalog;
 }
 
 internal static class Frames

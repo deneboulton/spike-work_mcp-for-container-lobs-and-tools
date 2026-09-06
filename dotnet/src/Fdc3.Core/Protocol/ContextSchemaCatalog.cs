@@ -52,35 +52,35 @@ namespace Fdc3.Core.Protocol;
 /// </summary>
 public sealed class ContextSchemaCatalog
 {
-    /// <summary>The manifest-resource prefix set by <c>Fdc3.Core.csproj</c>'s <c>LogicalName</c>.</summary>
-    private const string ResourcePrefix = "Fdc3.Core.SpecSchemas.";
-    private const string BaseSchema = "context.schema.json";
+    private const string ContextDirectory = "context/";
+    private const string BaseSchema = ContextDirectory + "context.schema.json";
 
     private readonly JsonSchema _base;
     private readonly Dictionary<string, JsonSchema> _byType;
     private readonly EvaluationOptions _options;
 
     /// <summary>
-    /// Load and index every embedded standard context schema. Throws if the set is absent or
+    /// Index every standard context schema in the embedded set. Throws if the set is absent or
     /// unusable — see the class remarks for why that is a startup failure rather than a
     /// degradation.
     /// </summary>
-    public ContextSchemaCatalog()
-    {
-        var assembly = typeof(ContextSchemaCatalog).Assembly;
-        _options = new EvaluationOptions { OutputFormat = OutputFormat.List };
+    public ContextSchemaCatalog() : this(Fdc3SpecSchemas.Embedded) { }
 
-        var set = SpecSchemaSet.FromEmbedded(assembly, ResourcePrefix);
+    /// <summary>The same catalog over a caller-supplied set — a checkout rather than the assembly, in tests.</summary>
+    public ContextSchemaCatalog(SpecSchemaSet set)
+    {
+        _options = new EvaluationOptions { OutputFormat = OutputFormat.Hierarchical };
+
         if (!set.Names.Contains(BaseSchema))
         {
             throw new InvalidOperationException(
-                $"the FDC3 standard context schemas are missing from {assembly.GetName().Name}: no embedded resource '{ResourcePrefix}{BaseSchema}'. " +
+                $"the FDC3 standard context schemas are missing: no schema '{BaseSchema}' in the set {set.Origin}. " +
                 "They are embedded from spec/fdc3/v2.2.3/packages/fdc3-context/schemas/context/ — check that tree exists in the build.");
         }
         _base = set.Get(BaseSchema);
 
         _byType = new Dictionary<string, JsonSchema>(StringComparer.Ordinal);
-        foreach (var name in set.Names)
+        foreach (var name in set.Names.Where(n => n.StartsWith(ContextDirectory, StringComparison.Ordinal)))
         {
             if (StandardTypeOf(set.Text(name)) is not { } type) continue;
             if (!_byType.TryAdd(type, set.Get(name)))
@@ -91,7 +91,7 @@ public sealed class ContextSchemaCatalog
         if (_byType.Count == 0)
         {
             throw new InvalidOperationException(
-                $"no typed FDC3 context schemas were embedded in {assembly.GetName().Name} — only the base schema was found");
+                $"no typed FDC3 context schemas in the set {set.Origin} — only the base schema was found");
         }
     }
 

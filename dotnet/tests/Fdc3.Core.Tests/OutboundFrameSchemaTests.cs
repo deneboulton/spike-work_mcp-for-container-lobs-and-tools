@@ -176,7 +176,7 @@ public sealed class OutboundFrameSchemaTests
     public void An_unmapped_type_is_refused()
     {
         var frame = JsonDocument.Parse("""{ "type": "handshake", "payload": {}, "meta": {} }""").RootElement;
-        Assert.Contains("not a type the bridge has a bridge-direction schema for", BridgingSchemas.Check(frame));
+        Assert.Contains("not a type the bridging protocol defines for bridge → agent", BridgingSchemas.Check(frame));
     }
 
     private static JsonElement Encode<T>(T message) =>

@@ -1174,8 +1174,8 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   successful run) and warns when a raise captured `IntentHandlerRejected` because the desk was left
   dirty by the previous run.
   *Standing rule: run `npm run capture:wire -- --check` after changing anything on the wire.*
-- [ ] **Validate inbound bridging frames against the vendored schemas, not just against our
-  records.** Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
+- [x] **Validate inbound bridging frames against the vendored schemas, not just against our
+  records.** (done 2026-09-06 as a **warn-only report**, resolution at the end of this item.) Today `Fdc3Json.TryBind<T>` is the whole check: it catches a missing member that our
   record marks `required` and a type mismatch, and it catches nothing else. It cannot catch a member
   the schema forbids (`additionalProperties: false` appears throughout, and unknown members are
   silently ignored by `System.Text.Json`), a constraint we did not model, or — the raise-meta case —
@@ -1195,6 +1195,34 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   schema is refused with the same literal the hand-written checks use today, every existing test
   still passes unchanged (they send conformant frames), and at least one test proves a
   previously-accepted malformation is now refused.
+  **Resolution.** The machinery landed in full — `Fdc3.Core.csproj` embeds all three schema
+  directories as one set (`Fdc3SpecSchemas.Embedded`, keyed `directory/file` because two directories
+  each have a `common.schema.json`), `Fdc3SchemaDialect` rewrites the three draft-07 constructs
+  JsonSchema.Net cannot honour, `BridgingSchemaCatalog` maps every `type` to its schema in BOTH
+  directions and is built eagerly at `AddFdc3Surface` — and the three decisions were taken as: (1)
+  **no refusal yet.** `Fdc3:InboundSchemaCheck` is `warn` (default) or `off`; a violation is logged
+  with agent, type and the first violations, and counted on
+  `mcpbridge.fdc3.inbound.schema_violations` by type (`unknown` for an undefined type, so a scanner
+  cannot mint series). The hand-written binds remain the refusal gate, so the pre-`Active` close
+  asymmetry is untouched. (2) **Cost:** measured at ≈180 µs per frame (Debug build, this machine) —
+  enough that evaluating on the receive loop tipped the host-level outbound-bound test, whose burst
+  could no longer outrun a pump. So the evaluation runs OFF the loop: `InboundSchemaReporter` takes a
+  clone (microseconds) onto a bounded, drop-oldest queue and one consumer evaluates and logs, with
+  any dropped reports counted on the next warning. The receive loop's cost is unchanged by the
+  posture. (3) The `$ref`
+  reach is settled by embedding all of `bridging/`, `api/` and `context/`. `InboundSchemaCheckTests`
+  proves a violation is counted and the frame's outcome unchanged. The DoD's "refused with the same
+  literal" is therefore NOT met and is now its own item:
+- [ ] **`Fdc3:InboundSchemaCheck=refuse`.** Everything but the verdict's consequence exists. To add
+  it: for a routed request type (`findIntent*`, `raiseIntent`) answer `MalformedMessage` on the
+  matching response type through `IntentRequestRouter.SendError`; for the three refused exchanges,
+  the same literal on their response type via `UnsupportedExchanges`; for Request-only types
+  (`broadcastRequest`, `PrivateChannel.*`) drop, as now; for a response the bridge is awaiting, treat
+  as a peer that answered malformed (`errorSources` + `MalformedMessage`, the path
+  `PeerIntentBroker`'s bind failure already takes); for `handshake`, close as the hand check does.
+  Decide the forward-compatibility posture explicitly before shipping it: the v2.2.3 schemas close
+  most payloads with `additionalProperties: false`, so an agent built for a later revision is
+  refused wholesale. Watch the counter go flat on a real desktop first.
 - [x] **Validate our OUTBOUND frames against the vendored schemas, in tests.** (done 2026-09-06)
   Not one test per frame type but every frame of every test: `FakeAgentChannel` evaluates each send
   against the bridge-direction schema for its `type` (`BridgingSchemas` in `TestHelpers.cs`, loaded
@@ -1227,7 +1255,10 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   schemas. `BridgingSchemas.WarmUp` is a module initializer now, so the cost is paid at assembly load
   where no timer runs. Anything else that lazily builds something expensive on a pump thread will
   flake the same way.
-- [ ] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
+- [x] **Decide whether to enforce `additionalProperties: false` inbound, and record the answer.**
+  (decided 2026-09-06: **reported, not enforced** — every inbound violation, closed-payload or
+  otherwise, is logged and counted under `Fdc3:InboundSchemaCheck=warn`, and refusal is the item
+  above. Recorded in FDC3-COVERAGE as "permissive on purpose, and visible".)
   Falls out of the first item and is a genuine judgement call rather than a bug: strictly, a frame
   carrying an undeclared member is malformed and MUST be refused; pragmatically, refusing unknown
   members makes this bridge brittle against agents built for a later FDC3 revision. The standard

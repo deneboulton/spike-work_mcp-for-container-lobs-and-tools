@@ -35,12 +35,14 @@ public sealed class SpecSchemaSet
 
     /// <summary>
     /// <paramref name="documents"/> maps a caller-chosen name (a resource name, a file name) to the
-    /// schema text; <paramref name="origin"/> describes where they came from, for error messages
-    /// only ("embedded in Fdc3.Core.dll", "spec/fdc3/v2.2.3/…").
+    /// VERBATIM schema text; <paramref name="origin"/> describes where they came from, for error
+    /// messages only ("embedded in Fdc3.Core.dll", "spec/fdc3/v2.2.3/…"). Every document is
+    /// passed through <see cref="Fdc3SchemaDialect.Normalise"/> here, so the set holds the form
+    /// the evaluator can honour while the source stays untouched.
     /// </summary>
     public SpecSchemaSet(IReadOnlyDictionary<string, string> documents, string origin)
     {
-        _texts = documents;
+        _texts = documents.ToDictionary(d => d.Key, d => Fdc3SchemaDialect.Normalise(d.Value), StringComparer.Ordinal);
         _origin = origin;
         _byId = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, text) in documents)
@@ -67,6 +69,9 @@ public sealed class SpecSchemaSet
     /// <summary>Every document name this set was given.</summary>
     public IReadOnlyCollection<string> Names => _texts.Keys.ToArray();
 
+    /// <summary>Where the documents came from, as given to the constructor — for messages.</summary>
+    public string Origin => _origin;
+
     /// <summary>The raw text of one document, by name.</summary>
     public string Text(string name) => _texts.TryGetValue(name, out var text)
         ? text
@@ -86,7 +91,8 @@ public sealed class SpecSchemaSet
 
     /// <summary>
     /// Every document in an assembly's manifest under <paramref name="resourcePrefix"/>, keyed by
-    /// the resource name with the prefix removed — so the keys read as the spec's own file names.
+    /// the resource name with the prefix removed — so the keys read as the spec's own
+    /// <c>directory/file</c> names.
     /// </summary>
     public static SpecSchemaSet FromEmbedded(Assembly assembly, string resourcePrefix)
     {
@@ -94,6 +100,24 @@ public sealed class SpecSchemaSet
             .Where(n => n.StartsWith(resourcePrefix, StringComparison.Ordinal))
             .ToDictionary(n => n[resourcePrefix.Length..], n => ReadResource(assembly, n), StringComparer.Ordinal);
         return new SpecSchemaSet(texts, $"embedded in {assembly.GetName().Name}");
+    }
+
+    /// <summary>
+    /// Every document in a directory tree, keyed <c>directory/file</c> from <paramref name="root"/>
+    /// — the same key shape as <see cref="FromEmbedded"/>, so a set built from a checkout and a
+    /// set built from the assembly answer to the same names.
+    /// </summary>
+    public static SpecSchemaSet FromDirectory(string root, params string[] directories)
+    {
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var dir in directories)
+        {
+            foreach (var file in Directory.GetFiles(Path.Combine(root, dir), "*.schema.json"))
+            {
+                texts[$"{Path.GetFileName(dir)}/{Path.GetFileName(file)}"] = File.ReadAllText(file);
+            }
+        }
+        return new SpecSchemaSet(texts, $"under {root}");
     }
 
     // Callers hold _gate, or are the fetcher — which only ever runs inside a LoadLocked frame

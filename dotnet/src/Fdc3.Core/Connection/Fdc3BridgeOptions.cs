@@ -107,6 +107,24 @@ public sealed record Fdc3BridgeOptions
     public string DuplicateNamePolicy { get; init; } = "derive";
 
     /// <summary>
+    /// Whether every inbound frame is evaluated against the vendored bridging schema for its
+    /// <c>type</c> (<see cref="Protocol.BridgingSchemaCatalog"/>). <c>"warn"</c> logs each
+    /// violation and counts it (<c>mcpbridge.fdc3.inbound.schema_violations</c>) but changes
+    /// nothing about how the frame is then handled; <c>"off"</c> skips the evaluation.
+    ///
+    /// <para>Deliberately no <c>"refuse"</c> yet. The spec makes refusal a MUST — "when a request
+    /// message is malformed the bridge MUST send a bridge error response message with
+    /// `BridgingError.MalformedMessage`" — but refusing on the schema's say-so is a decision about
+    /// forward compatibility as much as conformance: an agent built for a later FDC3 revision
+    /// carries members the v2.2.3 schemas close against, and would be cut off wholesale. The
+    /// hand-written checks (bind-or-MalformedMessage on the routed exchanges) stay the refusal
+    /// gate; this posture makes every remaining gap visible without choosing for the deployment.
+    /// Recorded in docs/FDC3-COVERAGE.md.</para>
+    /// </summary>
+    [Required, AllowedValues("off", "warn")]
+    public string InboundSchemaCheck { get; init; } = "warn";
+
+    /// <summary>
     /// How long a socket may sit between <c>hello</c> and <c>handshake</c>. The spec sets no
     /// bound; we do, because an accepted socket that never handshakes is a free slot held by
     /// anyone who can open a TCP connection.

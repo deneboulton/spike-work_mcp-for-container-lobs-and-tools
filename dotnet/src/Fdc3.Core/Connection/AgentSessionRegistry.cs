@@ -109,6 +109,13 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     // not assert on.
     private readonly Fdc3Diagnostics? _diagnostics;
 
+    // The vendored bridging schemas, applied to every inbound frame in WARN-ONLY mode (see
+    // Fdc3BridgeOptions.InboundSchemaCheck for why not refusal) and OFF the receive loop (see
+    // InboundSchemaReporter for why not inline). Optional like the rest: the connection layer
+    // stands up without it, and the check is a report on conformance, never a gate the
+    // hand-written binds do not already keep.
+    private readonly InboundSchemaReporter? _schemaReporter;
+
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AgentSession> _byName = new(StringComparer.Ordinal);
     private readonly ChannelsState.Snapshot _channels = new();
@@ -121,7 +128,8 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         ILogger<AgentSessionRegistry> log,
         IIntentRequestRouter? intents = null,
         Fdc3Diagnostics? diagnostics = null,
-        IResultChannelRegistry? resultChannels = null)
+        IResultChannelRegistry? resultChannels = null,
+        BridgingSchemaCatalog? bridgingSchemas = null)
     {
         _options = options;
         _auth = auth;
@@ -130,6 +138,9 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
         _intents = intents;
         _diagnostics = diagnostics;
         _resultChannels = resultChannels;
+        _schemaReporter = bridgingSchemas is not null && !string.Equals(options.InboundSchemaCheck, "off", StringComparison.Ordinal)
+            ? new InboundSchemaReporter(bridgingSchemas, diagnostics, log)
+            : null;
     }
 
     public IReadOnlyList<ConnectedAgent> Connected =>
@@ -184,6 +195,15 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
 
         using var bridging = decoded.Frame!;
         session.MarkSeen();
+
+        // The schema verdict, REPORTED and not acted on — and not even taken here. Everything below
+        // still decides on the hand-written checks (a required member that will not bind is
+        // MalformedMessage; a pre-handshake frame closes the socket), so this line changes no
+        // outcome and, being a clone onto a queue, no timing either. It is the spec's "validate
+        // all messages" MUST made visible: a warning naming the agent, the type and the first
+        // violations, and a counter an operator can watch go flat before deciding that refusal is
+        // safe for the agents actually on this desktop.
+        _schemaReporter?.Report(session.SessionId, session.AssignedName ?? AgentSession.UnnamedAgent, bridging.Type, bridging.Document.RootElement);
 
         switch (session.State)
         {
@@ -673,6 +693,7 @@ public sealed class AgentSessionRegistry : IAgentSessionRegistry, IAgentPeers, I
     public async ValueTask DisposeAsync()
     {
         await DrainAllAsync(CancellationToken.None).ConfigureAwait(false);
+        if (_schemaReporter is not null) await _schemaReporter.DisposeAsync().ConfigureAwait(false);
         _connectionGate.Dispose();
     }
 }

@@ -27,6 +27,7 @@ The only HTTP this server exposes is:
 |---|---|
 | `GET /healthz` | Liveness. `200 {"status":"ok"}` if the process is up. |
 | `GET /readyz` | Readiness **verdict plus the live configuration**, including `fdc3Agents` (every connected agent's assigned name, state and last-seen) and `fdc3Limits` (every bound and timeout as this process is actually running them). `503` when the surface is misconfigured — see [Readiness](#8-readiness-and-what-it-tells-you). |
+| `POST /fdc3/validate` | **For you, while building.** Send one frame as the body; get the vendored schema's verdict back as JSON — `valid`, the schema(s) it was held to, and the first violations when it failed. `?direction=bridge-to-agent` checks a frame you *parse* instead. See [8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect). |
 | `POST/GET/DELETE /mcp` | An unrelated surface: Model Context Protocol over streamable HTTP, for AI clients. Nothing in this document applies to it. |
 | `GET /fdc3` **without** an `Upgrade: websocket` header | `400 Bad Request`, body `expected a websocket upgrade`. This is the whole of `/fdc3`'s HTTP behaviour. |
 
@@ -1907,6 +1908,18 @@ Three consequences for your client:
    above: dropping a frame for a feature the bridge advertises no support for is judged
    honest, and is not a reason to kill an otherwise healthy agent.
 
+**And one thing that happens alongside all four tiers: every frame you send is evaluated against
+its vendored schema, and a violation is logged and counted — never refused.** The tiers above are
+hand-written checks and they decide; the schema check only *reports* (`Fdc3:InboundSchemaCheck`,
+`warn` by default, `off` to skip it; the count is
+`mcpbridge.fdc3.inbound.schema_violations`, by frame type). So a `raiseIntentRequest` whose
+`meta.source` names only an agent is accepted and forwarded, and the bridge's log says its
+schema wanted an `AppIdentifier` there. The refusal the standard's MUST asks for is a decision
+about forward compatibility as much as conformance — an agent built for a later FDC3 revision
+carries members these schemas close against — and it is left to a deployment that has watched
+that counter stay flat. [8.1](#81-post-fdc3validate-the-schemas-verdict-before-you-connect)
+gives you the same verdict on demand, before you connect.
+
 One more thing that will not happen: **a late response is discarded, not delivered.** If a
 peer answers after its deadline, the bridge drops it — *"discard the response message (as it is
 a delayed to a request that has timed out or is otherwise invalid)"*. So your collated response
@@ -2458,6 +2471,83 @@ Two things to know about the verdict:
   first.
 
 Nothing secret is published here: `authRequired` is a boolean posture, not a credential.
+
+`fdc3Limits.inboundSchemaCheck` is one more posture: `warn` (the default) means every frame you
+send is evaluated against its vendored schema and a violation is **logged and counted, never
+refused** — see [5.3](#53-malformed-frames-two-different-treatments) for what *is* refused, and
+why the two are different lists.
+
+### 8.1 `POST /fdc3/validate`: the schema's verdict before you connect
+
+The same catalog the bridge holds your frames to, as an HTTP call you can make from a test, a
+script or a terminal while you are still building. It touches no bridge state, needs no socket
+and no authentication, and it discloses nothing but the spec.
+
+**Request.** The body is **one bridging frame**, exactly as you would send it on the socket. The
+optional `direction` query selects the schema family:
+
+| `direction` | Checks the frame as | Use it for |
+|---|---|---|
+| `agent-to-bridge` (default) | something **you send** — the `*AgentRequest` / `*AgentResponse` / `handshake` schemas | your client's outbound frames |
+| `bridge-to-agent` | something **you receive** — the `*BridgeRequest` / `*BridgeResponse` / connection-step schemas | a captured frame you are writing a parser against |
+
+```bash
+curl -s -X POST http://localhost:7346/fdc3/validate \
+  -H 'content-type: application/json' \
+  -d '{ "type": "raiseIntentRequest",
+        "payload": { "intent": "CreateFxOrder", "context": { "type": "demo.fx.order" }, "app": { "appId": "fx-trader" } },
+        "meta": { "requestUuid": "r-1", "timestamp": "2026-09-06T10:00:00Z", "source": { "appId": "acme-blotter" } } }'
+```
+
+**Response** — always `200` when the request itself was well-formed; the verdict is in the body:
+
+```json
+{
+  "valid": false,
+  "direction": "agent-to-bridge",
+  "type": "raiseIntentRequest",
+  "schemas": ["bridging/raiseIntentAgentRequest.schema.json"],
+  "detail": "`raiseIntentRequest` frame failed bridging/raiseIntentAgentRequest.schema.json: /payload/app: Required properties [\"desktopAgent\"] are not present; /meta: Required properties [\"destination\"] are not present"
+}
+```
+
+That response is a verbatim capture from a running bridge (2026-09-06), pretty-printed. A stray
+member inside an identity node is reported in its own words rather than as a schema path:
+
+```json
+{ "valid": false, "direction": "agent-to-bridge", "type": "findIntentRequest",
+  "schemas": ["bridging/findIntentAgentRequest.schema.json"],
+  "detail": "`findIntentRequest` frame carries undeclared member(s) [type] in `meta.source`, which the schema closes with unevaluatedProperties: false" }
+```
+
+`schemas` names the vendored file(s) the frame was held to, under
+`spec/fdc3/v2.2.3/packages/fdc3-schema/schemas/` — a response `type` lists its success and error
+shapes, and the frame passes if either accepts it. `detail` is `null` on success and otherwise the
+first few violations, each as a JSON-pointer path and the rule it broke. A `type` the protocol does
+not define for that direction is itself a failure (`hello` sent *to* the bridge, say).
+
+**What is `400`, and what is not.** A body that is not JSON, or not a single object, or a
+`direction` other than the two above, is `400` with a one-line reason — those are faults in the
+request, not in the frame. A frame that fails its schema is *never* `400`: that is the answer you
+came for, and it is `200 { "valid": false, … }`. The body is bounded by the same
+[frame ceiling](#56-the-frame-size-ceiling) as the socket.
+
+**Three things this verdict is not.**
+
+- It is not what the bridge will *do* with the frame. The socket refuses on the hand-written
+  checks in [5.3](#53-malformed-frames-two-different-treatments), which are narrower than the
+  schema; a frame can be `valid: false` here and still be answered, and a scanner-shaped `type`
+  is `valid: false` here and silently dropped there. Conformance and behaviour are two lists.
+- It is not the standard's own validator. Three constructs in the vendored v2.2.3 schemas are
+  normalised so a 2020-12 evaluator honours them as a draft-07 one would (`unevaluatedProperties:
+  false` dropped, `oneOf` read as `anyOf`, tuple-form `items` read as every-item) — each documented in
+  `Fdc3SchemaDialect` with the schema line it answers to, and each strictly *more* permissive than
+  the raw text except on `sources` arrays, where every element is checked rather than only the
+  first. The identity objects (`meta.source`, `meta.destination`, `payload.app`) are then
+  re-closed by hand, so a stray member inside one is still reported.
+- It is not a substitute for the reference client's own validation. `packages/fdc3-agent` rejects
+  a malformed frame *it receives* rather than stripping it; this endpoint is the same rule offered
+  to a client written in anything.
 
 ---
 
