@@ -1212,9 +1212,10 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   gives no forward-compatibility guidance for bridging. Whatever is chosen, it belongs in
   FDC3-COVERAGE as a stated posture — right now we are permissive **by omission**, which is the
   worst version of either answer.
-- [ ] **Precision: `findInstances` is "Request Response (collated) *or* (single)".** Its ref page
-  offers both; ARCHITECTURE and this file call it "collated". Not in the wire doc (which does not
-  classify it), so this is internal-doc tidying only.
+- [x] **Precision: `findInstances` is "Request Response (collated) *or* (single)".** (closed
+  2026-09-06) Its ref page offers both. Checked every in-repo mention: ARCHITECTURE, CAPABILITIES,
+  FDC3-COVERAGE and PRODUCTION-READINESS all say "Request/Response" without the qualifier, so
+  nothing misclassifies it and nothing needed changing.
 - [ ] **Capture close code `1000` over a raw socket.** The other five are captured; `1000` is proven
   by `ShutdownTests` driving the real drain over a real `WebSocketClient`, which is arguably better
   evidence — but the session that tried could not deliver Ctrl+C to a detached process. Worth ten
@@ -1256,9 +1257,9 @@ where nothing failed when the guard was removed.*
   the new four-agent test present — but it passes because of timing, not because of a barrier. Fix
   by asserting on what makes the claim (no candidates for that intent) rather than on a literal that
   encodes an assumption about the rest of the desktop.
-- [ ] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** `DemoteOnRefusal`'s
-  `<summary>` sits immediately above `TryRecoverDrainedQueue`'s, so one member carries two summaries
-  and the other none. Harmless today; emits CS1571 if XML doc generation is ever turned on.
+- [x] **Cosmetic: an orphaned doc-comment block in `AgentSession.cs`.** (fixed 2026-09-06)
+  `DemoteOnRefusal`'s `<summary>` sat immediately above `TryRecoverDrainedQueue`'s; it now sits on
+  its own member.
 
 - [x] **A production-grade integration spec for the localhost FDC3 API** (done 2026-07-30).
   `docs/FDC3-WIRE-SPEC.md` — 2100 lines, 8 Mermaid diagrams (6 sequence, a connection state
