@@ -153,9 +153,19 @@ suite('outside → in: an external FDC3 agent raises into a container desk', () 
     expect(widened.apps.find((a) => a.appId === 'fx-trader')!.resultType).toBe('channel<demo.fx.quote>');
 
     // …and the reverse does not hold: a value result type never matches a channel declaration.
-    await expect(
-      agent.findIntent('StreamFxQuotes', { type: 'demo.fx.streamRequest' }, 'demo.fx.quote'),
-    ).rejects.toMatchObject({ fdc3Error: 'NoAppsFound' });
+    //
+    // Asserted as "no candidates", not as the literal `NoAppsFound`. The bridge returns that
+    // literal only when there were no candidates AND no failed peers; any other agent connected
+    // to this bridge that does not answer the fan-out — the reference agent in client mode
+    // ignores forwarded requests entirely, so every agent another live test file has open is
+    // one — becomes an `errorSource`, and the same query comes back as a SUCCESS with an empty
+    // `apps`. Both shapes prove the claim; only one of them encodes an assumption about the rest
+    // of the desktop.
+    const reverse = await agent
+      .findIntent('StreamFxQuotes', { type: 'demo.fx.streamRequest' }, 'demo.fx.quote')
+      .then((r) => ({ apps: r.apps }), (e: Fdc3BridgeError) => ({ error: e.fdc3Error }));
+    if ('error' in reverse) expect(reverse.error).toBe('NoAppsFound');
+    else expect(reverse.apps).toEqual([]);
   });
 
   it('raises the streaming intent, receives a PrivateChannel, and reads quotes off it', async () => {

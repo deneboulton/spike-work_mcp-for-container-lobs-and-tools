@@ -1303,8 +1303,11 @@ blocked** — two items sat open for batches on error-vocabulary decisions that 
 dissolved; and **mutation-check every new test**, because several of these fixes were in code paths
 where nothing failed when the guard was removed.*
 
-- [ ] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
-  agent.** Noticed while live-verifying the result-channel keying, and recorded rather than fixed
+- [x] **`e2e.live.test.ts`'s `NoAppsFound` assertion is fragile against any concurrently connected
+  agent.** (fixed 2026-09-06: the widened-result-type test now asserts "no candidates" in either
+  shape the bridge's rule can produce — the `NoAppsFound` rejection when nobody else is connected,
+  or a success with an empty `apps` when another agent became an `errorSource`. The raise-side
+  `NoAppsFound` at line 140 is targeted at the container and never fans out, so it stays literal.) Noticed while live-verifying the result-channel keying, and recorded rather than fixed
   because it is a different test's design. The bridge answers `NoAppsFound` only when there are **no
   candidates AND no failed peers**; any other connected agent that does not answer a fan-out becomes
   an `errorSource`, which turns the same request into a success-with-empty-apps. The reference agent
