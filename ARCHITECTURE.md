@@ -18,10 +18,12 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > Everything here is served identically to both eras except five things, each with its own
 > era note below: `structuredContent` (objects only for a session, any JSON value for a
 > modern request, SEP-2106); **tasks**, a modern-era per-request extension (SEP-2663) a
-> session cannot opt into; and three session-only survivors — **sampling** and the
-> **logging channel**, both Deprecated by SEP-2577, and **`resources/subscribe`** with the
-> listChanged fan-out that rides the same session. Serving the modern era its own change
-> notifications, log lens and subscriptions is [TASKS.md](TASKS.md) Stage 6 phase 2. Per-era feature table in the
+> session cannot opt into; **subscriptions and change notifications**, which reach a
+> session unsolicited and reach a modern client only through a `subscriptions/listen`
+> stream it holds open (SEP-2575; one demand count shared by both — see "Subscriptions
+> across two revisions"); and two session-only survivors — **sampling** and the **logging
+> channel**, both Deprecated by SEP-2577. The modern era's per-request log lens and trace
+> context are [TASKS.md](TASKS.md) Stage 6 phase 2. Per-era feature table in the
 > README's "MCP spec status"; per-feature coverage and file pointers in
 > [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md).
 >
@@ -31,12 +33,14 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > the progress kind) are ordinary API design, absence meaning none, not versioning
 > affordances. Dual-era serving is not an exception to that rule: the SDK owns
 > protocol-version negotiation, and one handler set answers both eras — the era-dependent
-> decisions are two lines in `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`) plus
-> the session-keyed prelude in `RunSessionHandler`. Where a feature genuinely cannot be
-> served to one era — desk-initiated sampling has no MRTR form, and `logging/setLevel` is
-> gone — the coexistence rule applies: those surfaces carry explicit `[MCP 2025-11-25]`
-> labels in code and docs for as long as both eras are served, so that a reader can tell
-> a deliberate era bound from an oversight. When a revision is eventually dropped:
+> decisions are two lines in `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`), the
+> session-keyed prelude in `RunSessionHandler`, and the listen handler in
+> `McpListenStreams.cs`. Where a surface genuinely reaches only one era — desk-initiated
+> sampling has no MRTR form and `logging/setLevel` is gone; `subscriptions/listen` exists
+> only for a modern client — the coexistence rule applies: those surfaces carry explicit
+> `[MCP 2025-11-25]` or `[MCP 2026-07-28]` labels in code and docs for as long as both eras
+> are served, so that a reader can tell a deliberate era bound from an oversight. When a
+> revision is eventually dropped:
 > **tag the last complete state, then delete the old-revision shapes in one commit.**
 
 The demo domain is FX trading — an order ticket populated via intents, and a trade
@@ -1363,14 +1367,88 @@ first one.
 
 Resources are backed by interop channels with **listener-count lifecycle**:
 
-1. MCP client subscribes to `fx://blotter` → bridge emits `channel.listeners`
-   (`{ channelId, count }`) on the channel topic.
+1. MCP client subscribes to `fx://blotter` — a 2025-11-25 session with
+   `resources/subscribe`, a 2026-07-28 client by naming the URI in a `subscriptions/listen`
+   request it holds open — → bridge emits `channel.listeners` (`{ channelId, count }`) on
+   the channel topic.
 2. The app's `ResourceHost` was given a producer function at registration; it starts the
    producer when count goes 0→1 and stops it when count returns to 0.
 3. Producer output is published as `channel.data`; the bridge caches the latest payload
-   and emits MCP `notifications/resources/updated`.
+   and emits MCP `notifications/resources/updated` — down the session, or down the stream.
 4. `resources/read` without a subscription round-trips a `channel.snapshot` request to
    the app (with timeout + cached fallback).
+
+### Subscriptions across two revisions: the session push and the listen stream
+
+The two MCP revisions this bridge serves disagree about the most basic thing a subscription
+needs — a place for the server to put a message the client did not just ask for — and the
+design here is shaped by keeping one desk-facing contract under both answers.
+
+**What each revision offers.** A 2025-11-25 client holds a session, and a session is a
+channel the server may write to at will: `resources/subscribe` records interest and
+`notifications/resources/updated`, `notifications/tools/list_changed` and
+`notifications/resources/list_changed` are pushed down it unsolicited. The 2026-07-28
+revision removed that channel with the session itself — "Remove protocol-level sessions
+and the `Mcp-Session-Id` header from the Streamable HTTP transport" (SEP-2567) — and
+replaced every unsolicited notification with a request the *client* holds open:
+"`subscriptions/listen` opens a long-lived notification stream from the server to the
+client. Unlike one-off requests, the stream stays open and delivers notifications until
+the client cancels it. It replaces the former `resources/subscribe` RPC and the HTTP GET
+endpoint" (`basic/patterns/subscriptions.mdx`). The client says which kinds it wants
+(`toolsListChanged`, `promptsListChanged`, `resourcesListChanged`, a list of
+`resourceSubscriptions`), and "The server **MUST NOT** send notification types the client
+has not explicitly requested."
+
+**The desk must not be able to tell.** The thing a subscription *means* to a desk is the
+listener count: 0→1 starts a producer, →0 stops it, and everything the resource feature
+promises (no work for an empty audience, streams that survive a provider restart) hangs
+off that count being right. So the subscriber set in `ResourceCoordinator` is one set,
+keyed by an opaque subscriber key — a session id for the legacy era, a stream key for the
+modern one — and the coordinator never learns which it holds. A session and two streams on
+`fx://blotter` are three listeners; the desk sees 1, 2, 3 and back down as each leaves,
+whichever revision each spoke. The conformance suite pins exactly that sequence.
+
+**Who owns the stream, and why it is the bridge.** The SDK ships a built-in listen handler
+and a full-replacement hook (`WithSubscriptionsListenHandler`: "the handler is solely
+responsible for the entire lifetime of the stream"). The built-in one was measured, not
+assumed: in 2.2.0 its resource subscriptions are an unimplemented TODO, its list-change
+fan-out is keyed to the per-request server instance that only a custom handler can reach,
+and it drops the `listChanged` capability flags from what a modern client is told — so a
+client would never learn the stream exists. The bridge therefore owns the stream end to
+end (`McpListenStreams.cs`): it **grants** only what it has a source for (never prompts;
+a URI nobody provides is omitted from the acknowledgement rather than failing the whole
+request — "The `notifications` field in the acknowledgment reflects the subset the server
+agreed to honor"); it **acknowledges first** — "The server **MUST** send
+`notifications/subscriptions/acknowledged` as the first message carrying the subscription's
+ID in `_meta` under `io.modelcontextprotocol/subscriptionId`" — behind a gate every later
+send awaits, so an update racing the handler between subscribing and acknowledging queues
+rather than jumping the ack; it **tags** every frame with that id, which is "the JSON-RPC ID
+of the `subscriptions/listen` request" and is therefore per client, which is why the
+coordinator's key is a fresh id per stream and never the request id two clients may both
+call `1`; it **releases demand** when the stream ends, however it ends — the client's close
+("close the SSE stream (HTTP)") arrives as cancellation, and a stream that vanished is the
+normal end of an agent's stream, never an unsubscribe; and on the bridge's own shutdown it
+**answers the listen request** with an empty result carrying the tag, because "When the
+server ends a subscription on its own initiative (for example, during shutdown), it
+**SHOULD** respond to the original `subscriptions/listen` request with an empty result
+before closing the stream" — a client that gets the response knows it closed cleanly.
+
+**One event, two audiences.** `BridgeNotifier` still has one source of events (the registry
+and the coordinator) and now two audiences: every session gets every list change, because
+that is what a session's `listChanged` capability means; a stream gets a list change only
+if it was granted that kind, and a resource update only for a URI it holds. The
+coordinator answers "who is subscribed to this URI" with keys; the notifier decides the
+delivery model by which registry the key is in, and a key in neither is a subscriber that
+left between the answer and the send — dropped on purpose, logged, never an error.
+`/readyz` reports the two audiences as `mcpSessions` and `mcpListenStreams`; a modern client
+that only ever calls tools is in neither, by design.
+
+**What the suite had to become to prove it.** The SDK's 2.2.0 client has no API for the
+stream — its `SubscribeToResourceAsync` still issues `resources/subscribe`, which the server
+refuses for a 2026-07-28 client — so the conformance suite speaks the stream on the wire
+itself: one POST with the headers the transport page requires, held open, its
+server-sent events parsed as they arrive. That is more evidence, not less: every assertion
+is about bytes a real client would see.
 
 ## Graceful deregistration
 

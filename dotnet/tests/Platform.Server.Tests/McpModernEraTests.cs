@@ -171,12 +171,11 @@ public sealed class McpModernEraTests
         Assert.Equal(Registrations.CreateOrderTool, Assert.Single(await client.ListToolsAsync()).Name);
 
         // The legacy twin of this test asserts on the tools/list_changed NOTIFICATION. A modern
-        // client cannot receive one: it has no session and no open stream to push to, and
-        // `subscriptions/listen` — the revision's replacement — is TASKS.md Stage 6 phase 2. So
-        // what is pinned here is the half a modern client CAN observe today: the surface it
-        // refetches is live, not a snapshot taken when it first connected. Until phase 2 lands,
-        // that refetch has to be prompted by the client's own policy (ttlMs is 0, so it may
-        // refetch whenever it likes) rather than by us telling it.
+        // client that has not opened a `subscriptions/listen` stream receives none — it has no
+        // session to push to — so what is pinned here is the path such a client is on: the
+        // surface it refetches is live, not a snapshot taken when it first connected, and with
+        // ttlMs at 0 it may refetch whenever it likes. The stream path is pinned separately
+        // (the listen tests below).
         await using var sales = await FakeApp.ConnectAsync(host, "fx-sales");
         await sales.RegisterAsync(Registrations.For(sales, tools: [Registrations.QuoteToolFor(sales.AppId)]));
         await McpHarness.WaitUntilAsync(async () => (await client.ListToolsAsync()).Count == 2, "the new app's tool to appear in a refetch");
@@ -327,36 +326,212 @@ public sealed class McpModernEraTests
         Assert.Equal(["ORD-1", "ORD-2"], completion.Completion.Values);
     }
 
-    [Fact(Skip = "Phase 2: subscriptions/listen. A 2026-07-28 client cannot subscribe today — " +
-                 "SubscribeToResourceAsync fails at the transport with HTTP 404 carrying " +
-                 "{\"error\":{\"code\":-32601,\"message\":\"Method 'resources/subscribe' is not available " +
-                 "on protocol version '2026-07-28'\"}}, refused by the SDK before the bridge's handler " +
-                 "runs, so the desk is never told it has a listener. Unskip once the surface serves " +
-                 "WithSubscriptionsListenHandler and this asserts the listener count and the update.")]
+    // ---- subscriptions/listen: the modern era's only server→client channel ----------
+    //
+    // "`subscriptions/listen` opens a long-lived notification stream from the server to the
+    // client… It replaces the former `resources/subscribe` RPC and the HTTP GET endpoint"
+    // (spec/mcp/2026-07-28 basic/patterns/subscriptions.mdx). A 2026-07-28 client has no session
+    // for an unsolicited notification to land on, so this stream is the whole of what it can be
+    // told — list changes and resource updates alike — and the SDK's client offers no API for it,
+    // so the suite speaks it on the wire (see ListenStream).
+
+    private static readonly object BlotterOnly = new { resourceSubscriptions = new[] { Registrations.BlotterUri } };
+
+    private static async Task<FakeApp> DeskWithBlotterAsync(BridgeHost host)
+    {
+        var app = await FakeApp.ConnectAsync(host, "fx-trader");
+        app.HostChannel(Registrations.BlotterChannel, () => new { orders = Array.Empty<object>() });
+        await app.RegisterAsync(Registrations.For(app, tools: [Registrations.OrderTool()], resources: [Registrations.Blotter]));
+        return app;
+    }
+
+    private static object Blotter(string status) => new { orders = new[] { new { orderId = "ORD-1", status } } };
+
+    [Fact]
+    public async Task A_listen_stream_is_acknowledged_first_with_its_subscription_id_and_only_the_kinds_the_bridge_honours()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await DeskWithBlotterAsync(host);
+
+        // Ask for everything the filter can express, including the one kind this bridge has no
+        // source for (prompts): "The `notifications` field in the acknowledgment reflects the
+        // subset the server agreed to honor. Notification types the server does not support are
+        // omitted."
+        await using var stream = await ListenStream.OpenAsync(host, new
+        {
+            toolsListChanged = true,
+            promptsListChanged = true,
+            resourcesListChanged = true,
+            resourceSubscriptions = new[] { Registrations.BlotterUri },
+        }, requestId: 7);
+
+        Assert.True(stream.Opened, $"listen refused: {stream.Status} {stream.Refusal}");
+        await BridgeHost.WaitUntilAsync(() => stream.Messages.Count >= 1, "the acknowledgement");
+
+        // "The server MUST send `notifications/subscriptions/acknowledged` as the first message
+        // carrying the subscription's ID in `_meta` under `io.modelcontextprotocol/subscriptionId`"
+        // — and that id is "the JSON-RPC ID of the `subscriptions/listen` request".
+        var ack = stream.Messages[0];
+        Assert.Equal(NotificationMethods.SubscriptionsAcknowledgedNotification, ack.GetProperty("method").GetString());
+        Assert.Equal(7, ListenStream.SubscriptionIdOf(ack));
+        var granted = ack.GetProperty("params").GetProperty("notifications");
+        Assert.True(granted.GetProperty("toolsListChanged").GetBoolean());
+        Assert.True(granted.GetProperty("resourcesListChanged").GetBoolean());
+        Assert.False(granted.TryGetProperty("promptsListChanged", out _), "prompts were granted, but this bridge has none to change");
+        Assert.Equal([Registrations.BlotterUri], granted.GetProperty("resourceSubscriptions").EnumerateArray().Select(u => u.GetString()));
+
+        // A registry change is the event that produces list_changed, and both granted kinds ride
+        // the stream, each tagged with the same id: "All notifications delivered on the stream
+        // carry `io.modelcontextprotocol/subscriptionId` in `_meta`".
+        await using var sales = await FakeApp.ConnectAsync(host, "fx-sales");
+        await sales.RegisterAsync(Registrations.For(sales, tools: [Registrations.QuoteToolFor("fx-sales")]));
+        await BridgeHost.WaitUntilAsync(() => stream.Notifications(NotificationMethods.ToolListChangedNotification).Count >= 1, "tools/list_changed on the stream");
+        Assert.All(stream.Notifications(NotificationMethods.ToolListChangedNotification), n => Assert.Equal(7, ListenStream.SubscriptionIdOf(n)));
+        // "The server MUST NOT send notification types the client has not explicitly requested"
+        // — and a kind it did request but the server did not grant is one of those.
+        await McpHarness.StaysFalseAsync(() => stream.Notifications(NotificationMethods.PromptListChangedNotification).Count > 0, "a prompts/list_changed the bridge never granted");
+    }
+
+    [Fact]
     public async Task A_modern_client_can_subscribe_to_a_resource_and_receive_updates()
     {
         using var host = BridgeHost.Create(McpHarness.Settings());
-        await using var app = await FakeApp.ConnectAsync(host, "fx-trader");
-        app.HostChannel(Registrations.BlotterChannel, () => new { orders = Array.Empty<object>() });
-        await app.RegisterAsync(Registrations.For(app, tools: [Registrations.OrderTool()], resources: [Registrations.Blotter]));
+        await using var app = await DeskWithBlotterAsync(host);
 
-        await using var client = await McpHarness.ConnectModernClientAsync(host);
-        var updates = new ConcurrentQueue<string>();
-        await using var _ = client.RegisterNotificationHandler(
-            NotificationMethods.ResourceUpdatedNotification,
-            (notification, _) =>
-            {
-                if (notification.Params?["uri"]?.GetValue<string>() is { } uri) updates.Enqueue(uri);
-                return ValueTask.CompletedTask;
-            });
+        await using var stream = await ListenStream.OpenAsync(host, BlotterOnly);
+        Assert.True(stream.Opened, $"listen refused: {stream.Status} {stream.Refusal}");
 
-        await client.SubscribeToResourceAsync(Registrations.BlotterUri);
-        // The two claims phase 2 has to make true, and the reason this test exists red rather than
-        // absent: the app must learn there is demand (that is what starts a real producer), and
-        // the client must actually get told when the data changes.
+        // The two claims that make this the modern era's real subscription rather than a
+        // notification relay: the app must learn there is demand (that is what starts a real
+        // producer), and the client must be told when the data changes.
         await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 1, "the app to be told it has one listener");
-        app.PublishChannelData(Registrations.BlotterChannel, new { orders = new[] { new { orderId = "ORD-1", status = "FILLED" } } });
-        await BridgeHost.WaitUntilAsync(() => updates.Count == 1, "a resource update to reach the modern client");
+        app.PublishChannelData(Registrations.BlotterChannel, Blotter("FILLED"));
+        await BridgeHost.WaitUntilAsync(() => stream.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "notifications/resources/updated on the stream");
+        var updated = stream.Notifications(NotificationMethods.ResourceUpdatedNotification)[0];
+        Assert.Equal(Registrations.BlotterUri, updated.GetProperty("params").GetProperty("uri").GetString());
+        Assert.Equal(stream.RequestId, ListenStream.SubscriptionIdOf(updated));
+
+        // Closing the stream is the cancellation — "The client cancels it — close the SSE stream
+        // (HTTP)" — and →0 is what stops a real producer. A bridge that only stopped forwarding
+        // would pass every client-side assertion and still burn a desk's render loop for nobody.
+        await stream.DisposeAsync();
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 0, "the app to be told the last listener left");
+
+        // Silence proves nothing on its own, so a fresh stream must find the pipe working.
+        await using var again = await ListenStream.OpenAsync(host, BlotterOnly, requestId: 2);
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 1, "the app to be told a listener returned");
+        app.PublishChannelData(Registrations.BlotterChannel, Blotter("REJECTED"));
+        await BridgeHost.WaitUntilAsync(() => again.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "an update on the second stream");
+    }
+
+    [Fact]
+    public async Task A_stream_that_asked_only_for_resource_updates_is_never_sent_list_changes()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await DeskWithBlotterAsync(host);
+        await using var stream = await ListenStream.OpenAsync(host, BlotterOnly);
+        await BridgeHost.WaitUntilAsync(() => stream.Messages.Count >= 1, "the acknowledgement");
+
+        await using var sales = await FakeApp.ConnectAsync(host, "fx-sales");
+        await sales.RegisterAsync(Registrations.For(sales, tools: [Registrations.QuoteToolFor("fx-sales")]));
+        // The positive control first (the registry change happened and the pipe is live), then
+        // the negative: nothing but what was asked for.
+        app.PublishChannelData(Registrations.BlotterChannel, Blotter("FILLED"));
+        await BridgeHost.WaitUntilAsync(() => stream.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "the update that proves the stream is live");
+        await McpHarness.StaysFalseAsync(
+            () => stream.Notifications(NotificationMethods.ToolListChangedNotification).Count > 0 || stream.Notifications(NotificationMethods.ResourceListChangedNotification).Count > 0,
+            "a list_changed the stream never asked for");
+    }
+
+    [Fact]
+    public async Task An_unknown_resource_is_left_out_of_the_acknowledgement_rather_than_failing_the_stream()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await DeskWithBlotterAsync(host);
+        await using var stream = await ListenStream.OpenAsync(host, new { resourceSubscriptions = new[] { Registrations.BlotterUri, "fx://nobody-provides-this" } });
+
+        Assert.True(stream.Opened, $"listen refused: {stream.Status} {stream.Refusal}");
+        await BridgeHost.WaitUntilAsync(() => stream.Messages.Count >= 1, "the acknowledgement");
+        var granted = stream.Messages[0].GetProperty("params").GetProperty("notifications");
+        Assert.Equal([Registrations.BlotterUri], granted.GetProperty("resourceSubscriptions").EnumerateArray().Select(u => u.GetString()));
+        // The honoured half still works — a client that asked for two and was granted one is
+        // subscribed to one, not to nothing.
+        app.PublishChannelData(Registrations.BlotterChannel, Blotter("FILLED"));
+        await BridgeHost.WaitUntilAsync(() => stream.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "the update for the honoured resource");
+    }
+
+    [Fact]
+    public async Task Streams_and_sessions_share_one_demand_count_and_every_subscriber_gets_the_update()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await DeskWithBlotterAsync(host);
+
+        // A session subscriber (2025-11-25) and two streams (2026-07-28) on the same resource:
+        // the desk sees ONE audience, because the producer's lifecycle is about whether anyone
+        // is listening, not which revision they speak.
+        await using var session = await McpHarness.ConnectClientAsync(host);
+        var sessionUpdates = 0;
+        await using var _ = session.RegisterNotificationHandler(NotificationMethods.ResourceUpdatedNotification, (_, _) => { Interlocked.Increment(ref sessionUpdates); return ValueTask.CompletedTask; });
+        await session.SubscribeToResourceAsync(Registrations.BlotterUri);
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 1, "one listener");
+
+        await using var first = await ListenStream.OpenAsync(host, BlotterOnly, requestId: 11);
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 2, "two listeners");
+        var second = await ListenStream.OpenAsync(host, BlotterOnly, requestId: 12);
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 3, "three listeners");
+        Assert.Equal(2, await McpHarness.McpListenStreamsAsync(host));
+        Assert.Equal(1, await McpHarness.McpSessionsAsync(host));
+
+        app.PublishChannelData(Registrations.BlotterChannel, Blotter("FILLED"));
+        await BridgeHost.WaitUntilAsync(() => first.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "the first stream's update");
+        await BridgeHost.WaitUntilAsync(() => second.Notifications(NotificationMethods.ResourceUpdatedNotification).Count == 1, "the second stream's update");
+        await BridgeHost.WaitUntilAsync(() => Volatile.Read(ref sessionUpdates) == 1, "the session's update");
+        // Each stream is told which subscription the frame belongs to, so a client sharing a
+        // channel "can demultiplex them".
+        Assert.Equal(11, ListenStream.SubscriptionIdOf(first.Notifications(NotificationMethods.ResourceUpdatedNotification)[0]));
+        Assert.Equal(12, ListenStream.SubscriptionIdOf(second.Notifications(NotificationMethods.ResourceUpdatedNotification)[0]));
+
+        // Demand unwinds one subscriber at a time, whatever kind each one is.
+        await second.DisposeAsync();
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 2, "back to two listeners");
+        await session.UnsubscribeFromResourceAsync(Registrations.BlotterUri);
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 1, "back to one listener");
+        await first.DisposeAsync();
+        await BridgeHost.WaitUntilAsync(() => app.Listeners(Registrations.BlotterChannel) == 0, "no listeners");
+        await McpHarness.WaitUntilAsync(async () => await McpHarness.McpListenStreamsAsync(host) == 0, "/readyz to report no listen streams");
+    }
+
+    [Fact]
+    public async Task A_modern_client_is_told_the_bridge_can_deliver_list_changes()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var client = await McpHarness.ConnectModernClientAsync(host);
+
+        // The SDK drops the listChanged flags from what it advertises when it decides no stream
+        // can carry them. With the bridge owning the stream, they must survive — a client that
+        // is told there is no listChanged will never open the stream that delivers it.
+        Assert.True(client.ServerCapabilities.Tools?.ListChanged, "tools.listChanged is not advertised to a modern client");
+        Assert.True(client.ServerCapabilities.Resources?.ListChanged, "resources.listChanged is not advertised to a modern client");
+    }
+
+    [Fact]
+    public async Task Shutting_the_bridge_down_closes_a_stream_gracefully_with_the_listen_response()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await DeskWithBlotterAsync(host);
+        await using var stream = await ListenStream.OpenAsync(host, BlotterOnly, requestId: 3);
+        await BridgeHost.WaitUntilAsync(() => stream.Messages.Count >= 1, "the acknowledgement");
+
+        // "When the server ends a subscription on its own initiative (for example, during
+        // shutdown), it SHOULD respond to the original `subscriptions/listen` request with an
+        // empty result before closing the stream" — a client that gets the response knows it
+        // closed cleanly; "a transport that closes without it indicates an unexpected disconnect".
+        await host.ShutdownAsync();
+        await stream.Ended.WaitAsync(TimeSpan.FromSeconds(10));
+        var response = stream.Response;
+        Assert.NotNull(response);
+        Assert.Equal(3, response.Value.GetProperty("id").GetInt64());
+        Assert.Equal(3, ListenStream.SubscriptionIdOf(response.Value));
     }
 
     // ---- elicitation as a multi round-trip request ------------------------------
@@ -574,6 +749,35 @@ public sealed class McpModernEraTests
         // SEP-2663 permits and this bridge deliberately does not do.
         Assert.NotEqual(true, result.IsError);
         Assert.Equal("PENDING_APPROVAL", result.StructuredContent!.Value.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task A_task_augmented_call_that_would_need_the_human_is_refused_by_the_SDK_rather_than_hung()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        var (trader, sales, ran) = await TwoProvidersAsync(host);
+        await using var _t = trader;
+        await using var _s = sales;
+        await using var client = await McpHarness.ConnectModernClientAsync(
+            host,
+            new ClientCapabilities { Elicitation = new ElicitationCapability() },
+            new McpClientHandlers { ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult { Action = "accept" }) });
+
+        // Two desks, no targetAppId, and a request that opted into tasks: the call would have
+        // to ask the human AND run as a task, and SDK 2.2.0 does not compose the two patterns.
+        // What a client observes is a task handle that fails at once — "MRTR and tasks cannot
+        // be composed via [McpServerTool] yet" — before any desk is raised; the same thing the
+        // live kernel bridge showed, where create-fx-order always has two candidates. Pinned
+        // so the limit has an in-repo source, and so the day the SDK lifts it this test goes
+        // red and the composition gets designed rather than discovered.
+        var created = await client.CallToolAsTaskAsync(OrderCall());
+        Assert.True(created.IsTask);
+        await McpHarness.WaitUntilAsync(
+            async () => (await client.GetTaskAsync(created.TaskCreated!.TaskId)).Status == McpTaskStatus.Failed,
+            "the task to fail rather than hang on a question it cannot ask");
+        var failed = Assert.IsType<FailedTaskResult>(await client.GetTaskAsync(created.TaskCreated!.TaskId));
+        Assert.Contains("cannot be composed", failed.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, ran.Trader + ran.Sales);
     }
 
     [Fact]

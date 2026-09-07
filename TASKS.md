@@ -1530,10 +1530,11 @@ the batch that builds it.
 client is served statelessly per request — `HttpServerSessionMode.StatefulForInitializeClients`
 "tracks a long-lived session for clients that use the `initialize` handshake and serves
 clients using the `2026-07-28` or later protocol revision statelessly on the same
-endpoint". The 2026-07-28 revision is vendored (44 files, blob-SHA verified). What a
-modern client still cannot get is Phase 2: change notifications and resource updates
-(`subscriptions/listen`), a per-request log level, and trace context in; sampling and the
-logging channel are Deprecated and served to sessions only.
+endpoint". The 2026-07-28 revision is vendored (44 files, blob-SHA verified). A modern
+client also gets resource updates and change notifications, through the
+`subscriptions/listen` stream it holds open (Phase 2, done). What it still cannot get is a
+per-request log level and trace context in (Phase 2, open); sampling and the logging
+channel are Deprecated and served to sessions only.
 
 **Rules for this stage.** TDD: the assembled-host MCP suite goes red before any
 production code moves, and `Mcp.Server` / `Mcp.Core` / `Platform.Core` change only behind
@@ -1625,24 +1626,58 @@ live e2e; implementation agents run unit suites only.
   list, quote, synchronous `PENDING_APPROVAL` with resource link, `fx://blotter`
   subscribe → `resources/updated` on approval, and the same ambiguous order resolved by
   `elicitation/create`. Both eras on one running bridge.
-- [ ] **Live e2e, kernel topology** — the launch-consent path is the one flow that needs
-  two MRTR rounds (pick, then consent); run it against the kernel bridge with both
-  clients before Phase 2 starts. Also run once against Claude Code's v2 runtime itself.
+- [x] **Live e2e, kernel topology** (2026-09-06, scripted sonnet run in a worktree at
+  `d2dc6e3`): both clients against the kernel bridge with kernel.html + router.html open
+  and fx-sales closed-but-launchable. Proven: the two-round flow on both eras (pick
+  fx-sales → "'fx-sales' isn't running. Launch it…?" → accept — `input_required` twice for
+  the modern client, `elicitation/create` twice on the session), tools/list with the
+  launchable annotation, quote, schema refusal, a task polled to `FILLED` after Approve
+  on the real desk, blotter read, and the legacy `resources/subscribe` → two
+  `resources/updated` on approval. **Not provable in the automated browser:** the launch
+  itself — `window.open` from the router is popup-blocked without a user gesture and the
+  block navigates the router's own tab (the CLAUDE.md gotcha, reproduced 3/3), so the
+  QUOTED result from a freshly launched fx-sales needs a human click. **New finding:** a
+  task-augmented call that also needs elicitation gets a task handle that fails at once
+  (error `-32600 "MRTR and tasks cannot be composed via [McpServerTool] yet"`) before any
+  desk is raised — SDK 2.2.0 does not compose the two patterns — so in the kernel topology,
+  where `create-fx-order` always has two candidates, a task call must name `targetAppId`.
+  Pinned by `McpModernEraTests.A_task_augmented_call_that_would_need_the_human_is_refused_by_the_SDK_rather_than_hung`
+  (goes red the day the SDK lifts it); recorded in CAPABILITIES gaps and SPEC-COVERAGE.
+- [ ] **Live e2e against Claude Code's v2 runtime itself** — a human-driven session; the
+  scripted runs above cover both SDK clients.
 
 ### Phase 2 — the modern era served properly
-- [ ] **`subscriptions/listen`** for `resources/updated` and the listChanged family to
-  2026-07-28 clients (`WithSubscriptionsListenHandler`); `ResourceCoordinator` keyed by
-  subscription rather than session; the 0→1/→0 producer lifecycle preserved across both
-  keyings. The 2025-11-25 `resources/subscribe` path stays for sessions.
+- [x] **`subscriptions/listen`** (2026-09-06, test-first: seven red tests over a raw
+  listen-stream client in the harness, since the SDK's 2.2.0 client has no API for the
+  stream) — the bridge owns the stream end to end through `WithSubscriptionsListenHandler`
+  (`dotnet/src/Mcp.Server/McpListenStreams.cs`): grant only what it can deliver (no
+  prompts; unknown URIs left out of the ack rather than failing the stream), acknowledge
+  first, tag every frame with the subscription id, deliver `resources/updated` and the
+  granted `*/list_changed` kinds, release the desk's demand when the stream closes, and
+  answer the listen request with an empty result on host shutdown. Chosen over the SDK's
+  built-in handler because that one leaves resource subscriptions as a TODO and drops the
+  `listChanged` capability flags for modern clients (measured). `ResourceCoordinator`'s
+  subscriber keying renamed from session id to subscriber key — one demand count shared
+  by sessions and streams (pinned: 1→2→3→2→1→0 across a session and two streams).
+  `/readyz` gains `mcpListenStreams`. Mutation-checked: dropping stream delivery and
+  dropping demand release each fail the suite. 97 server tests, none skipped.
 - [ ] **Per-request log level** (`io.modelcontextprotocol/logLevel` in `_meta`) as a
   request-scoped lens over `SessionLogRouter`; `logging/setLevel` remains session-only.
   Both labelled by revision.
-- [ ] **The presenter driver on the TypeScript SDK 2.x.** `scripts/present.mjs` runs on
-  `@modelcontextprotocol/sdk` 1.x, i.e. a 2025-11-25 session, so its act 4 can no longer
-  opt into tasks — it shows the synchronous `PENDING_APPROVAL` and says why. Upgrade the
-  driver (the only in-repo consumer of that package) to 2.x so act 4 drives the real task
-  and act 5's elicitation rides MRTR; `docs/demo/PRESENTER.md` act 4 then loses its
-  "needs a 2026-07-28 client" caveat.
+- [x] **The presenter driver on the TypeScript SDK 2.x** (2026-09-06, sonnet). The
+  TypeScript SDK split at 2.0.0 into scoped packages (`@modelcontextprotocol/client` 2.0.0;
+  the old `@modelcontextprotocol/sdk` is frozen at 1.30.0), so the root dependency moved to
+  `@modelcontextprotocol/client`. `scripts/present.mjs` now holds two connections: a
+  2025-11-25 session for the session-only acts (sampling, logging, `resources/subscribe`)
+  and a 2026-07-28 connection for act 5, whose elicitation rides MRTR through the SDK's
+  own auto-fulfilment (one handler, no glue). **Finding:** that client has no runtime for
+  the tasks extension on either era (its `tools/call` result schema has no task member;
+  a `resultType: "task"` reply throws `UNSUPPORTED_RESULT_TYPE`), so act 4 speaks the
+  tasks wire directly with a small raw-request helper — the C# SDK 2.2.0 client, by
+  contrast, drives the same task end to end (proven live). `docs/demo/PRESENTER.md` act 4
+  lost its caveat and gained "Verifying the driver after an SDK change", a scripted
+  procedure for a sonnet run. Not yet run live against the bridge (the run is the next
+  scripted task).
 - [ ] **Trace context in**: read `traceparent`/`tracestate` from `_meta` (SEP-414) into
   the `mcpbridge.mcp.tool_call` span — the client half of the propagation gap
   `docs/PRODUCTION-READINESS.md` records.

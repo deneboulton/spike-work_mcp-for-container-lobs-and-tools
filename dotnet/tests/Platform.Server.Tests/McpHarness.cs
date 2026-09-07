@@ -125,12 +125,17 @@ internal static class McpHarness
         ConnectClientAsync(host, capabilities, handlers, protocolVersion: null, ct);
 
     /// <summary>The MCP session count the host reports on <c>/readyz</c>.</summary>
-    public static async Task<int> McpSessionsAsync(BridgeHost host)
+    public static Task<int> McpSessionsAsync(BridgeHost host) => ReadyzCountAsync(host, "mcpSessions");
+
+    /// <summary>The active <c>subscriptions/listen</c> stream count on <c>/readyz</c> (-1 when the key is absent).</summary>
+    public static Task<int> McpListenStreamsAsync(BridgeHost host) => ReadyzCountAsync(host, "mcpListenStreams");
+
+    private static async Task<int> ReadyzCountAsync(BridgeHost host, string key)
     {
         using var client = host.CreateClient();
         using var response = await client.GetAsync("/readyz");
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return body.RootElement.GetProperty("mcpSessions").GetInt32();
+        return body.RootElement.TryGetProperty(key, out var value) ? value.GetInt32() : -1;
     }
 
     /// <summary>
@@ -480,4 +485,192 @@ internal static class Registrations
             Resources = [.. resources ?? []],
             ResourceTemplates = [.. templates ?? []],
         };
+}
+
+/// <summary>
+/// One <c>subscriptions/listen</c> stream, spoken on the wire by this suite itself. The SDK's
+/// 2.2.0 client has no API for the stream (its <c>SubscribeToResourceAsync</c> still issues
+/// <c>resources/subscribe</c>, which the server refuses for a 2026-07-28 client), so the only
+/// way to assert what a modern client observes is to be one: a single POST, held open, its
+/// server-sent events parsed as they arrive. Nothing here is a convenience over the SDK — every
+/// header and every <c>_meta</c> key below is a rule from the vendored transport page, which is
+/// exactly what makes the assertions evidence about the wire rather than about a library.
+///
+/// <para>"Every POST request to the MCP endpoint MUST include an `MCP-Protocol-Version` header"
+/// and the standard request headers (`Mcp-Method`) "are REQUIRED for compliance"
+/// (spec/mcp/2026-07-28 basic/transports/streamable-http.mdx). "The client MUST include an
+/// `Accept` header listing both" JSON and SSE.</para>
+/// </summary>
+internal sealed class ListenStream : IAsyncDisposable
+{
+    public const string ModernRevision = "2026-07-28";
+
+    private readonly HttpClient _http;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly ConcurrentQueue<JsonElement> _messages = new();
+    private HttpResponseMessage? _response;
+    private Task? _pump;
+
+    /// <summary>The JSON-RPC id of the listen request — by the spec, also the subscription id.</summary>
+    public long RequestId { get; }
+
+    public System.Net.HttpStatusCode Status { get; private set; }
+
+    /// <summary>True when the server accepted the listen request and the stream is open.</summary>
+    public bool Opened => (int)Status is >= 200 and < 300;
+
+    /// <summary>The raw response body when the request was refused outright (non-2xx), for diagnosis.</summary>
+    public string? Refusal { get; private set; }
+
+    private ListenStream(HttpClient http, long requestId)
+    {
+        _http = http;
+        RequestId = requestId;
+    }
+
+    /// <summary>
+    /// Open a stream with the given <c>notifications</c> filter (an anonymous object in the
+    /// spec's own shape, e.g. <c>new { toolsListChanged = true, resourceSubscriptions = new[] { uri } }</c>).
+    /// Returns once the response headers are in; frames arrive on <see cref="Messages"/>.
+    /// </summary>
+    public static async Task<ListenStream> OpenAsync(BridgeHost host, object notifications, long requestId = 1)
+    {
+        var stream = new ListenStream(host.CreateClient(), requestId);
+        await stream.StartAsync(notifications).ConfigureAwait(false);
+        return stream;
+    }
+
+    private async Task StartAsync(object notifications)
+    {
+        var body = new
+        {
+            jsonrpc = "2.0",
+            id = RequestId,
+            method = RequestMethods.SubscriptionsListen,
+            @params = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["_meta"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    [MetaKeys.ProtocolVersion] = ModernRevision,
+                    [MetaKeys.ClientInfo] = new { name = "listen-conformance", version = "1.0.0" },
+                    [MetaKeys.ClientCapabilities] = new { },
+                },
+                ["notifications"] = notifications,
+            },
+        };
+        var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("MCP-Protocol-Version", ModernRevision);
+        request.Headers.Add("Mcp-Method", RequestMethods.SubscriptionsListen);
+        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        // Headers only: the body is the stream, and it does not end until one side closes it.
+        _response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, _cts.Token).ConfigureAwait(false);
+        Status = _response.StatusCode;
+        if (!_response.IsSuccessStatusCode)
+        {
+            Refusal = await _response.Content.ReadAsStringAsync(_cts.Token).ConfigureAwait(false);
+            return;
+        }
+        _pump = Task.Run(() => PumpAsync(_response), CancellationToken.None);
+    }
+
+    // SSE framing: each event is one or more `data:` lines terminated by a blank line. Only the
+    // data matters here — event names and ids are transport garnish the assertions never read.
+    private async Task PumpAsync(HttpResponseMessage response)
+    {
+        try
+        {
+            using var stream = await response.Content.ReadAsStreamAsync(_cts.Token).ConfigureAwait(false);
+            using var reader = new StreamReader(stream);
+            var data = new System.Text.StringBuilder();
+            while (await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false) is { } line)
+            {
+                if (line.Length == 0)
+                {
+                    Flush(data);
+                    continue;
+                }
+                if (line.StartsWith("data:", StringComparison.Ordinal))
+                {
+                    data.Append(line.AsSpan(5).Trim());
+                }
+            }
+            Flush(data);
+        }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (HttpRequestException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void Flush(System.Text.StringBuilder data)
+    {
+        if (data.Length == 0) return;
+        _messages.Enqueue(JsonDocument.Parse(data.ToString()).RootElement.Clone());
+        data.Clear();
+    }
+
+    /// <summary>Every frame received so far, in arrival order.</summary>
+    public IReadOnlyList<JsonElement> Messages => [.. _messages];
+
+    /// <summary>The notifications received so far for one method, in arrival order.</summary>
+    public IReadOnlyList<JsonElement> Notifications(string method) =>
+        Messages.Where(m => m.TryGetProperty("method", out var name) && name.GetString() == method).ToList();
+
+    /// <summary>The JSON-RPC response to the listen request itself, once the server has closed the stream gracefully.</summary>
+    public JsonElement? Response
+    {
+        get
+        {
+            foreach (var message in Messages)
+            {
+                if (message.TryGetProperty("id", out _) && !message.TryGetProperty("method", out _)) return message;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>Completes when the server ends the response stream (graceful closure or shutdown).</summary>
+    public Task Ended => _pump ?? Task.CompletedTask;
+
+    /// <summary>The subscription id a frame carries, if any — "`io.modelcontextprotocol/subscriptionId` in `_meta`".</summary>
+    public static long? SubscriptionIdOf(JsonElement frame)
+    {
+        if (frame.TryGetProperty("params", out var p) && p.TryGetProperty("_meta", out var meta)
+            && meta.TryGetProperty(MetaKeys.SubscriptionId, out var id) && id.ValueKind == JsonValueKind.Number)
+        {
+            return id.GetInt64();
+        }
+        if (frame.TryGetProperty("result", out var r) && r.TryGetProperty("_meta", out var rmeta)
+            && rmeta.TryGetProperty(MetaKeys.SubscriptionId, out var rid) && rid.ValueKind == JsonValueKind.Number)
+        {
+            return rid.GetInt64();
+        }
+        return null;
+    }
+
+    private bool _disposed;
+
+    /// <summary>
+    /// Closing the stream IS the client's cancellation: "close the SSE stream (HTTP)". Idempotent,
+    /// because a test that closes a stream mid-scenario to watch demand fall still holds it in an
+    /// <c>await using</c> that closes it again on the way out.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _cts.Cancel();
+        _response?.Dispose();
+        if (_pump is not null)
+        {
+            try { await _pump.ConfigureAwait(false); } catch { /* the pump's own catches cover the shutdown races */ }
+        }
+        _http.Dispose();
+        _cts.Dispose();
+    }
 }

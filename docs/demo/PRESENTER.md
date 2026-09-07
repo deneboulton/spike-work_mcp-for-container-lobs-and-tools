@@ -79,8 +79,10 @@ a 503 here is the same fault that will otherwise surface mid-demo as a call that
   acts 5 and 7 work. Optionally send `logging/setLevel {"level":"info"}` to narrate lifecycle.
 - **or the driver**: `npm run present` (in a third terminal). It runs its own pre-flight
   (hits `/readyz`, prints topology + registered/launchable apps, warns but does not exit on
-  a missing app), connects declaring both capabilities, and turns logging to `info` for you.
-  `npm run present -- --act N` jumps to an act; `q` quits cleanly.
+  a missing app), opens TWO client connections — a legacy 2025-11-25 session declaring
+  sampling (acts 1/2/3/6/7) and a 2026-07-28 probe declaring elicitation (act 5's MRTR) —
+  printing each connection's negotiated protocol version, era, and session id, and turns
+  logging to `info` for you. `npm run present -- --act N` jumps to an act; `q` quits cleanly.
 
 **5. "State is clean" check.** On the Desk 7 window there must be **no ticket awaiting
 approval** (no amber *agent request* banner). If one is parked from a rehearsal, click
@@ -148,15 +150,25 @@ audience just learned — so the *only* new idea on screen is the task, not the 
 - **Say.** "Same order, but task-augmented. It returns a task id *immediately* —
   `PENDING_APPROVAL` isn't the answer, the task is. The real result only exists after a human
   clicks, maybe minutes later, so a task-aware client polls for it instead of guessing."
-- **Needs a 2026-07-28 client.** Tasks are the `io.modelcontextprotocol/tasks` extension,
-  declared per request in `_meta` — only a client speaking the 2026-07-28 revision can opt
-  in (Claude Code's v2 runtime, MCP Inspector on SDK 2.x, any C#/TS SDK 2.x client). A
-  client that opened with the `initialize` handshake gets the plain synchronous
-  `PENDING_APPROVAL` instead, by design. **`npm run present` is such a client** (TS SDK 1.x):
-  its act 4 shows the synchronous answer and says so; drive this act from a 2.x client.
+- **Needs a 2026-07-28 declaration, per request.** Tasks are the `io.modelcontextprotocol/tasks`
+  extension, declared per request in `_meta` — only a request carrying that declaration can
+  opt in (Claude Code's v2 runtime, MCP Inspector on SDK 2.x, any client speaking the wire
+  directly). A request that omits it gets the plain synchronous `PENDING_APPROVAL` instead,
+  by design. **`npm run present` drives this act over the raw wire, not through
+  `@modelcontextprotocol/client`'s typed `callTool()`/`request()`**: the only published 2.x
+  SDK release (`@modelcontextprotocol/client@2.0.0` — there is no `@modelcontextprotocol/sdk@2.x`)
+  has no runtime support for the tasks extension on either wire era (its own source marks
+  `Task`/`TaskCreationParams` "2025-11-25 wire vocabulary with no SDK runtime", and the
+  2026-07-28 `tools/call` response schema is a plain union of `CallToolResult` and
+  `InputRequiredResult` — no third "task" member); a task-shaped response makes the SDK's
+  `callTool()` throw `SdkError(UNSUPPORTED_RESULT_TYPE)` before the caller ever sees the
+  `taskId`. See the header comment on `scripts/present.mjs`'s `rawMcpRequest()` for the exact
+  verification (source citations + an in-process probe) and the spec citations it hand-rolls
+  the request against.
 - **Do.**
-  1. Make the call task-augmented — Inspector's task toggle, or a client's
-     `callToolAsTask` — for
+  1. Make the call task-augmented — Inspector's task toggle, or a hand-built request
+     declaring `io.modelcontextprotocol/tasks` in `_meta['io.modelcontextprotocol/clientCapabilities'].extensions` —
+     for
      `create-fx-order` `{ "pair": "GBPUSD", "side": "SELL", "notional": 3000000, "targetAppId": "fx-trader" }`.
   2. On **Desk 7** click **Approve ▸ Fill** (or **Reject**).
   3. `tasks/get { taskId }` → watch `working` → `completed`, whose `result` is the real
@@ -167,8 +179,10 @@ audience just learned — so the *only* new idea on screen is the task, not the 
 - **If it goes sideways.**
   - Task never leaves `working` → you didn't click, or the approval window lapsed (it settles
     `failed` with "no decision arrived"). Click, or re-run.
-  - Got a plain `PENDING_APPROVAL` result, not a task → the client is on 2025-11-25 (it opened
-    with `initialize`), so it could not declare the extension. Use a 2026-07-28 client.
+  - Got a plain `PENDING_APPROVAL` result, not a task → the request didn't declare the tasks
+    extension (or the bridge chose to answer synchronously anyway). Confirm the `_meta`
+    envelope carries `io.modelcontextprotocol/clientCapabilities.extensions['io.modelcontextprotocol/tasks']`
+    and the `MCP-Protocol-Version: 2026-07-28` header, then retry.
   - **Note the two clocks:** the task `ttlMs` (= the bridge's retention window) is not the
     approval window (`TaskApprovalTimeoutMs`). Don't dawdle past the approval window even if
     the ttl is long.
@@ -286,3 +300,116 @@ disconnected — and remember it drops in-memory tasks.
 See [mcp-bridge-demo.html](mcp-bridge-demo.html) for the shareable visual companion (topology,
 the approval-lifecycle player, the spec-coverage matrix). The narrative here matches it act
 for act.
+
+---
+
+## Verifying the driver after an SDK change
+
+A scripted procedure for confirming `scripts/present.mjs` still drives every act after a
+dependency bump (e.g. a future `@modelcontextprotocol/client` release). Written to be run
+verbatim, in order, by an agent with no other context. Each step names what success looks
+like; stop and report if a step's outcome doesn't match.
+
+**1. Start the main stage** (two terminals, from the repo root):
+
+```bash
+npm run demo:kernel
+```
+```bash
+npm run dev -w gallery
+```
+
+Wait for both to settle (the bridge logs `Now listening on: http://localhost:7346`; the
+gallery Vite server logs `ready in`).
+
+**2. Open the browser pages**, in this order, each its own window (not a background tab):
+
+- `http://localhost:5175/kernel.html`
+- `http://localhost:5175/router.html`
+- `http://localhost:5173` (Desk 7 / fx-trader)
+- `http://localhost:5176` (gallery)
+- Do **not** open `http://localhost:5174` (fx-sales) — act 5 needs it launchable, not live.
+
+**3. Confirm readiness:**
+
+```bash
+curl -s http://localhost:7346/readyz
+```
+
+Expect `"status": "ready"`, `"topology": "kernel"`, `fx-trader` and `capability-gallery`
+under `apps`, `fx-sales` under `launchable`.
+
+**4. On Desk 7, confirm no ticket is awaiting approval** (no amber banner). If one is
+parked, click **Reject** before continuing.
+
+**5. Run the driver through every act, unattended where possible:**
+
+```bash
+npm run present -- --act 1
+```
+
+Expect: pre-flight prints TWO connections — `legacy session: era legacy · protocol
+2025-11-25 · session id <some id>` and `modern probe: era modern · protocol 2026-07-28 ·
+session id (none — stateless)` (a `modern probe connect failed` warning instead means the
+bridge didn't negotiate 2026-07-28 — report this, it blocks act 5's MRTR path). Press Enter
+at the act 1 prompt; expect `SEE  result: {"result":"HELLO DESK"}`. Quit with `q`.
+
+```bash
+npm run present -- --act 3
+```
+
+Press Enter. Expect the immediate `PENDING_APPROVAL` + `resource_link → fx://blotter`. On
+the Desk 7 window, click **Approve ▸ Fill**. Expect within a few seconds:
+`SEE  blotter now shows ORD-… FILLED @ <rate> (source AGENT).` Quit with `q`.
+
+```bash
+npm run present -- --act 4
+```
+
+Press Enter. Expect `SEE  task <taskId> status working · ttlMs … · pollIntervalMs …` — if
+instead you see `synchronous answer: …` and a warning that the bridge answered directly,
+the bridge does not (yet) implement the tasks extension; report this rather than treating it
+as a driver bug. On the Desk 7 window, click **Approve ▸ Fill**. Expect within a few
+seconds: `SEE  tasks/get → status completed` followed by the real `CallToolResult`. Quit.
+
+```bash
+npm run present -- --act 5
+```
+
+Press Enter. Expect the `┌─ elicitation from the desk ─...` pick dialog listing `fx-trader`
+and `fx-sales`. Type `2` (pick fx-sales) and Enter. Expect a second elicitation block asking
+to launch fx-sales; type `y` and Enter. Watch the **router.html** window narrate the launch
+progress. Expect `SEE  resolved: QUOTED …`. If a popup-blocked fallback card appears on
+router.html instead, click it, then re-run this act. Quit with `q`.
+
+Acts 2 and 6 need no extra setup beyond act 1/3's apps; run them the same way and check
+their `SEE` lines match the narrative above (`Act 2` and `Act 6`).
+
+**6. Act 7 (sampling) needs a real connected desk with blotter rows** — run acts 3 or 4
+first in the same driver session so the blotter isn't empty, or subscribe for a minute:
+
+```bash
+npm run present -- --act 7
+```
+
+Press Enter, then on the Desk 7 window click **"Summarise blotter ▸"**. Expect within ~90s:
+`┌─ sampling/createMessage from the desk ─...` followed by
+`SEE  handled the sampling/createMessage round trip …`, and the summary text appearing in
+the Desk Assistant panel on Desk 7 itself (verify visually — the driver's own success line
+is necessary but not sufficient).
+
+**7. Act 5 under the kernel topology (launch-on-intent) needs the OpenFin container, not the
+dev browser**, if the dev-browser popup-block fallback keeps firing: follow "Live
+verification under real OpenFin" (CLAUDE.md) to drive the same act 5 call over CDP against
+real windows, then compare against the driver's `SEE` line for the same call.
+
+**8. Non-interactive sanity checks** (no bridge needed, run any time):
+
+```bash
+node --check scripts/present.mjs
+```
+```bash
+npm test
+```
+
+Both must be clean before treating the driver as verified.

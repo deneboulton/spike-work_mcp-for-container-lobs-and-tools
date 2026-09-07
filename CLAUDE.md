@@ -13,10 +13,21 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   briefs, integrates results, runs the live end-to-end verification itself, flips
   TASKS.md checkboxes, and commits. Agents never commit and never edit TASKS.md
   status.
-- **Implementation** goes to `general-purpose` agents with `model: opus`, one per
-  batch. Briefs must be self-contained (agents start cold): embed the repo context,
-  the item's spec, the Definition of Done from TASKS.md Stage 3, the house rules
-  below, and the gotchas — agents don't inherit this file's conversation context.
+- **Complex code and every architecture decision are the orchestrator's own work**
+  (agreed 2026-09-06): the production-grade libraries — `Platform.Core`, `Mcp.Core`,
+  `Mcp.Server`, `Fdc3.Core`, `Fdc3.Server` — protocol behaviour, seams, and anything
+  needing design judgement are written by the main session, test-first. Agents get the
+  work that a script can describe: **scripted live runs and test procedures** and
+  **mechanical docs passes** → `general-purpose` with `model: sonnet` (opus when
+  judgement is needed); **git chores** (gate, commit, tag, push) → `model: haiku` with an
+  exact ordered script; **doc diagrams** → the orchestrator or opus, never sonnet.
+  Briefs must be self-contained (agents start cold): embed the repo context, the item's
+  spec, the house rules below, and the gotchas — agents don't inherit this file's
+  conversation context.
+- **Docs carry the learning, not just the state**: where two spec revisions shaped a
+  design (MCP 2025-11-25 vs 2026-07-28), the docs and the code comments say what each
+  revision offered, what the design kept constant across them and why — the end state,
+  explained by the forces that produced it.
 - **Review**: a `feature-dev:code-reviewer` agent (opus) passes over the diff
   before every commit. Sub-threshold findings that reveal a deliberate design edge
   get one line in ARCHITECTURE.md rather than a code change.
@@ -79,21 +90,28 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   (`ModelContextProtocol.AspNetCore` + `ModelContextProtocol.Extensions.Tasks`), serving
   **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per request on
   one `/mcp` via `HttpServerSessionMode.StatefulForInitializeClients`, with no server-side
-  `ProtocolVersion` pin. Both revisions are vendored under `spec/`. Five things differ by
+  `ProtocolVersion` pin. Both revisions are vendored under `spec/`. Four things differ by
   era and nothing else does: `structuredContent` (objects only for a session, SEP-2106 for
-  a modern request), tasks (a modern-era per-request extension, SEP-2663), and the
-  session-only survivors — sampling and the logging channel (both Deprecated by SEP-2577)
-  plus `resources/subscribe` and listChanged delivery. `subscriptions/listen`, the
-  per-request log level and trace context are TASKS.md Stage 6 phase 2. Every era claim is
+  a modern request), tasks (a modern-era per-request extension, SEP-2663),
+  `subscriptions/listen` (the modern era's only server→client channel, and the bridge owns
+  the stream — `McpListenStreams.cs`), and the session-only survivors, sampling and the
+  logging channel (both Deprecated by SEP-2577). **Change delivery is not one of them:**
+  resource subscriptions and listChanged reach both eras — same behaviour, two mechanisms,
+  pushed unsolicited down a session and carried on a granted listen stream for a modern
+  request, over ONE demand count (`ResourceCoordinator` keys subscribers by an opaque
+  `subscriberKey`). The `resources/subscribe` *method* is session-only; the capability is
+  not. Only the per-request log level and trace context are still TASKS.md Stage 6 phase 2.
+  Every era claim is
   gated by the assembled-host suite in `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`,
   where `McpModernEraTests` pins 2026-07-28 and the rest pin 2025-11-25 — red before
   production code moves.
 - **One MCP revision of OUR OWN at a time**: dual-era serving is the SDK's negotiation, not
   a second wire shape of ours — one handler set answers both eras, and the era-dependent
-  decisions are confined to `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`) and the
-  session-keyed prelude in `RunSessionHandler`. Never add a second shape of one of our own
-  messages to serve an era. Where a surface genuinely reaches only one era, label it
-  `[MCP 2025-11-25]` in code and docs so a reader can tell a deliberate era bound from an
+  decisions are confined to `McpSurfaceMap` (`IsModern`, `DeclaresTasksExtension`), the
+  session-keyed prelude in `RunSessionHandler`, and the listen handler in
+  `McpListenStreams.cs`. Never add a second shape of one of our own messages to serve an
+  era. Where a surface genuinely reaches only one era, label it `[MCP 2025-11-25]` or
+  `[MCP 2026-07-28]` in code and docs so a reader can tell a deliberate era bound from an
   oversight; docs/SPEC-COVERAGE.md's Era column is the index of those. When a revision is
   eventually dropped: tag, then delete its shapes in one commit.
 

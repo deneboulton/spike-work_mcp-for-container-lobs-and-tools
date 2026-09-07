@@ -61,20 +61,20 @@ What a client actually observes, per era:
 | `structuredContent` | JSON **objects** only — a scalar or array travels as text | any JSON value (SEP-2106) |
 | Elicitation (ambiguity pick, launch consent) | ✅ — the SDK turns the same handler's input request into a real `elicitation/create` | ✅ — `input_required`, answered on the client's retry (SEP-2322) |
 | Tasks (`io.modelcontextprotocol/tasks`) | ✗ — a session has nowhere to declare the extension, so the call answers synchronously | ✅ per-request opt-in → `tasks/get` polling, `tasks/cancel` (SEP-2663) |
-| `tools/list_changed` / `resources/list_changed` / `resources/updated` | ✅ | ✗ — nothing unsolicited can reach a stateless request |
-| `resources/subscribe` / `unsubscribe` | ✅ | ✗ — the SDK refuses the method for this revision |
+| `tools/list_changed` / `resources/list_changed` / `resources/updated` | ✅ — pushed unsolicited down the session | ✅ — on a `subscriptions/listen` stream the client holds open, and only the kinds it asked for |
+| Subscribing to a resource | ✅ `resources/subscribe` / `unsubscribe` | ✅ — the URI goes in the `subscriptions/listen` filter; the old RPC is refused for this revision |
 | `logging/setLevel` + `notifications/message` | ✅ (Deprecated, SEP-2577) | ✗ — removed by the revision |
 | Sampling — the desk's "Summarise blotter ▸" | ✅ (Deprecated, SEP-2577) | ✗ — a desk-initiated request has no client request to ride |
-| `/readyz` `mcpSessions` | counted | not counted — a stateless client is never a session |
+| `/readyz` accounting | `mcpSessions` | `mcpListenStreams` — never a session; a modern client that only calls tools appears in neither |
 
 Sampling and Logging are **Deprecated** by SEP-2577, with earliest removal "First
 revision released on or after 2027-07-28" (`deprecated.mdx`); they stay because the
-sessions that can use them stay. Everything a modern client cannot reach today is one
-list, and it is TASKS.md Stage 6 phase 2: `subscriptions/listen` — the revision's
-instruction is to "Replace the HTTP GET endpoint and
+sessions that can use them stay. Change delivery is no longer on the missing list: the
+revision's instruction was to "Replace the HTTP GET endpoint and
 `resources/subscribe`/`resources/unsubscribe` with `subscriptions/listen`: a single
-long-lived POST-response stream for opted-in server-to-client change notifications" —
-and with it modern-era change notifications, the per-request log level
+long-lived POST-response stream for opted-in server-to-client change notifications", and
+the bridge serves that stream itself (worked example below). What a modern client still
+cannot reach is two things, both TASKS.md Stage 6 phase 2: the per-request log level
 (`io.modelcontextprotocol/logLevel` in `_meta`), and trace-context propagation
 (`traceparent`, SEP-414 — the gap
 [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names).
@@ -218,15 +218,99 @@ subscribe to:
    now shows the `ORD-…` row `FILLED` (with an `AGENT` badge). Unsubscribe → the
    producer stops.
 
-Steps 1 and 3 work on either era; step 2 needs a **2025-11-25 session** — a 2026-07-28
-client's `resources/subscribe` is refused by the SDK before it reaches the bridge
-(`-32601`, "Method 'resources/subscribe' is not available on protocol version
-'2026-07-28'"), because the revision replaced it with `subscriptions/listen`. A modern
-client polls `resources/read` instead until that lands (TASKS.md Stage 6 phase 2).
+Steps 1 and 3 work on either era; step 2 **as written** needs a 2025-11-25 session — a
+2026-07-28 client's `resources/subscribe` is refused by the SDK before it reaches the
+bridge (`-32601`, "Method 'resources/subscribe' is not available on protocol version
+'2026-07-28'"), because "It replaces the former `resources/subscribe` RPC and the HTTP
+GET endpoint." A modern client subscribes the modern way and follows the same fill —
+next section.
 
 The sales desk does the same with its own resource: `create-fx-order`
 `{ …, "targetAppId": "fx-sales" }` returns `QUOTED` plus a `resource_link` to
 `fx://sales/rfqs`.
+
+#### Watching `fx://blotter` from a 2026-07-28 client (`subscriptions/listen`)
+
+A modern client holds no session, so there is nothing for the server to push down. It
+asks for a stream instead and keeps it open: "`subscriptions/listen` opens a long-lived
+notification stream from the server to the client… the stream stays open and delivers
+notifications until the client cancels it." One POST to `/mcp` with
+`MCP-Protocol-Version: 2026-07-28` and `Accept: application/json, text/event-stream`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "subscriptions/listen",
+  "params": {
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": { "name": "ExampleClient", "version": "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    },
+    "notifications": {
+      "toolsListChanged": true,
+      "resourceSubscriptions": ["fx://blotter"]
+    }
+  }
+}
+```
+
+The response body **is** the subscription. Its first frame is the acknowledgement — "The
+server **MUST** send `notifications/subscriptions/acknowledged` as the first message
+carrying the subscription's ID in `_meta` under `io.modelcontextprotocol/subscriptionId`"
+— and it is where you learn what the bridge agreed to, because "The `notifications` field
+in the acknowledgment reflects the subset the server agreed to honor. Notification types
+the server does not support are omitted":
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/subscriptions/acknowledged",
+  "params": {
+    "_meta": { "io.modelcontextprotocol/subscriptionId": 1 },
+    "notifications": {
+      "toolsListChanged": true,
+      "resourceSubscriptions": ["fx://blotter"]
+    }
+  }
+}
+```
+
+Ask for `promptsListChanged` and it is simply absent from that list — this server has no
+prompts to change. Ask for a URI no live app provides and only that URI drops out: the
+stream still opens, and the honoured half is a real subscription rather than a polite
+nothing.
+
+Real, because the desk finds out about it. The 0→1 transition starts fx-trader's blotter
+producer exactly as a session's `resources/subscribe` does. Click **Approve ▸ Fill** and
+the update arrives on the open stream, tagged with the subscription id — which is the
+listen request's own JSON-RPC `id`, so a client running several streams "can demultiplex
+them":
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/resources/updated",
+  "params": {
+    "_meta": { "io.modelcontextprotocol/subscriptionId": 1 },
+    "uri": "fx://blotter"
+  }
+}
+```
+
+Then `resources/read` `fx://blotter` for the new rows, as on either era. Open the second
+desk while the stream is up and `notifications/tools/list_changed` arrives on it with the
+same tag — because you asked for that kind; `notifications/resources/list_changed` does
+not, because you did not.
+
+Closing the stream is the unsubscribe ("The **client** cancels it — close the SSE stream
+(HTTP)"): demand falls to 0 and the desk's producer stops. Stop the *bridge* instead and
+the listen request is answered with an empty result carrying the same tag, which is how a
+client tells a clean shutdown from a dropped connection. Sessions and streams share one
+demand count, so a blotter with one 2025-11-25 subscriber and two modern streams shows
+the desk **three listeners**, not three audiences — `/readyz` reports the split as
+`mcpSessions` and `mcpListenStreams`.
 
 #### Autocomplete an order id and read one order (resource template)
 
@@ -787,6 +871,7 @@ A healthy bridge answers `200`:
   "apps":      [ { "appId": "fx-trader", "tools": 2, "resources": 1 } ],
   "launchable":[ { "appId": "fx-sales", "intents": ["CreateFxOrder"] } ],
   "mcpSessions": 1,
+  "mcpListenStreams": 0,
   "fdc3Agents": [ { "name": "acme", "state": "Active", "lastSeen": "2026-07-28T…" } ],
   "limits":     { "appTtlMs": 15000, "hubMaxFrameBytes": 1048576, "webSocketKeepAliveMs": 15000,
                   "openFinLicenseKeyConfigured": true },      // a boolean — never the key itself

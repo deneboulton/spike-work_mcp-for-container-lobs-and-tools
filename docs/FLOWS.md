@@ -674,6 +674,40 @@ sequenceDiagram
     Note over App: →0 transition → producer stops
 ```
 
+### The same subscription from a 2026-07-28 client: one request, held open
+
+What to notice: there is **no session and no unsolicited message**. The client opens one
+`subscriptions/listen` request and keeps it open; the acknowledgement comes first, every
+later frame is tagged with the request's own id, and **closing the request is the
+unsubscribe**. The desk sees exactly the same listener count it would for a session —
+the two mechanisms share one demand count — so a producer starts and stops the same way.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client (2026-07-28)
+    participant B as Bridge (.NET)
+    participant App as fx-trader
+
+    MCP->>B: POST subscriptions/listen {id: 1, notifications: {resourceSubscriptions: ["fx://blotter"], toolsListChanged: true}}
+    Note over B: grant what has a source: the URI a live app provides, tools/list_changed;<br/>never prompts; an unknown URI is left out of the ack
+    B-->>App: channel.listeners {count: 1} [publish, platform/channels/fx.blotter]
+    Note over App: 0→1 transition → producer starts
+    B-->>MCP: notifications/subscriptions/acknowledged {_meta.subscriptionId: 1, notifications: {…granted…}} — FIRST frame
+    loop while the request is open
+        App-->>B: channel.data {rows} [publish]
+        B-->>MCP: notifications/resources/updated {uri: fx://blotter, _meta.subscriptionId: 1}
+        Note over B: a registry change → tools/list_changed on this stream too (granted);<br/>resources/list_changed NOT sent (not requested)
+    end
+    alt client closes the stream
+        MCP--xB: SSE stream closed — that IS the unsubscribe
+    else bridge shuts down
+        B-->>MCP: response {id: 1, result: {_meta.subscriptionId: 1}} — graceful closure, then close
+    end
+    B-->>App: channel.listeners {count: 0}
+    Note over App: →0 transition → producer stops
+```
+
 ### Subscription survival across provider loss
 
 ```mermaid

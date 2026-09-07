@@ -33,11 +33,14 @@ namespace Mcp.Server;
 // TWO REVISIONS, ONE ENDPOINT. The transport runs in StatefulForInitializeClients mode, so
 // /mcp serves 2025-11-25 clients as sessions and 2026-07-28 clients statelessly, per request.
 // Almost nothing below cares: the catalogs, the dispatch and the mapping are the same code for
-// both. What does care is marked `[MCP 2025-11-25]` — the session-keyed lifecycle in
-// RunSessionHandler, the logging channel, resource subscriptions, and (in McpSamplingBroker)
-// the inverted arrow, all of which the newer revision removed or reshaped and none of which a
-// stateless request can reach. Serving the modern era its own replacements is TASKS.md
-// Stage 6 phase 2; this phase's job is that neither era is worse off than before.
+// both. What does care is labelled by era. `[MCP 2025-11-25]`: the session-keyed lifecycle
+// in RunSessionHandler, resources/subscribe, the logging channel, and (in McpSamplingBroker)
+// the inverted arrow — surfaces the newer revision removed or reshaped and a stateless
+// request cannot reach. `[MCP 2026-07-28]`: subscriptions/listen (McpListenStreams), the
+// stream a modern client holds open to receive what a session is pushed. Resource
+// subscriptions and change notifications therefore reach BOTH eras by two mechanisms over
+// one demand count; what a modern client still cannot get is the per-request log level and
+// trace context (TASKS.md Stage 6 phase 2).
 // ============================================================================
 public static class McpSurfaceExtensions
 {
@@ -70,6 +73,8 @@ public static class McpSurfaceExtensions
         // flow no stateless shape at all (see McpSamplingBroker); sessions only.
         services.AddSingleton<ISamplingBroker, McpSamplingBroker>();
         services.AddSingleton<McpSessionRegistry>();
+        // [MCP 2026-07-28] The open subscriptions/listen streams — the notifier's second audience.
+        services.AddSingleton<McpListenStreams>();
         services.AddSingleton<BridgeNotifier>();
         services.AddSingleton<McpLogForwarder>();
 
@@ -186,7 +191,7 @@ public static class McpSurfaceExtensions
                         sessions.Remove(sessionId);
                         logForwarder.OnSessionEnded(sessionId);
                         // Never leak channel listener counts when a client vanishes mid-subscription.
-                        coordinator.DropSession(sessionId);
+                        coordinator.DropSubscriber(sessionId);
                         log.LogInformation("mcp session {Session} ended", sessionId);
                     }
                 };
@@ -388,9 +393,11 @@ public static class McpSurfaceExtensions
             // [MCP 2025-11-25] resources/subscribe, resources/unsubscribe and logging/setLevel are
             // session-only: the SDK refuses all three for a 2026-07-28 request before they reach
             // these handlers, because the revision replaced the first two with `subscriptions/listen`
-            // and removed the third ("Remove `ping`, `logging/setLevel`…", changelog.mdx). Serving
-            // the modern era is TASKS.md Stage 6 phase 2; until then a modern client sees the
-            // methods as unavailable rather than as silently broken.
+            // and removed the third ("Remove `ping`, `logging/setLevel`…", changelog.mdx). The
+            // METHODS are era-bound, the capability is not: a modern client subscribes by naming
+            // the URI in the `subscriptions/listen` filter (the handler registered below), and
+            // shares the desk's one demand count with these. Only the per-request log level is
+            // still TASKS.md Stage 6 phase 2.
             .WithSubscribeToResourcesHandler((ctx, ct) =>
             {
                 var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
@@ -416,6 +423,10 @@ public static class McpSurfaceExtensions
                 logForwarder.ResourceUnsubscribed(ctx.Params.Uri!, sessionId);
                 return ValueTask.FromResult(new EmptyResult());
             })
+            // [MCP 2026-07-28] subscriptions/listen — the modern replacement for both of the
+            // above AND for the unsolicited listChanged push: one held-open request per client,
+            // owned end to end by the bridge (see McpListenStreams for why not the SDK's built-in).
+            .WithSubscriptionsListenHandler(McpListenHandler.HandleAsync)
             // [MCP 2025-11-25] logging/setLevel: deprecated (SEP-2577) and session-only.
             .WithSetLoggingLevelHandler((ctx, ct) =>
             {
@@ -442,7 +453,7 @@ public static class McpSurfaceExtensions
 /// The MCP surface's <see cref="IProtocolSurface"/>: maps /mcp and contributes the MCP
 /// slice of /readyz. The host composes the surface through this and never names an MCP type.
 /// </summary>
-internal sealed class McpProtocolSurface(McpSessionRegistry sessions, BridgeOptions options) : IProtocolSurface
+internal sealed class McpProtocolSurface(McpSessionRegistry sessions, McpListenStreams streams, BridgeOptions options) : IProtocolSurface
 {
     public string Name => "mcp";
 
@@ -454,8 +465,11 @@ internal sealed class McpProtocolSurface(McpSessionRegistry sessions, BridgeOpti
         // served per request and never becomes one, so a bridge busy with modern clients honestly
         // reports zero here. Counting per-request servers instead would make this number climb
         // with traffic and never fall, which is worse than a number an operator has to read
-        // alongside "which revision are my clients on?".
+        // alongside "which revision are my clients on?". The modern era's own long-lived thing
+        // is the listen stream, counted beside it: a 2026-07-28 client that only ever calls
+        // tools appears in neither, by design.
         readiness["mcpSessions"] = sessions.Count;
+        readiness["mcpListenStreams"] = streams.Count;
         // The limits an operator can actually change, reported as the process is RUNNING with
         // them rather than as the file they believe they deployed says. Deadlines first, because
         // every support question about this surface is eventually a question about which clock

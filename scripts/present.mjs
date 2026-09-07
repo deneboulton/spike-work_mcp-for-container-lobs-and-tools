@@ -1,18 +1,41 @@
 #!/usr/bin/env node
 // present.mjs — the "npm run present" demo driver.
 //
-// An interactive MCP client (StreamableHTTP → http://localhost:7346/mcp) that walks the
-// same acts as docs/demo/PRESENTER.md. Each act prints a talking-point header, fires the
-// real call(s), pretty-prints the salient fields (never a raw JSON dump), and — where a
-// human step is required (Approve ▸ Fill, click a desk button) — tells the presenter what
-// to do and polls until the outcome arrives, always with a visible timeout and a skip.
+// TWO MCP client connections drive the same bridge, on purpose:
+//   - `client` is a LEGACY (2025-11-25) session, opened with the plain `initialize`
+//     handshake. Acts 1/2/3/6/7 stay on it because sampling, the logging channel, and
+//     `resources/subscribe` delivery are session-only survivors (CLAUDE.md) — they do not
+//     work over a stateless per-request 2026-07-28 connection.
+//   - `modernClient` negotiates the 2026-07-28 era via `server/discover`
+//     (`versionNegotiation: { mode: 'auto' }`). Act 5's elicitation rides the real Multi
+//     Round-Trip Request pattern (spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/patterns/mrtr.mdx)
+//     transparently through the SAME `setRequestHandler('elicitation/create', …)` handler —
+//     the SDK's auto-fulfilment engine answers the embedded request in-process and retries.
 //
-// It declares BOTH the elicitation and sampling capabilities, so the server-initiated
-// round trips happen live: the elicitation handler renders picks/consent in the terminal;
-// the sampling handler answers with a clearly-labelled SCRIPTED completion (no real LLM).
+// Act 4 (tasks) cannot use either Client connection's `callTool()`/`request()`. Verified
+// against the ONLY published 2.x release, @modelcontextprotocol/client@2.0.0 (there is no
+// `@modelcontextprotocol/sdk@2.x` — the SDK split into scoped packages at 2.0.0 and the
+// original `@modelcontextprotocol/sdk` was frozen at 1.30.0): the tasks extension
+// (`io.modelcontextprotocol/tasks`) has no runtime in this release on EITHER wire era.
+// `Task`/`TaskCreationParams`/`TaskAugmentedRequestParams` are marked "@deprecated
+// 2025-11-25 wire vocabulary with no SDK runtime; kept importable for interoperability
+// only" in the SDK's own source, and the 2026-07-28 wire's `tools/call` response schema is
+// a plain union of `CallToolResultSchema` and `InputRequiredResultSchema` — no third "task"
+// member. Confirmed empirically too (InMemoryTransport probe): a hand-crafted
+// `resultType: "task"` response makes `client.callTool()` throw
+// `SdkError(UNSUPPORTED_RESULT_TYPE)` with only `{resultType, method}` on `.data` — the
+// taskId/status never reach the caller, on either era. So act 4 speaks the wire directly
+// with `rawMcpRequest()` below, bypassing both Client instances for that one call — see the
+// comment on that helper for the exact spec citations.
 //
-// Dependency-light on purpose: @modelcontextprotocol/sdk + zod + node builtins. ESM, plain
-// node (no TypeScript). Nothing here mutates the repo — it only drives the running bridge.
+// It declares the elicitation capability (modernClient, for act 5's MRTR) and the sampling
+// capability (client, for act 7's real server push): the elicitation handler renders
+// picks/consent in the terminal; the sampling handler answers with a clearly-labelled
+// SCRIPTED completion (no real LLM).
+//
+// Dependency-light on purpose: @modelcontextprotocol/client + node builtins (fetch, no zod
+// needed once the SDK's own typed schemas cover every call). ESM, plain node (no
+// TypeScript). Nothing here mutates the repo — it only drives the running bridge.
 //
 // Every tool name / argument / URI / status string below is verified against the app
 // sources (see the header comment on each act for the file it came from). If an expected
@@ -20,13 +43,7 @@
 
 import readline from 'node:readline';
 import { stdin, stdout, argv, exit } from 'node:process';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import {
-  ElicitRequestSchema,
-  CreateMessageRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 // ---------------------------------------------------------------------------
 // Config + tiny presentation helpers
@@ -34,13 +51,7 @@ import { z } from 'zod';
 
 const MCP_URL = 'http://localhost:7346/mcp';
 const READYZ_URL = 'http://localhost:7346/readyz';
-
-// A permissive result schema: task-augmented calls return a CreateTaskResult (a
-// CallToolResult carrying `task` and NO structuredContent), which would trip the SDK's
-// output-schema validator inside client.callTool for a tool that declares an outputSchema
-// (create-fx-order does). So for anything task-shaped we go through client.request with
-// this loose schema and bypass that validator.
-const Loose = z.object({}).passthrough();
+const CLIENT_INFO = { name: 'fx-bridge-presenter', version: '2.0.0' };
 
 const NO_COLOR = !!process.env.NO_COLOR;
 const paint = (code, s) => (NO_COLOR ? s : `[${code}m${s}[0m`);
@@ -146,20 +157,35 @@ function armSamplingWaiter() {
 }
 
 // ---------------------------------------------------------------------------
-// The client + its server-initiated handlers
+// The two clients + their handlers
 // ---------------------------------------------------------------------------
 
-const client = new Client(
-  { name: 'fx-bridge-presenter', version: '1.0.0' },
-  { capabilities: { elicitation: {}, sampling: {} } },
-);
+// Legacy (2025-11-25) session: acts 1/2/3/6/7. Declares sampling for act 7's real
+// server-initiated `sampling/createMessage` push — a session-only survivor (CLAUDE.md),
+// unreachable over the stateless modern connection below.
+const client = new Client(CLIENT_INFO, { capabilities: { sampling: {} } });
+
+// Modern (2026-07-28) connection: act 5 only. `versionNegotiation: { mode: 'auto' }` probes
+// `server/discover` at connect time and negotiates 2026-07-28 when the bridge offers it,
+// falling back to the plain legacy handshake otherwise — so this act degrades to the
+// classic server-push elicitation (same handler, unchanged) rather than breaking outright.
+const modernClient = new Client(CLIENT_INFO, {
+  capabilities: { elicitation: {} },
+  versionNegotiation: { mode: 'auto' },
+});
 
 // Elicitation: the bridge asks US two kinds of question inside a tool call (see
 // dotnet/.../McpElicitationGate.cs):
 //   • a PICK  — requestedSchema.properties.target is a titled single-select (oneOf of
 //               {const: appId, title: label}); we answer { action:'accept', content:{ target } }.
 //   • a CONFIRM (launch consent) — an EMPTY requestedSchema; accept/decline IS the answer.
-client.setRequestHandler(ElicitRequestSchema, async (req) => {
+//
+// Registered once, unchanged, on modernClient: on a 2026-07-28 negotiation the SDK's
+// multi-round-trip auto-fulfilment engine invokes this handler in-process to answer an
+// embedded `elicitation/create` request inside an `InputRequiredResult`, then retries the
+// original call — the handler never sees the difference from the classic server-initiated
+// request it would have received on a legacy connection.
+async function handleElicitation(req) {
   const { message, requestedSchema } = req.params;
   const props = (requestedSchema && requestedSchema.properties) || {};
   const pick = props.target;
@@ -195,11 +221,16 @@ client.setRequestHandler(ElicitRequestSchema, async (req) => {
   }
   warn('declined the launch — no window opens, the call returns a clean error.');
   return { action: 'decline' };
-});
+}
+modernClient.setRequestHandler('elicitation/create', handleElicitation);
 
 // Sampling: the arrow inverts — the DESK asks our LLM to complete messages. We answer with
 // a clearly-labelled SCRIPTED completion so the round trip is visible without a real model.
-client.setRequestHandler(CreateMessageRequestSchema, async (req) => {
+// Legacy-only (client, not modernClient): a 2026-07-28 connection has no server→client
+// request channel at all — server-initiated interactions ride the MRTR `input_required`
+// path on a call the client itself made, and act 7's sampling request isn't a response to
+// any call we made, so it can only reach us over the legacy session.
+client.setRequestHandler('sampling/createMessage', async (req) => {
   const msgs = req.params.messages ?? [];
   const maxTokens = req.params.maxTokens;
   line('');
@@ -251,16 +282,17 @@ async function readBlotterRows() {
 }
 
 // Create an order on Desk 7 (fx-trader), retrying the orphaned-ticket case out loud.
+// Legacy `client` only — act 3's plain (non-task, non-elicited) call. `callTool()` is the
+// SDK's typed path (output-schema validation included) now that no act routes a
+// task-shaped CreateTaskResult through it.
 async function createTraderOrder(extraParams = {}) {
   const params = {
     name: 'create-fx-order',
     arguments: { pair: 'EURUSD', side: 'BUY', notional: 5_000_000, targetAppId: 'fx-trader' },
     ...extraParams,
   };
-  // Loose-schema request path so a task-augmented CreateTaskResult (no structuredContent)
-  // doesn't trip the SDK output-schema validator.
   for (;;) {
-    const res = await withTimeout(client.request({ method: 'tools/call', params }, Loose), 20_000, 'create-fx-order');
+    const res = await withTimeout(client.callTool(params), 20_000, 'create-fx-order');
     const parsed = readToolResult(res);
     const msg = parsed.text ?? '';
     if (parsed.isError && /already awaiting trader approval/i.test(msg)) {
@@ -284,6 +316,68 @@ async function createTraderOrder(extraParams = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Raw 2026-07-28 wire helper — ONLY for the tasks extension (act 4)
+// ---------------------------------------------------------------------------
+//
+// Neither Client instance above can carry a task-augmented `tools/call` through — see the
+// header comment for the two independent ways this was verified against
+// @modelcontextprotocol/client@2.0.0. So this speaks the wire directly, matching:
+//   - the per-request envelope keys, verified by importing them from the SDK itself
+//     (PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion',
+//     CLIENT_INFO_META_KEY = 'io.modelcontextprotocol/clientInfo',
+//     CLIENT_CAPABILITIES_META_KEY = 'io.modelcontextprotocol/clientCapabilities');
+//   - the tasks extension's "Declare support" step, quoted from
+//     spec/mcp/2026-07-28/docs/extensions/tasks/overview.mdx: the client "include[s] the
+//     extension in its per-request capabilities" as
+//     `_meta['io.modelcontextprotocol/clientCapabilities'].extensions['io.modelcontextprotocol/tasks'] = {}`.
+//     That same overview also says task creation is "Server-directed. The server decides
+//     per-request whether to create a task" — so, unlike the earlier (pre-2026-07-28) draft
+//     this driver used to speak, there is no client-supplied `task: { ttl }` hint to send.
+//   - the Streamable HTTP request-metadata headers, quoted from
+//     spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/transports/streamable-http.mdx:
+//     "Every POST request to the MCP endpoint MUST include an MCP-Protocol-Version header"
+//     matching the body's `_meta` protocol-version field, plus "Mcp-Method" on every request
+//     and "Mcp-Name" (from `params.name`) on a `tools/call`.
+let rawId = 0;
+async function rawMcpRequest(method, params, { mcpName } = {}) {
+  const meta = {
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    'io.modelcontextprotocol/clientInfo': CLIENT_INFO,
+    'io.modelcontextprotocol/clientCapabilities': {
+      extensions: { 'io.modelcontextprotocol/tasks': {} },
+    },
+  };
+  const body = { jsonrpc: '2.0', id: `raw-${++rawId}`, method, params: { ...params, _meta: meta } };
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': '2026-07-28',
+    'Mcp-Method': method,
+  };
+  if (mcpName) headers['Mcp-Name'] = mcpName;
+
+  const res = await fetch(MCP_URL, { method: 'POST', headers, body: JSON.stringify(body) });
+  const contentType = res.headers.get('content-type') ?? '';
+  let payload;
+  if (contentType.includes('text/event-stream')) {
+    // A single-shot request answered over SSE: the final response is the last `data:` line.
+    const raw = await res.text();
+    const dataLines = raw
+      .split('\n')
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).trim());
+    payload = JSON.parse(dataLines[dataLines.length - 1] ?? '{}');
+  } else {
+    payload = await res.json();
+  }
+  if (!res.ok || payload.error) {
+    const msg = payload.error?.message ?? `HTTP ${res.status} ${res.statusText}`;
+    throw new Error(`${method} failed: ${msg}`);
+  }
+  return payload.result;
+}
+
+// ---------------------------------------------------------------------------
 // Environment snapshot (from /readyz) so acts can degrade when apps are absent
 // ---------------------------------------------------------------------------
 
@@ -295,6 +389,7 @@ const env = {
   hasTrader: false,
   hasGallery: false,
   salesReachable: false, // live OR launchable
+  modernEra: false, // did modernClient actually negotiate 2026-07-28?
 };
 
 async function preflight() {
@@ -325,19 +420,22 @@ async function preflight() {
   if (!env.hasGallery) warn("capability-gallery is not registered — acts 1, 2 will degrade (run: npm run dev -w gallery).");
   if (!env.salesReachable) warn("fx-sales is neither live nor launchable — act 5's pick/launch may not fire (use kernel topology, keep fx-sales CLOSED).");
 
-  // Connect.
+  // Connect the legacy session (client): acts 1/2/3/6/7.
   line('');
-  doNote(`connecting to ${MCP_URL} (declaring elicitation + sampling)…`);
+  doNote(`connecting to ${MCP_URL} as a 2025-11-25 session (declaring sampling)…`);
   const transport = new StreamableHTTPClientTransport(new URL(MCP_URL));
   try {
-    await withTimeout(client.connect(transport), 15_000, 'MCP connect');
+    await withTimeout(client.connect(transport), 15_000, 'MCP connect (legacy)');
   } catch (err) {
     fail(`could not connect to the bridge: ${err.message}`);
     warn("nothing to drive — start the bridge and re-run 'npm run present'.");
     cleanupAndExit(1);
   }
+  printConnectionInfo('legacy session', client, transport);
 
   // Turn on the logging channel so lifecycle narration is visible during the show.
+  // Deprecated as of 2026-07-28 (SEP-2577) but functional during the deprecation window —
+  // exactly the "session-only survivor" this connection exists for.
   try {
     await client.setLoggingLevel('info');
   } catch {
@@ -346,7 +444,30 @@ async function preflight() {
 
   const tools = await client.listTools().catch(() => ({ tools: [] }));
   line(green('  connected. ') + `tools on the surface: ${tools.tools.map((t) => t.name).join(', ') || dim('(none)')}`);
+
+  // Connect the modern probe (modernClient): act 5 only. Failure here is non-fatal — act 5
+  // just degrades to "no MRTR, no elicitation" rather than ending the show.
+  line('');
+  doNote(`connecting to ${MCP_URL} negotiating 2026-07-28 via server/discover (declaring elicitation)…`);
+  const modernTransport = new StreamableHTTPClientTransport(new URL(MCP_URL));
+  try {
+    await withTimeout(modernClient.connect(modernTransport), 15_000, 'MCP connect (modern probe)');
+    printConnectionInfo('modern probe', modernClient, modernTransport);
+    env.modernEra = modernClient.getProtocolEra() === 'modern';
+    if (!env.modernEra) {
+      warn('the bridge answered but fell back to the legacy handshake — act 5 still works (classic elicitation push), just not via MRTR.');
+    }
+  } catch (err) {
+    warn(`modern probe connect failed: ${err.message} — act 5 will be skipped.`);
+  }
   rule();
+}
+
+function printConnectionInfo(label, c, transport) {
+  const era = c.getProtocolEra() ?? 'unknown';
+  const version = c.getNegotiatedProtocolVersion() ?? 'unknown';
+  const sessionId = transport.sessionId;
+  line(`  ${label}: era ${bold(era)} · protocol ${bold(version)} · session id ${sessionId ? bold(sessionId) : dim('(none — stateless)')}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -433,57 +554,67 @@ const acts = [
   {
     n: 4,
     title: 'Durable approval as a task',
-    // Tasks are the io.modelcontextprotocol/tasks extension, declared per request in _meta,
-    // which only a 2026-07-28 client can do. This driver is on @modelcontextprotocol/sdk 1.x
-    // — a 2025-11-25 session — so the bridge answers it synchronously (PENDING_APPROVAL) by
-    // design, and this act says so rather than failing. The polling below is what a 2.x
-    // driver runs (TASKS.md Stage 6 phase 2 upgrades this script). Staged on
-    // create-fx-order (not gallery confirm-action) because the desk's true FILLED/REJECTED is
-    // the repo headline and Approve ▸ Fill is the same gesture the audience just learned.
+    // Tasks are the io.modelcontextprotocol/tasks extension, declared per request in _meta.
+    // Neither Client instance above can carry this through (see the file header comment for
+    // the two independent ways that was verified against @modelcontextprotocol/client@2.0.0
+    // — the only published 2.x release), so this act speaks the wire directly via
+    // rawMcpRequest(). Staged on create-fx-order (not gallery confirm-action) because the
+    // desk's true FILLED/REJECTED is the repo headline and Approve ▸ Fill is the same
+    // gesture the audience just learned.
     run: async () => {
       sayBlock('Same order, but task-augmented. The call returns a task id immediately — PENDING_APPROVAL is not the answer, the task is. The true FILLED only exists after a human clicks, maybe minutes later; a task-aware client polls for it instead of guessing.');
       if (!env.hasTrader) {
         warn("fx-trader isn't registered — skipping.");
         return;
       }
-      doNote('call create-fx-order (task-augmented: task { ttl: 300000 }, targetAppId: fx-trader)');
-      const res = await createTraderOrder({ arguments: { pair: 'GBPUSD', side: 'SELL', notional: 3_000_000, targetAppId: 'fx-trader' }, task: { ttl: 300_000 } });
-      if (!res) return;
-      const created = res.task;
-      if (!created?.taskId) {
-        const parsed = readToolResult(res);
-        seeNote(`synchronous answer: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
-        warn('no task: this driver opened with the 2025-11-25 initialize handshake, and the tasks extension can only be declared per request by a 2026-07-28 client.');
-        fallback('drive this act from a 2.x client (Claude Code v2, MCP Inspector on SDK 2.x) — PRESENTER.md act 4. The desk still shows the ticket; Approve ▸ Fill settles it in the blotter.');
-        return;
-      }
-      const taskId = created.taskId;
-      seeNote(`task ${bold(taskId)} status ${created.status} · ttlMs ${created.ttlMs ?? '?'} · pollIntervalMs ${created.pollIntervalMs ?? '?'}`);
+      doNote("declare the tasks extension in _meta and call create-fx-order over the raw 2026-07-28 wire (see the rawMcpRequest comment for why this bypasses both SDK clients)");
+      try {
+        const created = await withTimeout(
+          rawMcpRequest(
+            'tools/call',
+            { name: 'create-fx-order', arguments: { pair: 'GBPUSD', side: 'SELL', notional: 3_000_000, targetAppId: 'fx-trader' } },
+            { mcpName: 'create-fx-order' },
+          ),
+          20_000,
+          'create-fx-order (task-augmented)',
+        );
+        if (created.resultType !== 'task' || !created.taskId) {
+          seeNote(`synchronous answer: ${bold(JSON.stringify(created))}`);
+          warn('the bridge answered this call directly instead of handing back a task — it may not implement the tasks extension yet, or chose not to for this request.');
+          fallback('confirm the bridge is on the branch with the tasks extension wired up, then re-run --act 4. The desk still shows the ticket; Approve ▸ Fill settles it in the blotter regardless.');
+          return;
+        }
+        const taskId = created.taskId;
+        seeNote(`task ${bold(taskId)} status ${created.status} · ttlMs ${created.ttlMs ?? '?'} · pollIntervalMs ${created.pollIntervalMs ?? '?'}`);
 
-      line('');
-      line(bold('     → on the Desk 7 window, click Approve ▸ Fill (or Reject)'));
-      const terminal = await pollUntil(
-        async () => {
-          const t = await client.request({ method: 'tasks/get', params: { taskId } }, Loose);
-          const status = t.status;
-          // A terminal tasks/get carries the outcome itself: `result` on completed (the real
-          // CallToolResult), `error` on failed. There is no separate result call.
-          if (status && status !== 'working' && status !== 'input_required') return { status, result: t.result, error: t.error };
-          return null;
-        },
-        { timeoutMs: 120_000, label: 'polling tasks/get for a status change' },
-      );
-      if (!terminal) {
-        fail('the task never left working.');
-        fallback('let the approval window lapse and it settles failed; or click Approve ▸ Fill and re-run --act 4.');
-        return;
-      }
-      seeNote(`tasks/get → status ${bold(terminal.status)}`);
-      if (terminal.status === 'completed' && terminal.result) {
-        const parsed = readToolResult(terminal.result);
-        seeNote(`tasks/get result → the real CallToolResult: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
-      } else if (terminal.status === 'failed') {
-        warn(`task failed: ${JSON.stringify(terminal.error ?? {}).slice(0, 200)}`);
+        line('');
+        line(bold('     → on the Desk 7 window, click Approve ▸ Fill (or Reject)'));
+        const terminal = await pollUntil(
+          async () => {
+            const t = await rawMcpRequest('tasks/get', { taskId });
+            const status = t.status;
+            // A terminal tasks/get carries the outcome itself: `result` on completed (the real
+            // CallToolResult), `error` on failed. There is no separate result call.
+            if (status && status !== 'working' && status !== 'input_required') return { status, result: t.result, error: t.error };
+            return null;
+          },
+          { timeoutMs: 120_000, label: 'polling tasks/get for a status change' },
+        );
+        if (!terminal) {
+          fail('the task never left working.');
+          fallback('let the approval window lapse and it settles failed; or click Approve ▸ Fill and re-run --act 4.');
+          return;
+        }
+        seeNote(`tasks/get → status ${bold(terminal.status)}`);
+        if (terminal.status === 'completed' && terminal.result) {
+          const parsed = readToolResult(terminal.result);
+          seeNote(`tasks/get result → the real CallToolResult: ${bold(JSON.stringify(parsed.structured ?? parsed.text))}`);
+        } else if (terminal.status === 'failed') {
+          warn(`task failed: ${JSON.stringify(terminal.error ?? {}).slice(0, 200)}`);
+        }
+      } catch (err) {
+        fail(`task-augmented call failed: ${err.message}`);
+        fallback('the bridge may not be reachable on the 2026-07-28 wire, or does not implement the tasks extension yet. Confirm /readyz is ready, then re-run --act 4.');
       }
     },
   },
@@ -491,7 +622,14 @@ const acts = [
     n: 5,
     title: 'Ask the human mid-call — pick, then launch consent',
     // verified: ToolCatalog.cs elicitation pick (target enum) + launch consent; the pick
-    // fires only with 2+ candidates for create-fx-order.
+    // fires only with 2+ candidates for create-fx-order. Runs on modernClient: on a
+    // negotiated 2026-07-28 connection the pick and the launch-consent question both arrive
+    // as embedded `elicitation/create` requests inside successive `InputRequiredResult`s
+    // (MRTR — spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/patterns/mrtr.mdx),
+    // fulfilled automatically through handleElicitation and retried by the SDK itself —
+    // callTool() still just returns the final CallToolResult. If modernClient fell back to
+    // the legacy handshake (env.modernEra false), the SAME handler answers a classic
+    // server-initiated request instead — the act doesn't need to know which happened.
     run: async () => {
       sayBlock("Untargeted this time. Two desks can handle create-fx-order, so instead of erroring, the bridge asks me — a pick dialog — right inside the call. Pick the cold sales desk and it asks a second question: consent to launch it.");
       if (!env.hasTrader || !env.salesReachable) {
@@ -499,12 +637,11 @@ const acts = [
         warn('run the kernel topology and keep fx-sales CLOSED so it appears as launchable. Skipping.');
         return;
       }
-      doNote('call create-fx-order with NO targetAppId — the elicitation dialog will pop below.');
+      doNote(`call create-fx-order with NO targetAppId on the ${env.modernEra ? 'MRTR (2026-07-28)' : 'classic server-push (legacy)'} elicitation path — the pick dialog will pop below.`);
       warn('tip: pick fx-sales (QUOTED, no orphan ticket). Picking fx-trader parks a ticket you must Approve/Reject.');
       try {
-        const res = await client.request(
-          { method: 'tools/call', params: { name: 'create-fx-order', arguments: { pair: 'EURUSD', side: 'BUY', notional: 2_000_000 } } },
-          Loose,
+        const res = await modernClient.callTool(
+          { name: 'create-fx-order', arguments: { pair: 'EURUSD', side: 'BUY', notional: 2_000_000 } },
           { timeout: 180_000, resetTimeoutOnProgress: true, onprogress: (p) => line(dim(`     progress ${p.progress}${p.total ? '/' + p.total : ''} — ${p.message ?? ''}`)) },
         );
         const parsed = readToolResult(res);
@@ -613,7 +750,7 @@ function cleanupAndExit(code) {
   try {
     rl.close();
   } catch {}
-  client.close().catch(() => {}).finally(() => exit(code));
+  Promise.allSettled([client.close(), modernClient.close()]).finally(() => exit(code));
   // Safety net: if close hangs, force exit.
   setTimeout(() => exit(code), 1_500).unref?.();
 }

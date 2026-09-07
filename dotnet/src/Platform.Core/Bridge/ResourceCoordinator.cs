@@ -31,19 +31,19 @@ public interface IResourceCoordinator : IDisposable
     event Action<string>? ResourceUpdated;
 
     IReadOnlyList<CatalogResource> List();
-    void Subscribe(string uri, string sessionId);
-    void Unsubscribe(string uri, string sessionId);
+    void Subscribe(string uri, string subscriberKey);
+    void Unsubscribe(string uri, string subscriberKey);
 
-    /// <summary>Called when an MCP session ends for any reason — its subscriptions must not leak.</summary>
-    void DropSession(string sessionId);
+    /// <summary>Called when a subscriber (an MCP session, or a listen stream) ends for any reason — its subscriptions must not leak.</summary>
+    void DropSubscriber(string subscriberKey);
 
     Task<ResourceReadResult> ReadAsync(string uri, CancellationToken ct);
 
     /// <summary>Replay listener counts to a just-(re)registered producer so live streams resume.</summary>
     Task ReannounceListenerCountsAsync(CapabilityRegistration registration, CancellationToken ct);
 
-    /// <summary>Which MCP sessions are subscribed to a resource URI right now.</summary>
-    IReadOnlyCollection<string> SessionsFor(string uri);
+    /// <summary>Which subscriber keys are subscribed to a resource URI right now.</summary>
+    IReadOnlyCollection<string> SubscribersFor(string uri);
 }
 
 /// <summary>
@@ -60,8 +60,8 @@ public sealed class ResourceCoordinator : IResourceCoordinator
     {
         public JsonElement? Latest;
         public DateTimeOffset? AsOf;
-        /// <summary>MCP session ids subscribed to this channel's resource URI.</summary>
-        public readonly HashSet<string> Sessions = [];
+        /// <summary>Subscriber keys (an MCP session id, or a listen stream's own key) subscribed to this channel's resource URI.</summary>
+        public readonly HashSet<string> Subscribers = [];
         /// <summary>Resource URI this channel backs — kept so subscriptions outlive the provider.</summary>
         public string? Uri;
         /// <summary>True while no live app provides the resource (tracks the transition for notifications).</summary>
@@ -114,7 +114,7 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         return found.Definition is not null;
     }
 
-    public void Subscribe(string uri, string sessionId)
+    public void Subscribe(string uri, string subscriberKey)
     {
         if (!TryResolveUri(uri, out var def))
         {
@@ -124,15 +124,15 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         int count;
         lock (state.Gate)
         {
-            state.Sessions.Add(sessionId);
-            count = state.Sessions.Count;
+            state.Subscribers.Add(subscriberKey);
+            count = state.Subscribers.Count;
         }
         EnsureBusSubscription(def.Binding.ChannelId, state, def.Uri);
         PublishListeners(def.Binding.ChannelId, count);
-        _log.LogInformation("mcp session {Session} subscribed to {Uri}; {Count} listener(s)", Shorten(sessionId), uri, count);
+        _log.LogInformation("subscriber {Subscriber} subscribed to {Uri}; {Count} listener(s)", Shorten(subscriberKey), uri, count);
     }
 
-    public void Unsubscribe(string uri, string sessionId)
+    public void Unsubscribe(string uri, string subscriberKey)
     {
         // Resolve through live registrations first, then through remembered channel
         // state: a client must be able to unsubscribe even while the provider is away.
@@ -144,16 +144,16 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         int count;
         lock (state.Gate)
         {
-            if (!state.Sessions.Remove(sessionId)) return;
-            count = state.Sessions.Count;
+            if (!state.Subscribers.Remove(subscriberKey)) return;
+            count = state.Subscribers.Count;
         }
         PublishListeners(channelId, count);
-        _log.LogInformation("mcp session {Session} unsubscribed from {Uri}; {Count} listener(s)", Shorten(sessionId), uri, count);
+        _log.LogInformation("subscriber {Subscriber} unsubscribed from {Uri}; {Count} listener(s)", Shorten(subscriberKey), uri, count);
         MaybeDropOrphan(channelId, state);
     }
 
-    /// <summary>Called when an MCP session ends for any reason — its subscriptions must not leak.</summary>
-    public void DropSession(string sessionId)
+    /// <summary>Called when a subscriber (an MCP session, or a listen stream) ends for any reason — its subscriptions must not leak.</summary>
+    public void DropSubscriber(string subscriberKey)
     {
         foreach (var (channelId, state) in _channels)
         {
@@ -161,13 +161,13 @@ public sealed class ResourceCoordinator : IResourceCoordinator
             bool removed;
             lock (state.Gate)
             {
-                removed = state.Sessions.Remove(sessionId);
-                count = state.Sessions.Count;
+                removed = state.Subscribers.Remove(subscriberKey);
+                count = state.Subscribers.Count;
             }
             if (removed)
             {
                 PublishListeners(channelId, count);
-                _log.LogInformation("dropped session {Session} from channel {Channel}; {Count} listener(s)", Shorten(sessionId), channelId, count);
+                _log.LogInformation("dropped subscriber {Subscriber} from channel {Channel}; {Count} listener(s)", Shorten(subscriberKey), channelId, count);
                 MaybeDropOrphan(channelId, state);
             }
         }
@@ -250,7 +250,7 @@ public sealed class ResourceCoordinator : IResourceCoordinator
             int count;
             lock (state.Gate)
             {
-                count = state.Sessions.Count;
+                count = state.Subscribers.Count;
             }
             if (count > 0)
             {
@@ -289,8 +289,8 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         _bus.Publish(Topics.Channel(channelId), new ChannelListenersMessage { ChannelId = channelId, Count = count });
     }
 
-    /// <summary>Which MCP sessions are subscribed to a resource URI right now.</summary>
-    public IReadOnlyCollection<string> SessionsFor(string uri)
+    /// <summary>Which subscriber keys are subscribed to a resource URI right now.</summary>
+    public IReadOnlyCollection<string> SubscribersFor(string uri)
     {
         // Live registration first; remembered state second, so provider-loss
         // notifications still reach subscribers of a just-departed resource.
@@ -303,7 +303,7 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         if (state is null) return [];
         lock (state.Gate)
         {
-            return [.. state.Sessions];
+            return [.. state.Subscribers];
         }
     }
 
@@ -331,20 +331,20 @@ public sealed class ResourceCoordinator : IResourceCoordinator
             }
 
             string? uri;
-            bool hasSessions;
+            bool hasSubscribers;
             bool justWentMissing = false;
             lock (state.Gate)
             {
                 uri = state.Uri;
-                hasSessions = state.Sessions.Count > 0;
-                if (hasSessions && !state.ProviderMissing)
+                hasSubscribers = state.Subscribers.Count > 0;
+                if (hasSubscribers && !state.ProviderMissing)
                 {
                     state.ProviderMissing = true;
                     justWentMissing = true;
                 }
             }
 
-            if (hasSessions)
+            if (hasSubscribers)
             {
                 if (justWentMissing && uri is not null)
                 {
@@ -370,7 +370,7 @@ public sealed class ResourceCoordinator : IResourceCoordinator
         var hasProvider = LiveResources().Any(r => r.Definition.Binding.ChannelId == channelId);
         lock (state.Gate)
         {
-            if (hasProvider || state.Sessions.Count > 0) return;
+            if (hasProvider || state.Subscribers.Count > 0) return;
         }
         if (_channels.TryRemove(channelId, out _))
         {

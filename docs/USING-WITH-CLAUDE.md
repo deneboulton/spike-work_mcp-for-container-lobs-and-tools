@@ -23,8 +23,8 @@ The desk exposes a few capabilities to Claude:
   *agent request* banner. It does **not** trade. The order sits at
   `PENDING_APPROVAL` until *you* click **Approve ▸ Fill**.
 - **Watch the blotter** — a live trade blotter Claude can read, so it can tell you when
-  your order fills. Older clients get pushed the changes as they happen; current clients
-  re-read it (see below).
+  your order fills. Claude can also be *told* the moment it changes rather than re-reading
+  it, on either kind of client. Nothing for you to configure (see below).
 - **Look up one order** — Claude can autocomplete an order id (from the live blotter) and
   read that single order's detail via the `fx://orders/{orderId}` template — handy for "what
   happened to ORD-…?" without scanning the whole blotter.
@@ -44,18 +44,22 @@ explains why a colleague's setup might show something yours doesn't.
 
 **Claude Code and other current clients** speak the newer version (2026-07-28). They get
 everything in the walkthrough below, plus the **task** path for orders (below) — the one
-that hands back the real fill instead of making Claude watch the blotter. What they don't
-get, yet: live push updates from the blotter (they re-read it instead), the behind-the-scenes
-activity log, and the desk's **Summarise blotter ▸** button.
+that hands back the real fill instead of making Claude watch the blotter. They also get
+live blotter updates and "the desk's tools just changed" notices — but they have to *ask*
+for them, because the newer version has no standing line back to the client. The client
+opens one on request (the MCP feature is called `subscriptions/listen`) and the bridge
+sends updates down it; a client that doesn't support that feature re-reads the blotter
+instead, which works, just less promptly. What current clients still don't get: the
+behind-the-scenes activity log, and the desk's **Summarise blotter ▸** button.
 
 **MCP Inspector and older clients** speak the previous version (2025-11-25) and hold a
-session, so they get the opposite trade: live blotter push, the activity log, and the
+session, so the same updates arrive without asking, along with the activity log and the
 **Summarise blotter ▸** button — but *not* the task path, so an order there comes back as
 `PENDING_APPROVAL` and the fill is watched for in the blotter.
 
-**Both** get quotes, orders, reading the blotter, order lookup, and being asked to pick a
-desk or consent to a launch. And in every case the human gate is identical: **you** approve
-on the desk, and nothing fills until you do.
+**Both** get quotes, orders, reading and being notified about the blotter, order lookup,
+and being asked to pick a desk or consent to a launch. And in every case the human gate is
+identical: **you** approve on the desk, and nothing fills until you do.
 
 ---
 
@@ -140,8 +144,8 @@ reports:
 
 **This is the point:** nothing has traded. The order is parked on your ticket. Along
 with the status, the desk handed Claude a **link to the blotter** (`fx://blotter`), so
-Claude watches it for the outcome — pushed as it happens on an older client, re-read on a
-current one.
+Claude watches it for the outcome — pushed to it as the fill happens, either automatically
+(older clients) or down the listen stream a current client opens.
 
 Now **you** look at the desk and click **Approve ▸ Fill** (or **Reject**). The moment
 you approve, the trade books into the blotter with an **AGENT** badge, and Claude sees it:
@@ -165,6 +169,13 @@ ask for a task; the bridge never turns an order into one uninvited.
 Older clients (MCP Inspector) can't ask, so they keep watching the blotter, exactly as
 above. Either way the human gate is unchanged: **you** still approve on the desk, and
 nothing fills until you do.
+
+**One wrinkle when both desks are up.** The task path and the **pick dialog** can't be
+combined yet — the MCP libraries refuse the pair — so a task-shaped order that *could* go
+to either desk comes back as a flat error instead of a question. The fix is to say which
+desk you mean ("put it on the trader desk") so Claude names it in the call. It only bites
+in the full container setup, where both desks are always candidates; with a single desk
+running there is nothing to pick and nothing to say.
 
 ---
 
