@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Mcp.Core.Diagnostics;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Tasks;
@@ -324,6 +327,52 @@ public sealed class McpModernEraTests
         var completion = await client.CompleteAsync(
             new ResourceTemplateReference { Uri = Registrations.OrderTemplate }, "orderId", "ORD");
         Assert.Equal(["ORD-1", "ORD-2"], completion.Completion.Values);
+    }
+
+    // ---- trace context: the operator's view of a call, joined to the caller's -----------
+
+    [Fact]
+    public async Task A_traceparent_in_meta_becomes_the_parent_of_the_tool_call_span()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await FakeApp.ConnectAsync(host, "fx-trader");
+        app.ServeIntent(Registrations.CreateOrderIntent, _ => Pending);
+        await app.RegisterAsync(Registrations.For(app, tools: [Registrations.OrderTool()]));
+        await using var client = await McpHarness.ConnectModernClientAsync(host);
+
+        // The bridge's spans are published on one named source, so an operator's collector —
+        // and this test — subscribe by name. Every host in the run shares that name, hence
+        // the assertions filter by the trace id this call carries rather than by count.
+        var stopped = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == Platform.Core.Diagnostics.BridgeDiagnostics.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => { lock (stopped) stopped.Add(activity); },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        // "the keys `traceparent`, `tracestate`, and `baggage` are reserved for OpenTelemetry
+        // trace context propagation. When present, their values MUST follow W3C Trace Context"
+        // (spec/mcp/2026-07-28 basic/index.mdx, SEP-414). The ids below are the spec's own
+        // non-normative example.
+        const string traceId = "0af7651916cd43dd8448eb211c80319c";
+        const string parentSpan = "00f067aa0ba902b7";
+        var call = OrderCall();
+        call.Meta = new JsonObject { ["traceparent"] = $"00-{traceId}-{parentSpan}-01" };
+        var result = await client.CallToolAsync(call);
+        Assert.NotEqual(true, result.IsError);
+
+        // The bridge's own tool-call span sits under the caller's span, so a trace that starts
+        // in the agent continues through the bridge instead of starting over at its door — the
+        // client half of the propagation gap docs/PRODUCTION-READINESS.md records.
+        Activity? span;
+        lock (stopped)
+        {
+            span = stopped.FirstOrDefault(a => a.OperationName == McpDiagnostics.ToolCallActivityName && a.TraceId.ToHexString() == traceId);
+        }
+        Assert.NotNull(span);
+        Assert.Equal(parentSpan, span.ParentSpanId.ToHexString());
     }
 
     // ---- subscriptions/listen: the modern era's only server→client channel ----------

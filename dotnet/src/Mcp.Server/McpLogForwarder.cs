@@ -11,8 +11,11 @@ using Platform.Core.Registry;
 // `io.modelcontextprotocol/logLevel` in `_meta`" (spec/mcp/2026-07-28 changelog.mdx). It is
 // still the right thing to serve to the sessions this bridge still has, and the SDK still
 // serves it to them, so the diagnostic is suppressed for this file only — deliberately not
-// solution-wide, so the day a modern-era log lens is written (TASKS.md Stage 6 phase 2) the
-// suppression moves with the code it excuses rather than hiding the next deprecation too.
+// solution-wide, so it names exactly the code it excuses and cannot hide the next
+// deprecation. No modern-era lens replaces this file: the revision that removed the
+// session-level API deprecated the whole feature, and the bridge's answer for a stateless
+// client is its OpenTelemetry metrics and spans (ARCHITECTURE "Progress narration and the MCP
+// logging channel"). This file ends with the sessions it serves.
 #pragma warning disable MCP9005
 
 namespace Mcp.Server;

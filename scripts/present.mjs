@@ -12,6 +12,20 @@
 //     transparently through the SAME `setRequestHandler('elicitation/create', …)` handler —
 //     the SDK's auto-fulfilment engine answers the embedded request in-process and retries.
 //
+// Act 7's sampling push is answered correctly by `@modelcontextprotocol/client@2.0.0` — this
+// was re-verified against the real bridge (not just a mock): the standalone GET SSE stream
+// opens, the request arrives, the handler's reply POSTs back, and the bridge answers 202. A
+// live run that appeared to show this failing (bridge log: "sent … over the standalone GET
+// SSE stream", desk: "timed out after 60s") was actually `cleanupAndExit`'s shutdown racing
+// the reply: the driver signalled the act done and started closing the client the instant
+// the handler began building its answer, not once the answer had actually gone out over the
+// wire — `client.close()` aborts the shared transport `AbortController`, which the in-flight
+// response POST's `fetch()` is also gated on, so a fast enough shutdown could cancel a reply
+// that was already correctly constructed and about to be sent. See `armSamplingWaiter` and
+// `cleanupAndExit`'s grace delay below for the actual fix — no SDK swap was needed once the
+// real cause was found (confirmed by re-running the identical exchange against the live
+// bridge with an unhurried shutdown: it completes every time).
+//
 // Act 4 (tasks) cannot use either Client connection's `callTool()`/`request()`. Verified
 // against the ONLY published 2.x release, @modelcontextprotocol/client@2.0.0 (there is no
 // `@modelcontextprotocol/sdk@2.x` — the SDK split into scoped packages at 2.0.0 and the
@@ -94,26 +108,39 @@ const rl = readline.createInterface({ input: stdin, output: stdout });
 function ask(question) {
   return new Promise((resolve) => rl.question(question, (a) => resolve(a)));
 }
+// Returns `true` when the caller quit ('q') so `main()`'s loop can break before running the
+// next act — `cleanupAndExit` schedules process teardown but does not itself stop execution,
+// so without this signal the loop fell through to `act.run()` for the FOLLOWING act while the
+// exit was still pending (observed: quitting after act 1 still printed act 2's header).
 async function pressEnter(label = 'Press Enter to run this act') {
   const a = await ask(dim(`\n[${label}, or 'q' to quit] `));
   if (a.trim().toLowerCase() === 'q') {
     line(dim('bye.'));
     cleanupAndExit(0);
+    return true;
   }
+  return false;
 }
 async function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
 // A bounded poll with a visible timeout and skip. `probe` returns a truthy value to finish.
+// Every exception `probe` throws is swallowed so one bad tick can't kill the poll — but the
+// LAST one is remembered and printed on a timeout, so a poll that never succeeds because
+// every tick errors (e.g. a missing required header on the probed call) shows the actual
+// cause instead of just "it never left working" (this is exactly how act 4's `tasks/get`
+// missing-`Mcp-Name` bug hid behind a bare timeout before the header was fixed).
 async function pollUntil(probe, { timeoutMs = 90_000, intervalMs = 1_500, label = 'waiting' } = {}) {
   const deadline = Date.now() + timeoutMs;
   let ticks = 0;
+  let lastError = null;
   while (Date.now() < deadline) {
     let result;
     try {
       result = await probe();
-    } catch {
+    } catch (err) {
+      lastError = err;
       result = undefined;
     }
     if (result) {
@@ -130,6 +157,7 @@ async function pollUntil(probe, { timeoutMs = 90_000, intervalMs = 1_500, label 
     await sleep(intervalMs);
   }
   stdout.write('\n');
+  if (lastError) line(dim(`     (last error while ${label}: ${lastError.message ?? lastError})`));
   return null;
 }
 
@@ -591,7 +619,13 @@ const acts = [
         line(bold('     → on the Desk 7 window, click Approve ▸ Fill (or Reject)'));
         const terminal = await pollUntil(
           async () => {
-            const t = await rawMcpRequest('tasks/get', { taskId });
+            // `Mcp-Name`: the vendored spec's Standard Request Headers table (streamable-http.mdx)
+            // lists it as required only for `tools/call`, `resources/read`, `prompts/get` — NOT
+            // `tasks/get`. The C# SDK 2.2.0 server requires it anyway (a live run without it got
+            // back `{"error":{"code":-32020,"message":"Missing required Mcp-Name header."}}` on
+            // every poll), so it's sent here as a server-specific accommodation, not a spec
+            // requirement — `taskId` is the only per-request name this call has to offer.
+            const t = await rawMcpRequest('tasks/get', { taskId }, { mcpName: taskId });
             const status = t.status;
             // A terminal tasks/get carries the outcome itself: `result` on completed (the real
             // CallToolResult), `error` on failed. There is no separate result call.
@@ -750,9 +784,23 @@ function cleanupAndExit(code) {
   try {
     rl.close();
   } catch {}
-  Promise.allSettled([client.close(), modernClient.close()]).finally(() => exit(code));
-  // Safety net: if close hangs, force exit.
-  setTimeout(() => exit(code), 1_500).unref?.();
+  // A server-initiated request handler (act 7's `sampling/createMessage`, above) returns its
+  // result to the SDK, which then encodes and POSTs the reply ASYNCHRONOUSLY — that send
+  // happens strictly after the handler's promise settles, not before, so there's a window
+  // between "the handler answered" and "the reply actually left the process". `client.close()`
+  // aborts the transport's shared AbortController, which that in-flight POST's `fetch()` is
+  // also gated on — closing the instant an act finishes can cancel a reply that was already
+  // correctly built and about to go out. This is exactly what a live run showed for act 7: the
+  // bridge logged it sent `sampling/createMessage` and the desk showed a 60s timeout, with
+  // nothing wrong in the request/response shapes themselves — closing beat the reply to the
+  // wire. A short grace delay before closing (generous for a loopback HTTP round trip,
+  // imperceptible on exit) lets any reply just sent actually leave first.
+  const GRACE_MS = 300;
+  setTimeout(() => {
+    Promise.allSettled([client.close(), modernClient.close()]).finally(() => exit(code));
+  }, GRACE_MS).unref?.();
+  // Safety net: if close hangs, force exit (accounts for the grace delay above).
+  setTimeout(() => exit(code), GRACE_MS + 1_500).unref?.();
 }
 
 async function main() {
@@ -766,7 +814,8 @@ async function main() {
     line('');
     rule();
     line(bold(`ACT ${act.n}`) + '  ' + bold(act.title));
-    await pressEnter(`Enter to run ACT ${act.n}`);
+    const quit = await pressEnter(`Enter to run ACT ${act.n}`);
+    if (quit) break;
     try {
       await act.run();
     } catch (err) {
@@ -774,6 +823,9 @@ async function main() {
       fallback('this act was caught so the show continues; fix state on the desk and re-run with --act ' + act.n + '.');
     }
   }
+
+  // `quit` already ran cleanupAndExit and printed 'bye.' — don't also claim the show finished.
+  if (exiting) return;
 
   line('');
   rule();

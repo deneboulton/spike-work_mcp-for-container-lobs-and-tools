@@ -1526,15 +1526,17 @@ the batch that builds it.
 ## Stage 6: MCP 2026-07-28 adoption (opened 2026-09-06)
 
 **Where we stand.** The bridge runs on SDK 2.2.0 and serves both eras on one endpoint
-(Phase 1 done 2026-09-06): a 2025-11-25 `initialize` client gets a session, a 2026-07-28
+(Phase 1 done 2026-09-06, bar one human-driven session against Claude Code itself): a
+2025-11-25 `initialize` client gets a session, a 2026-07-28
 client is served statelessly per request — `HttpServerSessionMode.StatefulForInitializeClients`
 "tracks a long-lived session for clients that use the `initialize` handshake and serves
 clients using the `2026-07-28` or later protocol revision statelessly on the same
 endpoint". The 2026-07-28 revision is vendored (44 files, blob-SHA verified). A modern
-client also gets resource updates and change notifications, through the
-`subscriptions/listen` stream it holds open (Phase 2, done). What it still cannot get is a
-per-request log level and trace context in (Phase 2, open); sampling and the logging
-channel are Deprecated and served to sessions only.
+client also gets resource updates and change notifications through the
+`subscriptions/listen` stream it holds open, and its `traceparent` parents the bridge's
+tool-call span. The per-request log level is deliberately not built (Deprecated feature;
+OpenTelemetry is the migration path); sampling and the logging channel are Deprecated and
+served to sessions only. Phase 2 is complete; Phase 3 waits on the client population.
 
 **Rules for this stage.** TDD: the assembled-host MCP suite goes red before any
 production code moves, and `Mcp.Server` / `Mcp.Core` / `Platform.Core` change only behind
@@ -1660,10 +1662,17 @@ live e2e; implementation agents run unit suites only.
   subscriber keying renamed from session id to subscriber key — one demand count shared
   by sessions and streams (pinned: 1→2→3→2→1→0 across a session and two streams).
   `/readyz` gains `mcpListenStreams`. Mutation-checked: dropping stream delivery and
-  dropping demand release each fail the suite. 97 server tests, none skipped.
-- [ ] **Per-request log level** (`io.modelcontextprotocol/logLevel` in `_meta`) as a
-  request-scoped lens over `SessionLogRouter`; `logging/setLevel` remains session-only.
-  Both labelled by revision.
+  dropping demand release each fail the suite (96 server tests at that run, none skipped).
+- [x] **Per-request log level — decided, not built** (2026-09-06). The revision that adds
+  `io.modelcontextprotocol/logLevel` deprecates the Logging feature it belongs to: "New
+  implementations **SHOULD NOT** adopt it; existing implementations **SHOULD** migrate to
+  logging to `stderr` for stdio transports, or to OpenTelemetry for structured
+  observability" (`server/utilities/logging.mdx`). A request-scoped lens would be a new
+  implementation of a deprecated feature with a twelve-month clock already running. The
+  bridge already publishes the same lifecycle as metrics and spans; a modern client joins
+  the trace via `traceparent` instead (next item). `logging/setLevel` stays session-only,
+  `[MCP 2025-11-25]`, and ends with the sessions. Decision note in ARCHITECTURE "Progress
+  narration and the MCP logging channel"; SPEC-COVERAGE row ❌ with the quotation.
 - [x] **The presenter driver on the TypeScript SDK 2.x** (2026-09-06, sonnet). The
   TypeScript SDK split at 2.0.0 into scoped packages (`@modelcontextprotocol/client` 2.0.0;
   the old `@modelcontextprotocol/sdk` is frozen at 1.30.0), so the root dependency moved to
@@ -1676,15 +1685,31 @@ live e2e; implementation agents run unit suites only.
   tasks wire directly with a small raw-request helper — the C# SDK 2.2.0 client, by
   contrast, drives the same task end to end (proven live). `docs/demo/PRESENTER.md` act 4
   lost its caveat and gained "Verifying the driver after an SDK change", a scripted
-  procedure for a sonnet run. Not yet run live against the bridge (the run is the next
-  scripted task).
-- [ ] **Trace context in**: read `traceparent`/`tracestate` from `_meta` (SEP-414) into
-  the `mcpbridge.mcp.tool_call` span — the client half of the propagation gap
-  `docs/PRODUCTION-READINESS.md` records.
-- [ ] **Sampling, honestly**: `[MCP 2025-11-25]` label on `McpSamplingBroker`; served
-  on sessions only; the existing `NO_HANDLER` answer otherwise; deprecation and the
-  spec's migration path recorded in the README "The desk asks the agent" example.
-  Decide whether the demo keeps the button or replaces it with a provider-backed tool.
+  procedure. Run live twice (sonnet): the first run found three driver defects — the raw
+  `tasks/get` poll sent no `Mcp-Name` header (the C# SDK 2.2.0 server requires it there
+  even though the transport page lists the header only for `tools/call`, `resources/read`
+  and `prompts/get`), a shutdown race that aborted the sampling reply's own POST (the
+  desk timed out; not an SDK gap — reproduced identically on `@modelcontextprotocol/sdk`
+  1.30 and fixed with a short grace before `close()`), and `q` not stopping before the
+  next act ran. All three fixed and re-verified: act 4 polls to `FILLED`, act 7 renders
+  the scripted summary on the desk, `q` quits cleanly; `pollUntil` now prints the last
+  error it swallowed when it times out.
+- [x] **Trace context in** (2026-09-06, test-first): a red test sent the spec's own example
+  `traceparent` and found the bridge's span unparented — the SDK does not read `_meta`
+  trace keys — so `McpSurfaceMap.TraceContextOf` parses `traceparent`/`tracestate` (W3C,
+  malformed = absent) and `ToolCatalog.CallAsync` starts `mcpbridge.mcp.tool_call` under it
+  through a new `ActivityContext` parameter on `McpDiagnostics.StartActivity` (BCL type;
+  `Mcp.Core` stays SDK-free). The client half of the propagation gap in
+  PRODUCTION-READINESS is closed; the container half (our envelopes, FDC3 frames) is the
+  standards-track question it always was.
+- [x] **Sampling, honestly** (2026-09-06): `[MCP 2025-11-25]` label on `McpSamplingBroker`
+  and the file-scoped MCP9005 suppression; served on sessions only, `NO_HANDLER` otherwise
+  (pinned: a modern-only client → `NO_HANDLER`; a legacy session beside it answers);
+  deprecation and the spec's migration path in the README worked example and ARCHITECTURE
+  "Sampling: the inverted arrow". Decision: the demo **keeps the button** — it is the one
+  live demonstration of the inverted arrow and works for every session-holding client
+  (Inspector, the presenter's legacy connection); it ends with the sessions rather than
+  being rebuilt as a provider-backed tool, which would be a different feature.
 
 ### Phase 3 — single-revision again
 - [ ] When the clients this bridge serves no longer open with `initialize`:

@@ -39,8 +39,10 @@ namespace Mcp.Server;
 // request cannot reach. `[MCP 2026-07-28]`: subscriptions/listen (McpListenStreams), the
 // stream a modern client holds open to receive what a session is pushed. Resource
 // subscriptions and change notifications therefore reach BOTH eras by two mechanisms over
-// one demand count; what a modern client still cannot get is the per-request log level and
-// trace context (TASKS.md Stage 6 phase 2).
+// one demand count, and a `traceparent` in `_meta` parents the tool-call span on either era.
+// What a modern client does not get is a log channel, by decision: the per-request lens
+// belongs to the Deprecated Logging feature (ARCHITECTURE "Progress narration and the MCP
+// logging channel").
 // ============================================================================
 public static class McpSurfaceExtensions
 {
@@ -132,7 +134,7 @@ public static class McpSurfaceExtensions
                     // bridge then narrates its registration/invocation lifecycle as
                     // notifications/message, filtered per session by the level each client asked
                     // for (McpLogForwarder). Deprecated by SEP-2577 and unreachable for a modern
-                    // client, whose per-request log lens is TASKS.md Stage 6 phase 2 — the
+                    // client, whose per-request lens is deliberately not built — the
                     // composition is era-bound (the suppression is on the whole builder chain
                     // below, which the compiler reports as one expression).
                     Logging = new LoggingCapability(),
@@ -286,7 +288,7 @@ public static class McpSurfaceExtensions
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented);
+                    var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented, McpSurfaceMap.TraceContextOf(ctx.Params.Meta));
                     var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
                     return ToCallToolResult(outcome);
@@ -396,8 +398,8 @@ public static class McpSurfaceExtensions
             // and removed the third ("Remove `ping`, `logging/setLevel`…", changelog.mdx). The
             // METHODS are era-bound, the capability is not: a modern client subscribes by naming
             // the URI in the `subscriptions/listen` filter (the handler registered below), and
-            // shares the desk's one demand count with these. Only the per-request log level is
-            // still TASKS.md Stage 6 phase 2.
+            // shares the desk's one demand count with these. The per-request log level has no
+            // replacement here by decision (Deprecated feature; see McpLogForwarder).
             .WithSubscribeToResourcesHandler((ctx, ct) =>
             {
                 var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
@@ -569,6 +571,29 @@ internal static class McpSurfaceMap
     /// notifications by design: "A server MAY advertise `listChanged: true` AND provide `ttlMs`."
     /// </summary>
     public static readonly TimeSpan LiveSurfaceTtl = TimeSpan.Zero;
+
+    /// <summary>
+    /// The caller's trace context, when its request carried one. "The keys `traceparent`,
+    /// `tracestate`, and `baggage` are reserved for OpenTelemetry trace context propagation.
+    /// When present, their values MUST follow W3C Trace Context and W3C Baggage formats
+    /// respectively" (spec/mcp/2026-07-28 basic/index.mdx, SEP-414). A value that does not
+    /// parse is treated as absent rather than as an error: trace context is an operator's
+    /// convenience riding on a caller's request, and a malformed one must never cost the
+    /// caller its call. Revision-neutral — the keys are read whenever they are sent.
+    /// </summary>
+    public static System.Diagnostics.ActivityContext TraceContextOf(System.Text.Json.Nodes.JsonObject? meta)
+    {
+        if (meta?["traceparent"] is not System.Text.Json.Nodes.JsonValue parentNode || parentNode.GetValueKind() != JsonValueKind.String)
+        {
+            return default;
+        }
+        var traceState = meta["tracestate"] is System.Text.Json.Nodes.JsonValue stateNode && stateNode.GetValueKind() == JsonValueKind.String
+            ? stateNode.GetValue<string>()
+            : null;
+        return System.Diagnostics.ActivityContext.TryParse(parentNode.GetValue<string>(), traceState, isRemote: true, out var context)
+            ? context
+            : default;
+    }
 
     /// <summary>
     /// Whether the caller opted this request into the tasks extension. A 2026-07-28 client

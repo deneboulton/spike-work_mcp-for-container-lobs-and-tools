@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Mcp.Core.Diagnostics;
 using ModelContextProtocol.Protocol;
 using Platform.Core.Protocol;
 
@@ -52,6 +55,52 @@ public sealed class McpToolTests
         var quote = Assert.Single(tools, t => t.Name == Registrations.QuoteTool).ProtocolTool;
         Assert.True(quote.Annotations!.ReadOnlyHint);
         Assert.True(quote.Annotations.IdempotentHint);
+    }
+
+    [Fact]
+    public async Task A_traceparent_in_meta_becomes_the_parent_of_the_tool_call_span_on_a_session_too()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await FakeApp.ConnectAsync(host, "fx-trader");
+        app.ServeIntent(Registrations.CreateOrderIntent, _ => new { orderId = "ORD-1", status = "PENDING_APPROVAL" });
+        await app.RegisterAsync(Registrations.For(app, tools: [Registrations.OrderTool()]));
+        await using var client = await McpHarness.ConnectClientAsync(host);
+
+        var stopped = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == Platform.Core.Diagnostics.BridgeDiagnostics.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => { lock (stopped) stopped.Add(activity); },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        // The trace-context keys are read whenever they are sent, on either revision — the
+        // modern twin of this test proves the 2026-07-28 request; this proves the session. A
+        // distinct trace id from the twin's, so two hosts in one run can never satisfy each
+        // other's filter.
+        const string traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        const string parentSpan = "00f067aa0ba902b7";
+        var result = await client.CallToolAsync(new CallToolRequestParams
+        {
+            Name = Registrations.CreateOrderTool,
+            Arguments = new Dictionary<string, JsonElement>
+            {
+                ["pair"] = McpHarness.Json("\"EURUSD\""),
+                ["side"] = McpHarness.Json("\"BUY\""),
+                ["notional"] = McpHarness.Json("1000000"),
+            },
+            Meta = new JsonObject { ["traceparent"] = $"00-{traceId}-{parentSpan}-01" },
+        });
+        Assert.NotEqual(true, result.IsError);
+
+        Activity? span;
+        lock (stopped)
+        {
+            span = stopped.FirstOrDefault(a => a.OperationName == McpDiagnostics.ToolCallActivityName && a.TraceId.ToHexString() == traceId);
+        }
+        Assert.NotNull(span);
+        Assert.Equal(parentSpan, span.ParentSpanId.ToHexString());
     }
 
     [Fact]

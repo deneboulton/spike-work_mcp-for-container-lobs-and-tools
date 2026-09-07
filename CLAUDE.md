@@ -100,8 +100,9 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   pushed unsolicited down a session and carried on a granted listen stream for a modern
   request, over ONE demand count (`ResourceCoordinator` keys subscribers by an opaque
   `subscriberKey`). The `resources/subscribe` *method* is session-only; the capability is
-  not. Only the per-request log level and trace context are still TASKS.md Stage 6 phase 2.
-  Every era claim is
+  not. The per-request log level is deliberately not built (Logging is Deprecated; the
+  bridge's OpenTelemetry metrics and spans are the migration path), and a `traceparent`
+  in `_meta` parents the bridge's tool-call span. Every era claim is
   gated by the assembled-host suite in `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs`,
   where `McpModernEraTests` pins 2026-07-28 and the rest pin 2025-11-25 — red before
   production code moves.

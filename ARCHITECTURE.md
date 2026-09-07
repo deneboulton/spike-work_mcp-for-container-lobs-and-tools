@@ -22,8 +22,9 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > session unsolicited and reach a modern client only through a `subscriptions/listen`
 > stream it holds open (SEP-2575; one demand count shared by both — see "Subscriptions
 > across two revisions"); and two session-only survivors — **sampling** and the **logging
-> channel**, both Deprecated by SEP-2577. The modern era's per-request log lens and trace
-> context are [TASKS.md](TASKS.md) Stage 6 phase 2. Per-era feature table in the
+> channel**, both Deprecated by SEP-2577. A `traceparent` in `_meta` parents the bridge's
+> tool-call span on either era (SEP-414); the modern era's per-request log lens is
+> deliberately not built (see "Progress narration and the MCP logging channel"). Per-era feature table in the
 > README's "MCP spec status"; per-feature coverage and file pointers in
 > [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md).
 >
@@ -1526,10 +1527,21 @@ change, and the FDC3 core still stands up — and still tests — with no teleme
 
 ### Why the trace stops at the .NET boundary
 
-Spans cover agent socket → bridge → dispatcher → **bus send**, and stop. Neither our
-bus envelopes nor the FDC3 bridging frames carry a `traceparent`, so the container legs (kernel →
-router → app) are not in the span tree; they stay correlated by invocation id, as they always
-were. Two reasons, and only one of them is about effort.
+On the way **in**, the trace is the caller's: an MCP client that puts a W3C `traceparent` in
+its call's `_meta` — "the keys `traceparent`, `tracestate`, and `baggage` are reserved for
+OpenTelemetry trace context propagation" (`spec/mcp/2026-07-28` `basic/index.mdx`, SEP-414) —
+gets `mcpbridge.mcp.tool_call` as a child of its own span (`McpSurfaceMap.TraceContextOf`
+parses it; `ToolCatalog.CallAsync` starts the span under it), so an agent's trace continues
+through the bridge instead of restarting at its door. The keys are read whenever they are
+sent, on either revision; a malformed value is treated as absent, because trace context is
+an operator's convenience riding on a caller's request and must never cost the caller its
+call. That closes the client half of the propagation gap.
+
+On the way **out**, spans cover bridge → dispatcher → **bus send** (and agent socket → bridge
+on the FDC3 side), and stop. Neither our bus envelopes nor the FDC3 bridging frames carry a
+`traceparent`, so the container legs (kernel → router → app) are not in the span tree; they
+stay correlated by invocation id, as they always were. Two reasons, and only one of them is
+about effort.
 
 The binding one is **conformance**: FDC3 Desktop Agent Bridging frames are spec-fixed, and a
 non-standard field on a conformant frame breaks every agent that validates it — the same argument
@@ -1812,9 +1824,20 @@ newer revision removes `logging/setLevel` outright — "Log level is now set per
 `notifications/message` for requests that did not include this field" — so the per-session
 level `McpLogForwarder` keeps has nothing to key on for a stateless request, and a modern
 client gets no log channel. The suppression for the deprecation is file-scoped in
-`McpLogForwarder.cs` rather than solution-wide, so it names the code it excuses. Building
-the request-scoped lens over the same SDK-free `SessionLogRouter` is Stage 6 phase 2: the
-pure filtering core carries over, the session keying does not.
+`McpLogForwarder.cs` rather than solution-wide, so it names the code it excuses.
+
+**The per-request lens is deliberately not built.** The revision that introduced
+`io.modelcontextprotocol/logLevel` deprecated the feature it belongs to in the same breath:
+"New implementations **SHOULD NOT** adopt it; existing implementations **SHOULD** migrate
+to logging to `stderr` for stdio transports, or to OpenTelemetry for structured
+observability" (`server/utilities/logging.mdx`). Building a new request-scoped log channel
+for the modern era would be a new implementation of a deprecated feature, with a
+twelve-month clock already running on it. The migration path it names is the one this
+bridge already walks: the same lifecycle the log channel narrates is published as metrics
+and spans on `OpenFin.McpBridge` (see "The instruments live in the core"), and a modern
+client that wants the bridge's view of its call joins the trace instead — its
+`traceparent` in `_meta` becomes the parent of the bridge's tool-call span (below). The
+session channel stays for the clients that still negotiate a session, and ends with them.
 
 ## Elicitation: ambiguity and launch consent
 

@@ -69,15 +69,19 @@ What a client actually observes, per era:
 
 Sampling and Logging are **Deprecated** by SEP-2577, with earliest removal "First
 revision released on or after 2027-07-28" (`deprecated.mdx`); they stay because the
-sessions that can use them stay. Change delivery is no longer on the missing list: the
-revision's instruction was to "Replace the HTTP GET endpoint and
+sessions that can use them stay. Change delivery reaches both eras: the revision's
+instruction was to "Replace the HTTP GET endpoint and
 `resources/subscribe`/`resources/unsubscribe` with `subscriptions/listen`: a single
 long-lived POST-response stream for opted-in server-to-client change notifications", and
-the bridge serves that stream itself (worked example below). What a modern client still
-cannot reach is two things, both TASKS.md Stage 6 phase 2: the per-request log level
-(`io.modelcontextprotocol/logLevel` in `_meta`), and trace-context propagation
-(`traceparent`, SEP-414 — the gap
-[docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names).
+the bridge serves that stream itself (worked example below). The modern era's per-request
+log level (`io.modelcontextprotocol/logLevel` in `_meta`) is **deliberately not built**:
+it belongs to the Deprecated Logging feature — "New implementations **SHOULD NOT** adopt
+it; existing implementations **SHOULD** migrate to … OpenTelemetry for structured
+observability" (`server/utilities/logging.mdx`) — and the bridge already publishes the
+same lifecycle as metrics and spans. A modern client that wants the bridge's view of its
+call joins the trace instead: a W3C `traceparent` in `_meta` (SEP-414) becomes the parent
+of the bridge's `mcpbridge.mcp.tool_call` span, closing the client half of the
+propagation gap [docs/PRODUCTION-READINESS.md](docs/PRODUCTION-READINESS.md) names.
 
 [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md) is the per-feature coverage map with the
 era column and the file pointers; both eras are gated by the assembled-host suite in
@@ -591,8 +595,11 @@ silent by design — this is lifecycle narration, not a packet trace.
 Era note: this channel is a **2025-11-25 session** feature and Deprecated (SEP-2577).
 The 2026-07-28 revision removes `logging/setLevel` — "Log level is now set per-request
 via `io.modelcontextprotocol/logLevel` in `_meta`; servers MUST NOT emit
-`notifications/message` for requests that did not include this field" — so a modern
-client sees no log channel until that per-request lens is built (Stage 6 phase 2).
+`notifications/message` for requests that did not include this field" — and a modern
+client gets no log channel from this bridge by decision: that per-request lens belongs to
+the Deprecated Logging feature, and the bridge's OpenTelemetry metrics and spans (plus a
+`traceparent` in `_meta`, which joins the caller's trace) are the migration path the
+revision itself names.
 
 #### Being asked instead of erroring: elicitation (pick a desk, consent to a launch)
 
