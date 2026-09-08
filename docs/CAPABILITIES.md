@@ -501,7 +501,7 @@ references the OpenTelemetry SDK.
 - `WebSocketHubHandler` — adapts one dev socket to a `BusHub` member; per-socket send lock; mid-message ceiling at `Bridge:HubMaxFrameBytes`
 - `OpenFinTransport` — the container-mode `IBusTransport` over `OpenFin.Net.Adapter`: one IAB topic per platform topic, `DownOnce` per-connect down-signal guard, self-instance loopback filtering, and the `JsonElement` → plain CLR tree conversion the adapter's `Publish(string, object)` requires
 - `BridgeWorker` — attach the control plane and sampling coordinator, connect the bus (retrying forever), publish `bridge.hello` on `Bridge:HelloIntervalMs`, sweep the registry on `Bridge:SweepIntervalMs` against `Bridge:AppTtlMs`
-- `TelemetryOptions` (section `Telemetry`) — `Enabled`, `ServiceName` (`mcp-bridge`), `ConsoleMetrics`, `ConsoleMetricIntervalMs`, `ConsoleTraces`, `Otlp`, `OtlpEndpoint`; the OTel pipeline subscribes **by name** to `BridgeDiagnostics.MeterName` / `ActivitySourceName`
+- `TelemetryOptions` (section `Telemetry`) — `Enabled`, `ServiceName` (`mcp-bridge`), `ConsoleMetrics`, `ConsoleMetricIntervalMs`, `ConsoleTraces`, `Otlp`, `OtlpEndpoint`; the OTel pipeline subscribes **by name** to `BridgeDiagnostics.MeterName` / `ActivitySourceName`, and states its own `ParentBasedSampler` so that ASP.NET's unsampled `HttpRequestIn` activity cannot veto the bridge's spans while a remote caller's `-00` still can (ARCHITECTURE "The instruments live in the core"; pinned by `TelemetryTests`)
 - One `UseWebSockets` policy (`Bridge:WebSocketKeepAliveMs`) for every socket the host accepts — Kestrel-level, so it cannot be per-surface
 - Serilog's two-stage bootstrap, so a `ValidateOnStart` failure is logged rather than silent
 
