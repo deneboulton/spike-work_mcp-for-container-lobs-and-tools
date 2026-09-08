@@ -141,6 +141,15 @@ public class ToolCatalogElicitationTests
 
         Assert.True(outcome.IsError);
         Assert.Contains("declined", outcome.Text);
+        // The bridge must not report a decline as the person's decision. The protocol's answers
+        // are accept/decline/cancel with no "I could not ask", so a client that cannot render the
+        // question has no honest reply and sends `decline` — measured behaviour, not a theory.
+        Assert.DoesNotContain("the user declined", outcome.Text);
+        // And the caller is left a route that needs no human at all, which is the difference
+        // between a dead end and a retry.
+        Assert.Contains(ToolCatalog.TargetAppIdArg, outcome.Text);
+        Assert.Contains("fx-trader", outcome.Text);
+        Assert.Contains("fx-sales", outcome.Text);
         Assert.Equal(0, dispatcher.Calls);
     }
 
@@ -232,7 +241,12 @@ public class ToolCatalogElicitationTests
             progress: null, gate, CancellationToken.None);
 
         Assert.True(outcome.IsError);
-        Assert.Contains("declined to launch", outcome.Text);
+        Assert.Contains("declined", outcome.Text);
+        Assert.DoesNotContain("the user declined", outcome.Text);
+        // Two routes out, neither of which needs the question to be answerable: open the app, or
+        // aim at one that is already running.
+        Assert.Contains("fx-sales", outcome.Text);
+        Assert.Contains(ToolCatalog.TargetAppIdArg, outcome.Text);
         Assert.Equal("fx-sales", outcome.AnsweredBy);
         Assert.Equal(0, dispatcher.Calls); // no launch, no dispatch
     }

@@ -1939,6 +1939,29 @@ hard JSON-RPC call failure rather than a soft `isError` tool result — the clie
 the elicitation contract it declared, and dressing that up as a tool outcome would
 misattribute the fault to the app.
 
+**A refusal is never reported as the person's decision, and that is a measurement rather
+than a scruple.** The protocol's answers are `accept`, `decline` and `cancel`; there is no
+"I could not ask". A client that declares the capability but does not implement the prompt
+therefore has no honest reply available and sends a refusal anyway — the Claude Code desktop
+app does exactly this, in milliseconds, with nothing shown to anyone, while its CLI renders
+the same request. The bridge sees a refusal and cannot tell the two apart, so it says only
+that the choice was declined, and adds the sentence explaining why it will not say more.
+The alternative, "the user declined", asserts a decision on the strength of a client's
+silence, and it was reported back to a human as fact before this was understood.
+
+Because the question may have been unanswerable rather than answered, every refusal also
+carries a route that needs no human at all: the pick names its candidates and the
+`targetAppId` retry, the launch refusal offers opening the app or aiming at a running one.
+That is what turns a client's limitation into a retry rather than a dead end.
+
+The prompt's **shape** was investigated at the same time and deliberately left alone. The
+bridge sends SEP-1330's titled single-select (`oneOf` of `{const, title}`), which the
+vendored schema marks as the form to prefer — the labelled alternative is explicitly
+deprecated "and will be removed in a future version", and the only simpler form is a bare
+list of ids. Degrading to that would cost the label that says which desk is closed, and it
+would fix nothing: the client that refuses does not implement elicitation at all, so no
+schema would render.
+
 Era note: what differs between the two revisions is only who performs the round trip. A
 2026-07-28 client sees the MRTR shape directly — the spec requires that it "**MUST**
 construct the requested inputs before retrying the original request" and "**MUST** echo

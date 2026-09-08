@@ -101,6 +101,25 @@ public sealed class ToolCatalog(
 {
     public const string TargetAppIdArg = "targetAppId";
 
+    /// <summary>
+    /// The sentence every declined interaction carries, and the reason it does not say "the user".
+    ///
+    /// <para>An elicitation answer is <c>accept</c>, <c>decline</c> or <c>cancel</c>. There is no
+    /// "I could not ask", so a client that does not implement the prompt has no honest reply and
+    /// sends one of the refusals anyway — measured: the Claude Code desktop app answers in
+    /// milliseconds with nothing shown to anybody, a known gap in that surface while its CLI
+    /// renders the same request. The bridge sees a refusal and cannot tell which happened, so it
+    /// reports the refusal and stops short of attributing it to a person who may never have been
+    /// asked. Saying "the user declined" would put a decision in someone's mouth on the strength
+    /// of a client's silence.</para>
+    ///
+    /// <para>Every refusal therefore also hands back a route that needs no human at all, which is
+    /// what turns an unanswerable question into a retry instead of a dead end.</para>
+    /// </summary>
+    private const string DeclineIsAmbiguous =
+        "A client answers this way both when a person refuses and when it cannot put the question " +
+        "to them at all, and the two are indistinguishable on the wire.";
+
     // The deferral table is shared with the ControlPlane (which resolves entries from
     // task.complete frames); Program.cs injects the singleton. It stays optional because
     // deferral correlation is an opt-in leaf concern — a catalog that never sees a
@@ -249,7 +268,10 @@ public sealed class ToolCatalog(
                     resolution = _resolver.Resolve(name, args, pick.PickedId);
                     break;
                 case PickResult.Declined:
-                    return Error($"the user declined to choose an app to handle '{name}', so the call was not made.");
+                    return Error(
+                        $"the choice of app for '{name}' was declined, so the call was not made. " +
+                        $"{DeclineIsAmbiguous} Call again with '{TargetAppIdArg}' set to one of: " +
+                        $"{DescribeCandidates(ambiguous.Group)}.");
             }
         }
 
@@ -288,7 +310,10 @@ public sealed class ToolCatalog(
                 $"'{launchAppId}' isn't running. Launch it to handle '{name}'?", ct).ConfigureAwait(false);
             if (confirm == ConfirmResult.Declined)
             {
-                return Error($"the user declined to launch '{launchAppId}', so '{name}' was not run.")
+                return Error(
+                    $"launching '{launchAppId}' was declined, so '{name}' was not run. " +
+                    $"{DeclineIsAmbiguous} Open '{launchAppId}' yourself, or call again with " +
+                    $"'{TargetAppIdArg}' set to an app that is already running.")
                     with { AnsweredBy = launchAppId };
             }
             // Confirmed or Unsupported → fall through and dispatch (launch proceeds).
