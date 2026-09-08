@@ -42,24 +42,37 @@ The bridge speaks two versions of MCP at once, and which one your client uses ch
 few of the extras above. You do not have to configure anything — the client picks — but it
 explains why a colleague's setup might show something yours doesn't.
 
-**Claude Code and other current clients** speak the newer version (2026-07-28). They get
-everything in the walkthrough below, plus the **task** path for orders (below) — the one
-that hands back the real fill instead of making Claude watch the blotter. They also get
-live blotter updates and "the desk's tools just changed" notices — but they have to *ask*
-for them, because the newer version has no standing line back to the client. The client
-opens one on request (the MCP feature is called `subscriptions/listen`) and the bridge
-sends updates down it; a client that doesn't support that feature re-reads the blotter
-instead, which works, just less promptly. What current clients still don't get: the
-behind-the-scenes activity log, and the desk's **Summarise blotter ▸** button.
+**Claude Code and other current clients** speak the newer version (2026-07-28). The desk
+offers them everything in the walkthrough below, but **how much a client takes is up to the
+client**, because this version has no standing line back from the desk: anything pushed to
+you has to be asked for first (the MCP feature is called `subscriptions/listen`).
+
+Measured against Claude Code 2.1.260 in September 2026, so you know what to expect rather
+than what is theoretically available:
+
+- It asks to be told when **the desk's tools and resources change**, and nothing else. So
+  it **re-reads the blotter** rather than being told it changed. That works; it is just
+  less prompt.
+- It does **not** use the **task** path for orders, so an order comes back
+  `PENDING_APPROVAL` and the fill is watched for in the blotter, exactly as on an older
+  client.
+- It **declines** the pick-a-desk and consent-to-launch questions below instead of showing
+  them to you, so with Claude Code, name the desk yourself.
+
+None of that is the bridge withholding anything, and a different client on the same
+version may well take more. What no current client gets: the behind-the-scenes activity
+log, and the desk's **Summarise blotter ▸** button.
 
 **MCP Inspector and older clients** speak the previous version (2025-11-25) and hold a
 session, so the same updates arrive without asking, along with the activity log and the
 **Summarise blotter ▸** button — but *not* the task path, so an order there comes back as
 `PENDING_APPROVAL` and the fill is watched for in the blotter.
 
-**Both** get quotes, orders, reading and being notified about the blotter, order lookup,
-and being asked to pick a desk or consent to a launch. And in every case the human gate is
-identical: **you** approve on the desk, and nothing fills until you do.
+**Both versions are offered the same things by the desk**: quotes, orders, reading the
+blotter and being notified when it changes, order lookup, and being asked to pick a desk or
+consent to a launch. What actually reaches you depends on your client, as above. And in
+every case the human gate is identical: **you** approve on the desk, and nothing fills
+until you do.
 
 ---
 
@@ -189,12 +202,13 @@ off two extra tricks.
   `fx-sales`. The sales desk **auto-quotes**: instead of `PENDING_APPROVAL` you get
   `QUOTED` immediately (no approval loop — sales just prices it), plus a link to the
   sales desk's own RFQ log (`fx://sales/rfqs`).
-  If neither you nor Claude names a desk, what happens depends on the client: any client
-  that supports MCP **elicitation** — on either MCP version, MCP Inspector and Claude Code
-  alike — pops a small **pick dialog**: "fx-trader (running)" / "fx-sales (not running —
-  will be launched)", and the call proceeds with your choice. Clients that don't support it
-  get an error listing the candidate desks, and Claude simply retries with `targetAppId`
-  set.
+  If neither you nor Claude names a desk, what happens depends on the client. A client that
+  shows MCP **elicitation** prompts — MCP Inspector does, on either MCP version — pops a
+  small **pick dialog**: "fx-trader (running)" / "fx-sales (not running — will be
+  launched)", and the call proceeds with your choice. A client that declines the prompt
+  instead of showing it (**Claude Code does**, measured September 2026) reports that the
+  pick was declined and places no order, so name the desk. A client with no elicitation at
+  all gets an error listing the candidate desks and simply retries with `targetAppId` set.
 - **Launch-on-intent.** If the sales desk **isn't open**, the platform can *open it for
   you* when Claude targets it. On an elicitation-capable client you're **asked first**
   ("fx-sales isn't running — launch it?"); decline and nothing opens. Elsewhere the

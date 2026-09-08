@@ -603,7 +603,8 @@ revision itself names.
 
 #### Being asked instead of erroring: elicitation (pick a desk, consent to a launch)
 
-When your MCP client supports **elicitation** (MCP Inspector does; so does Claude Code),
+When your MCP client **renders** an **elicitation** prompt (MCP Inspector does; Claude Code
+2.1.260 declines it without showing it, measured 2026-09-08, so drive this with Inspector),
 two moments that would otherwise be an error or a silent action become questions — inside
 the same logical tool call, on **either era**: a 2026-07-28 client is asked by being handed
 `input_required` and retrying, and a 2025-11-25 session is asked by `elicitation/create`,

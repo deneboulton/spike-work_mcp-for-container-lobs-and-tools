@@ -1638,15 +1638,70 @@ live e2e; implementation agents run unit suites only.
   `resources/updated` on approval. **Not provable in the automated browser:** the launch
   itself — `window.open` from the router is popup-blocked without a user gesture and the
   block navigates the router's own tab (the CLAUDE.md gotcha, reproduced 3/3), so the
-  QUOTED result from a freshly launched fx-sales needs a human click. **New finding:** a
+  QUOTED result from a freshly launched fx-sales needs a human click — supplied by hand on
+  2026-09-08, next item but one. **New finding:** a
   task-augmented call that also needs elicitation gets a task handle that fails at once
   (error `-32600 "MRTR and tasks cannot be composed via [McpServerTool] yet"`) before any
   desk is raised — SDK 2.2.0 does not compose the two patterns — so in the kernel topology,
   where `create-fx-order` always has two candidates, a task call must name `targetAppId`.
   Pinned by `McpModernEraTests.A_task_augmented_call_that_would_need_the_human_is_refused_by_the_SDK_rather_than_hung`
   (goes red the day the SDK lifts it); recorded in CAPABILITIES gaps and SPEC-COVERAGE.
-- [ ] **Live e2e against Claude Code's v2 runtime itself** — a human-driven session; the
-  scripted runs above cover both SDK clients.
+- [x] **Live e2e against Claude Code's v2 runtime itself** (2026-09-08, human-driven by
+  Dene against the kernel bridge; `claude-code 2.1.260` added with
+  `claude mcp add --transport http fx-desk http://localhost:7346/mcp`). What a real modern
+  client does, none of which the scripted runs could tell us:
+  - **It negotiates by `server/discover`** — the method appears in the bridge log before
+    anything else, which is the era on the wire rather than inferred from a session count.
+  - **It is served statelessly.** `mcpSessions` stayed 0 for the whole session.
+  - **It opens a `subscriptions/listen` stream immediately on connect**, before being asked
+    to do anything, and **re-opens it by itself after a bridge restart**.
+  - **It subscribes to list changes only.** The bridge granted `tools=True resources=True
+    uris=0`, so it is told when the tool and resource lists change and is **never** told
+    when `fx://blotter` changes. It never becomes a listener on the desk's producer, and
+    re-reads instead. The demand count is untouched by it.
+  - **It does not declare the tasks extension.** `create-fx-order` came back as a
+    synchronous `PENDING_APPROVAL` with the blotter resource link, not a task handle.
+  - **It declines elicitation without rendering it.** The ambiguity pick was refused 3/3
+    with nothing shown to the human. The bridge's side is correct throughout — the request
+    goes out, a valid answer comes back, the decline produces a clean "no order placed" —
+    but a human cannot answer it through this client today.
+- [x] **Launch-on-intent, completed by a human** (2026-09-08, MCP Inspector on a
+  2025-11-25 session, because the elicitation prompt had to be renderable): pick
+  **fx-sales** (closed, launchable) → consent to launch → the Interop Router's
+  `window.open` **succeeded unblocked** with pop-ups allowed for the router's own origin
+  `http://localhost:5175`, so the manual launch card was never needed → the desk opened in
+  a new tab, registered (1 tool, 1 resource) and answered the held call as
+  `structuredContent` (an object, so the 2025-11-25 rule passes it through):
+  `{"orderId":"RFQ-MTT6KY1Q","status":"QUOTED","deskMessage":"Sales desk quoted SELL
+  500,000 USDJPY @ 157.257 (no approval needed).","rate":157.257}` — a desk that did not
+  exist when the call was made, pricing the trade it was launched to handle. The dev-browser popup block and the router-tab hijack are artefacts of an
+  automated browser with no user gesture, not of the design. Also observed, and the best
+  single piece of evidence for the whole stage: `mcpSessions: 1` (Inspector) and
+  `mcpListenStreams: 1` (Claude Code) **at the same moment on one endpoint** — both
+  revisions served concurrently to two independent third-party clients.
+- [ ] **Defect: `--Telemetry:ConsoleTraces=true` prints nothing.** Found during the human
+  session and reproduced on a spare port: with `--Telemetry:ConsoleMetrics=true` on the
+  same command line the tool call exports its metrics (`mcpbridge.mcp.tool.calls`, tagged
+  and timed), while the trace exporter emits not one span. Already cleared: the option
+  binds (metrics from the same args prove it), the exporter is added when the flag is on,
+  `ActivitySourceName` and `MeterName` are the same constant and the meter works, the OTel
+  packages are all referenced, no `OTEL_*` override exists in the environment, and nothing
+  disposes the `ActivitySource` early. So either the spans are not created (no listener
+  matched) or they are created and never reach the processor. `docs/PRODUCTION-READINESS.md`
+  advertises this switch, so the doc is currently false.
+- [x] **Correct what the docs promise current clients** (2026-09-08). Three claims the
+  session disproved: `docs/USING-WITH-CLAUDE.md` told the reader that Claude Code gets the
+  task path and "the real fill handed back", and that current clients get live blotter
+  updates; it and README both said Claude Code shows the elicitation prompt. All three are
+  now written as what the bridge **offers** versus what a named client, at a stated
+  version and date, **takes** — because on this revision the client decides, and the honest
+  frame is measurement rather than capability.
+- [ ] **Ask why Claude Code declines the pick.** The bridge sends SEP-1330's titled
+  single-select (`oneOf` of `{const, title}`), the newest of the elicitation schema shapes.
+  A client that does not implement it may refuse rather than render. Worth establishing,
+  because if that is the cause there is a real design choice: emit a plain string `enum`
+  with the ids, which every client can draw, and lose the human-readable per-option label.
+  Do not guess — instrument the request and check what the client refuses.
 
 ### Phase 2 — the modern era served properly
 - [x] **`subscriptions/listen`** (2026-09-06, test-first: seven red tests over a raw
