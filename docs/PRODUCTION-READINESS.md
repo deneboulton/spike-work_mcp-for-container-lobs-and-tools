@@ -314,7 +314,15 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   collector and an exporter aimed at a closed port spends every interval failing for nothing, and
   `Telemetry:ConsoleMetrics` / `Telemetry:ConsoleTraces` are off because this console is also the
   demo's narration. Turning `ConsoleMetrics` on is the zero-infrastructure way to read the
-  numbers (README, "Seeing the numbers").
+  numbers (README, "Seeing the numbers"), and `ConsoleTraces` the same for the spans.
+- **The sampler is stated for a reason a deployment inherits.** ASP.NET's own unsampled
+  `HttpRequestIn` activity is the ambient parent of every span the bridge starts, and the SDK's
+  default parent-based sampler drops children of unsampled parents — which suppressed every span
+  this process produced until it was stated explicitly (ARCHITECTURE, "The instruments live in the
+  core"). Any deployment that swaps in its own sampler needs to keep that distinction: an
+  unsampled **local** parent is a hosting artefact, an unsampled **remote** one is an upstream
+  decision. Pinned by `dotnet/tests/Platform.Server.Tests/TelemetryTests.cs`, which asserts what
+  an exporter actually receives rather than what a listener supplied by a test can see.
 - **Demo-grade — three tag values are caller-supplied and unbounded.** `mcpbridge.tool` and
   `mcpbridge.capability` carry the name the caller asked for *verbatim*, including one that
   matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients

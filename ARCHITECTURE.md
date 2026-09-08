@@ -1565,6 +1565,22 @@ collector that does not exist spends every interval failing for nothing, and a c
 would drown the log the bridge narrates itself in. `Telemetry:ConsoleMetrics=true` is the
 zero-infrastructure way to read the numbers; `Telemetry:Otlp=true` is the deployment one.
 
+**The sampler is stated, not defaulted, and the reason is not a preference.** ASP.NET opens its
+own `HttpRequestIn` activity around every request. This process does not instrument ASP.NET, so
+nothing samples that activity — yet it is still the ambient parent of every span the bridge starts
+while serving a call. The SDK's default `ParentBased(AlwaysOn)` drops any child of an unsampled
+parent, so the default discarded **every** `mcpbridge` span before it reached an exporter: the
+metrics switch printed happily while the traces switch printed nothing, because a metric has no
+parent to inherit a verdict from. The distinction the default cannot make is the one that matters:
+an unsampled **local** parent here is an artefact of hosting and must not veto our spans, while an
+unsampled **remote** parent is a decision somebody took upstream and is obeyed. `Program.cs` says
+exactly that, in five arguments.
+
+The lesson generalises past this bug, and is why `dotnet/tests/Platform.Server.Tests/TelemetryTests.cs`
+exists at all: **a unit test that supplies its own `ActivityListener` proves a span is created, not
+that anyone will ever receive it.** Creation and export are different questions, and only the
+assembled host with the real pipeline can answer the second.
+
 ## Production adaptation: the kernel topology
 
 The production container this demo may graduate into has an always-on hidden OpenFin

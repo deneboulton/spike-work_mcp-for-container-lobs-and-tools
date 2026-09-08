@@ -107,6 +107,28 @@ if (telemetry.Enabled)
         .WithTracing(tracing =>
         {
             tracing.AddSource(BridgeDiagnostics.ActivitySourceName);
+            // WHY THIS SAMPLER IS STATED RATHER THAN DEFAULTED, and it is not a preference.
+            //
+            // ASP.NET Core opens its own `Microsoft.AspNetCore.Hosting.HttpRequestIn` activity
+            // around every request. This process does not instrument ASP.NET, so nothing samples
+            // that activity and it is never recorded — but it is still the ambient parent of every
+            // span the bridge starts while serving a request. The SDK's default sampler is
+            // ParentBased(AlwaysOn), and ParentBased drops any child of an unsampled parent, so
+            // the default silently discarded EVERY mcpbridge span before it reached an exporter:
+            // `Telemetry:ConsoleTraces` printed nothing while `ConsoleMetrics` printed happily,
+            // because metrics have no parent to inherit a verdict from.
+            //
+            // The distinction that fixes it is the one the default cannot make: an unsampled
+            // LOCAL parent here is an artefact of hosting, not a decision anybody took, so it
+            // must not veto our spans; an unsampled REMOTE parent IS a decision — an upstream
+            // caller that put `-00` on its `traceparent` asked not to be traced — and that we
+            // honour. Roots behave as before.
+            tracing.SetSampler(new ParentBasedSampler(
+                rootSampler: new AlwaysOnSampler(),
+                remoteParentSampled: new AlwaysOnSampler(),
+                remoteParentNotSampled: new AlwaysOffSampler(),
+                localParentSampled: new AlwaysOnSampler(),
+                localParentNotSampled: new AlwaysOnSampler()));
             if (telemetry.ConsoleTraces) tracing.AddConsoleExporter();
             if (telemetry.Otlp) tracing.AddOtlpExporter(ConfigureOtlpEndpoint);
         });

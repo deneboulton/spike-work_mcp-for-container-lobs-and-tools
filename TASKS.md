@@ -1679,16 +1679,22 @@ live e2e; implementation agents run unit suites only.
   single piece of evidence for the whole stage: `mcpSessions: 1` (Inspector) and
   `mcpListenStreams: 1` (Claude Code) **at the same moment on one endpoint** — both
   revisions served concurrently to two independent third-party clients.
-- [ ] **Defect: `--Telemetry:ConsoleTraces=true` prints nothing.** Found during the human
-  session and reproduced on a spare port: with `--Telemetry:ConsoleMetrics=true` on the
-  same command line the tool call exports its metrics (`mcpbridge.mcp.tool.calls`, tagged
-  and timed), while the trace exporter emits not one span. Already cleared: the option
-  binds (metrics from the same args prove it), the exporter is added when the flag is on,
-  `ActivitySourceName` and `MeterName` are the same constant and the meter works, the OTel
-  packages are all referenced, no `OTEL_*` override exists in the environment, and nothing
-  disposes the `ActivitySource` early. So either the spans are not created (no listener
-  matched) or they are created and never reach the processor. `docs/PRODUCTION-READINESS.md`
-  advertises this switch, so the doc is currently false.
+- [x] **Defect: `--Telemetry:ConsoleTraces=true` printed nothing** (fixed 2026-09-08).
+  **Cause:** ASP.NET opens an unsampled `Microsoft.AspNetCore.Hosting.HttpRequestIn` activity
+  around every request, and the SDK's default `ParentBased(AlwaysOn)` sampler drops any child
+  of an unsampled parent — so every `mcpbridge` span was created, marked not-recorded, and
+  discarded before any exporter saw it. Metrics were untouched because a metric has no parent
+  to inherit a verdict from, which is exactly why the two switches disagreed. **Fix:**
+  `Program.cs` states a `ParentBasedSampler` whose local-parent-not-sampled arm is AlwaysOn (a
+  hosting artefact does not veto our spans) while remote-parent-not-sampled stays AlwaysOff (an
+  upstream `-00` is a decision, and is obeyed). **Why the unit suites were green throughout:** a
+  test that supplies its own `ActivityListener` proves a span is *created*, never that anyone
+  *receives* it. `dotnet/tests/Platform.Server.Tests/TelemetryTests.cs` closes that class of gap
+  — an observer that samples `PropagationData` so it cannot mask the SDK's verdict, plus an
+  assertion that the advertised console switch actually prints. Mutation-checked: restoring the
+  default sampler fails both, and leaves the remote-opt-out test passing, which is the arm that
+  proves the fix is a distinction rather than "always record". Docs updated: ARCHITECTURE
+  ("The instruments live in the core"), PRODUCTION-READINESS, CAPABILITIES.
 - [x] **Correct what the docs promise current clients** (2026-09-08). Three claims the
   session disproved: `docs/USING-WITH-CLAUDE.md` told the reader that Claude Code gets the
   task path and "the real fill handed back", and that current clients get live blotter
