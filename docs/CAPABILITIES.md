@@ -219,8 +219,8 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 
 - Unknown tool → error result: `"unknown tool '<name>' — it may have been unregistered (app closed?)"`
 - Ambiguous call the gate could not resolve → `"multiple apps can handle '<name>': <candidates>. Call again with 'targetAppId' set to one of them."`
-- User declined the ambiguity pick → `"the user declined to choose an app to handle '<name>', so the call was not made."`
-- User declined a launch → `"the user declined to launch '<app>', so '<name>' was not run."` (`AnsweredBy` set)
+- Ambiguity pick refused → `"the choice of app for '<name>' was declined, so the call was not made. A client answers this way both when a person refuses and when it cannot put the question to them, and the two are indistinguishable on the wire. Call again with 'targetAppId' set to one of: <candidates>."` — never attributed to "the user", because a client that does not implement elicitation answers identically (measured: the Claude Code desktop app), and every refusal hands back a route that needs no human
+- Launch consent refused → `"launching '<app>' was declined, so '<name>' was not run."` plus the same caveat and two ways forward (open it yourself, or target a running app); `AnsweredBy` set
 - Named target that cannot handle the tool → `"no app '<target>' can handle tool '<name>'; candidates: …"`
 - Arguments failing the schema → `"arguments failed the tool's registered schema: <detail>"`
 - Result violating the registered `outputSchema` → `"the app '<app>' answered, but its response violates the tool's registered outputSchema: <detail>"` plus a warning log

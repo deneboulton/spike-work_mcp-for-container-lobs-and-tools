@@ -1702,12 +1702,28 @@ live e2e; implementation agents run unit suites only.
   now written as what the bridge **offers** versus what a named client, at a stated
   version and date, **takes** — because on this revision the client decides, and the honest
   frame is measurement rather than capability.
-- [ ] **Ask why Claude Code declines the pick.** The bridge sends SEP-1330's titled
-  single-select (`oneOf` of `{const, title}`), the newest of the elicitation schema shapes.
-  A client that does not implement it may refuse rather than render. Worth establishing,
-  because if that is the cause there is a real design choice: emit a plain string `enum`
-  with the ids, which every client can draw, and lose the human-readable per-option label.
-  Do not guess — instrument the request and check what the client refuses.
+- [x] **Why Claude Code declines the pick — answered, and it is not the schema**
+  (2026-09-08). The **desktop app does not implement elicitation at all**: it answers in
+  milliseconds with nothing rendered, a known gap tracked as
+  [claude-code#56243](https://github.com/anthropics/claude-code/issues/56243), while the
+  Claude Code **CLI** does render the same request (the capability landed there in 2.1.76).
+  Our request was checked against the vendored schema and is the form the spec tells
+  implementers to *prefer*: SEP-1330's titled single-select, with the labelled alternative
+  explicitly deprecated and the only simpler form a bare list of ids. **Decision: change
+  nothing about the shape.** Dropping the labels would lose "fx-sales (not running — will be
+  launched)" and would fix nothing, because a client that implements no elicitation renders
+  no schema. Not verified first-hand on the CLI: `claude -p` cannot authenticate as a
+  subprocess in this environment, so the CLI half rests on Anthropic's own issue tracker and
+  the MCP client-capability docs rather than a measurement here.
+- [x] **Stop reporting a refusal as the user's decision** (2026-09-08). Fallout from the
+  above, and the part that was ours. The protocol offers `accept`/`decline`/`cancel` with no
+  "I could not ask", so a client that cannot render the prompt refuses like a person who
+  said no — and the bridge was telling the caller "the user declined", which a human was
+  shown as fact when they had never been asked. Both refusal messages now state only what
+  the wire supports and carry a route that needs no human: the pick names its candidates and
+  the `targetAppId` retry, the launch refusal offers opening the app or targeting a running
+  one. Asserted in all four suites (`ToolCatalogElicitationTests`, and both eras of the
+  assembled-host tests) as `DoesNotContain("the user declined")` alongside the retry route.
 
 ### Phase 2 — the modern era served properly
 - [x] **`subscriptions/listen`** (2026-09-06, test-first: seven red tests over a raw

@@ -267,10 +267,15 @@ public sealed class McpInteractionTests
 
         var result = await client.CallToolAsync(Registrations.CreateOrderTool, OrderArgs());
 
-        // "The user said no" is a legitimate, final answer to a tool call — not a failure to be
-        // retried, and certainly not a reason to pick a desk on the user's behalf.
+        // A decline is a final answer to this call — not a failure to retry blindly, and never a
+        // reason to pick a desk on the user's behalf. What the bridge must NOT do is attribute it
+        // to the person: a client with no way to render the question answers `decline` too, and
+        // the wire cannot tell the two apart.
         Assert.True(result.IsError);
-        Assert.Contains("declined", McpHarness.TextOf(result), StringComparison.Ordinal);
+        var declineText = McpHarness.TextOf(result);
+        Assert.Contains("declined", declineText, StringComparison.Ordinal);
+        Assert.DoesNotContain("the user declined", declineText, StringComparison.Ordinal);
+        Assert.Contains("targetAppId", declineText, StringComparison.Ordinal);
         Assert.Equal(0, ran.Sales);
         Assert.Equal(0, ran.Trader);
     }

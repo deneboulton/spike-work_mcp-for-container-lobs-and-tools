@@ -144,6 +144,13 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   ```
   Run it 6–8 times: a real flake shows within a few. Worth doing over the whole suite before any
   change that touches the connection layer's pumps, queues or teardown.
+- **A build that dies mid-write leaves a zero-byte cache and every later build fails with a
+  stack trace that names neither.** Symptom: `MSB4018 ... DefineStaticWebAssets` and
+  `JsonException: The input does not contain any JSON tokens`, surviving `--no-incremental`
+  and `dotnet build-server shutdown`. Cause: an empty
+  `dotnet/src/Platform.Server/obj/Debug/net10.0/rpswa.dswa.cache.json`. Delete that file (or
+  the project's `obj/`) and build again. `find dotnet -name "*.json" -size 0` finds it in
+  one go; four rebuilds and a process hunt do not.
 - A running bridge **locks DLLs** — stop `Platform.Server` before any
   `dotnet build`.
 - `dotnet run --no-build` after only `dotnet test` runs a **stale** Server binary —

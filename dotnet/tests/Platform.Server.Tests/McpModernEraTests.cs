@@ -738,7 +738,12 @@ public sealed class McpModernEraTests
         // like any other answer, so the risk is the mirror image of the pick's: reading it as
         // "no answer yet" would ask again rather than stop.
         Assert.True(result.IsError);
-        Assert.Contains("declined", McpHarness.TextOf(result), StringComparison.Ordinal);
+        var declineText = McpHarness.TextOf(result);
+        Assert.Contains("declined", declineText, StringComparison.Ordinal);
+        // Same honesty rule as the session era, and it matters more here: the client measured
+        // declining this prompt without showing it to anyone is a modern one.
+        Assert.DoesNotContain("the user declined", declineText, StringComparison.Ordinal);
+        Assert.Contains("targetAppId", declineText, StringComparison.Ordinal);
         Assert.Equal(0, ran.Sales);
         Assert.Equal(0, ran.Trader);
     }

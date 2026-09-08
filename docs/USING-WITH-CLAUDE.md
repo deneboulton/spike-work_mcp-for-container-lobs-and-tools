@@ -56,8 +56,10 @@ than what is theoretically available:
 - It does **not** use the **task** path for orders, so an order comes back
   `PENDING_APPROVAL` and the fill is watched for in the blotter, exactly as on an older
   client.
-- It **declines** the pick-a-desk and consent-to-launch questions below instead of showing
-  them to you, so with Claude Code, name the desk yourself.
+- The **desktop app** answers the pick-a-desk and consent-to-launch questions below without
+  showing them to you, because it does not implement that part of MCP yet
+  ([known issue](https://github.com/anthropics/claude-code/issues/56243)); the Claude Code
+  **CLI** does show them. From the desktop app, name the desk yourself.
 
 None of that is the bridge withholding anything, and a different client on the same
 version may well take more. What no current client gets: the behind-the-scenes activity
@@ -205,9 +207,10 @@ off two extra tricks.
   If neither you nor Claude names a desk, what happens depends on the client. A client that
   shows MCP **elicitation** prompts — MCP Inspector does, on either MCP version — pops a
   small **pick dialog**: "fx-trader (running)" / "fx-sales (not running — will be
-  launched)", and the call proceeds with your choice. A client that declines the prompt
-  instead of showing it (**Claude Code does**, measured September 2026) reports that the
-  pick was declined and places no order, so name the desk. A client with no elicitation at
+  launched)", and the call proceeds with your choice. A client that answers the prompt
+  without showing it to you places no order and reports that the pick was refused — the
+  **Claude Code desktop app** does this, because it does not implement elicitation yet,
+  while the Claude Code **CLI** does show it. So from the desktop app, name the desk. A client with no elicitation at
   all gets an error listing the candidate desks and simply retries with `targetAppId` set.
 - **Launch-on-intent.** If the sales desk **isn't open**, the platform can *open it for
   you* when Claude targets it. On an elicitation-capable client you're **asked first**

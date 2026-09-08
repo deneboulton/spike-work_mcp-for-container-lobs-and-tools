@@ -604,7 +604,8 @@ revision itself names.
 #### Being asked instead of erroring: elicitation (pick a desk, consent to a launch)
 
 When your MCP client **renders** an **elicitation** prompt (MCP Inspector does; Claude Code
-2.1.260 declines it without showing it, measured 2026-09-08, so drive this with Inspector),
+the Claude Code **desktop app** does not implement elicitation and answers without showing
+you anything, so drive this from the Claude Code **CLI** or Inspector),
 two moments that would otherwise be an error or a silent action become questions — inside
 the same logical tool call, on **either era**: a 2026-07-28 client is asked by being handed
 `input_required` and retrying, and a 2025-11-25 session is asked by `elicitation/create`,
@@ -615,13 +616,16 @@ from one implementation.
    **no `targetAppId`**. Instead of the fail-fast error, Inspector pops a
    single-select — *"fx-trader (running)"* / *"fx-sales (not running — will be
    launched)"* — and the call proceeds with your pick exactly as if you had passed
-   `targetAppId`. Decline the dialog and the call returns a clean error ("the user
-   declined to choose an app…") without dispatching anything.
+   `targetAppId`. Refuse the dialog and the call returns a clean error ("the choice of app
+   for … was declined") **naming the candidates and the `targetAppId` retry**, without
+   dispatching anything. The message stops short of saying *the user* refused, deliberately:
+   a client that cannot render the prompt answers the same way, so the wire cannot tell a
+   person's "no" from a client's silence, and the retry route works either way.
 2. **Launch → a consent dialog.** In the kernel topology, target (or pick)
    `fx-sales` while it has no window. Before launching, the bridge asks —
    *"'fx-sales' isn't running. Launch it to handle 'create-fx-order'?"* Accept and
-   the launch-on-intent flow runs as usual (progress narration and all); decline
-   and you get "the user declined to launch 'fx-sales'…" and no window opens.
+   the launch-on-intent flow runs as usual (progress narration and all); refuse and you get
+   "launching 'fx-sales' was declined…", the two ways forward, and no window opens.
 
 The honest caveat: this is **capability-gated**, not required. A headless or
 minimal client that doesn't declare the `elicitation` capability takes the
