@@ -134,10 +134,18 @@ public sealed class ProviderResolver(
             .GroupBy(p => p.Tool.Name)
             .Select(g =>
             {
-                var providers = g.OrderBy(p => p.App.AppId).ToList();
+                // Ordinal for the same reason as the outer sort below: this order elects the
+                // primary (whose schema and title the merged tool advertises) and orders the
+                // targetAppId enum and the pick dialog, so it too must not move with the locale.
+                var providers = g.OrderBy(p => p.App.AppId, StringComparer.Ordinal).ToList();
                 return new ProviderGroup(g.Key, providers, LatentsFor(providers));
             })
-            .OrderBy(g => g.Name)
+            // Ordinal, not culture-aware: this order is the one a front end publishes (MCP asks
+            // that "Servers SHOULD return tools from `tools/list` in a deterministic order",
+            // spec/mcp/2026-07-28 changelog.mdx), and a collation that decides whether a hyphen
+            // sorts before a letter must not be able to reorder a client's cached tool list
+            // because the process started under a different locale.
+            .OrderBy(g => g.Name, StringComparer.Ordinal)
             .ToList();
     }
 

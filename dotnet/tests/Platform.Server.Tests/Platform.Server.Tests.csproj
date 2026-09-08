@@ -5,6 +5,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- MCP9005: the 2025-11-25-only surfaces this suite must still drive — logging/setLevel,
+         notifications/message, and the whole sampling round trip — are deprecated by SEP-2577
+         and warn on every use. The bridge still serves them to the sessions it still has, so a
+         conformance suite that could not call them would stop gating the half of the surface
+         most likely to break. The equivalent suppressions in Mcp.Server are per file or per
+         call site; here the deprecated calls are spread across whole test classes, and a test
+         project's job is to exercise the surface as it is rather than to model its own
+         boundaries. Tasks need no suppression: they are the official
+         io.modelcontextprotocol/tasks extension, not an experimental API. -->
+    <NoWarn>$(NoWarn);MCP9005</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

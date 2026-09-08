@@ -33,9 +33,11 @@ order, check an RFQ, or watch the blotter. Currency pairs look like `EURUSD` or
    `PENDING_APPROVAL` — that means a **human must approve on the desk**. Do not report a
    fill. Learn the *real* outcome (`FILLED` or `REJECTED`) before telling the user anything
    settled, one of two ways:
-   - If your client supports **MCP tasks**, task-augment the call: it returns a task, and
-     after the human approves you read the true terminal result from the task
-     (`tasks/get` → `tasks/result`) — the desk hands back the exact `FILLED`/`REJECTED`.
+   - If your client supports the **MCP tasks extension** (a 2026-07-28 client), task-augment
+     the call: it returns a task, and after the human approves `tasks/get` reports
+     `completed` with the true terminal result — the desk hands back the exact
+     `FILLED`/`REJECTED`. A client on the 2025-11-25 handshake cannot opt in and gets the
+     synchronous `PENDING_APPROVAL` instead.
    - Otherwise, follow the `resource_link` the result hands back (`fx://blotter`),
      subscribe or read it, and watch for the `ORD-…` row to settle.
    Either way, the human approval on the desk is the gate — you cannot approve for them.

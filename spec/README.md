@@ -17,13 +17,19 @@ would have become code.
 | --- | --- | --- | --- |
 | FDC3 | `v2.2.3` | 2026-07-26 | [finos/FDC3@v2.2.3](https://github.com/finos/FDC3/tree/v2.2.3) |
 | MCP | `2025-11-25` | 2026-07-28 | [modelcontextprotocol@c4c367f](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/c4c367f9f58296a7053f5c78a52fd02bfbb56a49) |
+| MCP | `2026-07-28` (tag) | 2026-09-06 | [modelcontextprotocol@5f5440b](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/5f5440bb26a62e2cf3440b92da5a667efa03b267) |
+
+Two MCP revisions are vendored because a migration is in progress: **2025-11-25 is the one
+implemented** (docs/SPEC-COVERAGE.md is the anchor) and **2026-07-28 is the current, final
+revision** being adopted (TASKS.md Stage 6). A diff between the two directories is the
+migration review.
 
 Each version directory carries a `MANIFEST.json` recording every file with its size and **git
 blob SHA**; every file was verified byte-for-byte against those SHAs at vendoring time (274 FDC3
-files, 27 MCP files). Re-verify at any time:
+files, 27 + 44 MCP files). Re-verify at any time:
 
 ```bash
-# swap the root for spec/mcp/2025-11-25 to check the other one
+# swap the root for spec/mcp/2025-11-25 or spec/mcp/2026-07-28 to check the others
 node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const root='spec/fdc3/v2.2.3';const m=JSON.parse(fs.readFileSync(p.join(root,'MANIFEST.json'),'utf8'));let bad=0;for(const f of m.files){const b=fs.readFileSync(p.join(root,f.path));const h=cp.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');if(h!==f.sha){bad++;console.log('MISMATCH',f.path)}}console.log('checked',m.files.length,'mismatches:',bad)"
 ```
 
@@ -51,6 +57,18 @@ node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const roo
 - **`mcp/2025-11-25/docs/specification/2025-11-25/`** — the normative prose, including the
   utilities pages (completion, logging, pagination, progress, tasks) and the two
   server-initiated flows this repo implements (sampling, elicitation).
+- **`mcp/2026-07-28/schema/2026-07-28/schema.ts`** and **`docs/specification/2026-07-28/`**
+  — the final current revision. Start at `changelog.mdx` (every delta with its SEP),
+  then `basic/versioning.mdx` (the dual-era compatibility matrix), `basic/patterns/mrtr.mdx`
+  (Multi Round-Trip Requests, which replace server-initiated elicitation/sampling),
+  `basic/patterns/subscriptions.mdx` (`subscriptions/listen`, which replaces
+  `resources/subscribe`), `server/utilities/caching.mdx` (`ttlMs`/`cacheScope`) and
+  `deprecated.mdx` (the registry: sampling and logging are Deprecated).
+- **`mcp/2026-07-28/docs/extensions/`** — where the revision moved tasks
+  (`tasks/overview.mdx`, `io.modelcontextprotocol/tasks`) and MCP Apps
+  (`apps/`, `io.modelcontextprotocol/ui`), plus the client support matrix. The per-type
+  JSON examples under upstream `schema/2026-07-28/examples/` are deliberately not vendored
+  (illustrative, not normative).
 
 ## The rule
 

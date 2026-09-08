@@ -57,7 +57,7 @@ the same rule the audience docs already follow.
 | Resource templates and the spec-fixed 100-value completion cap | `Mcp.Core` (`ResourceTemplateCatalog`) |
 | Asking the client's LLM (sampling) | seam in `Platform.Core`, implementation in `Mcp.Server` |
 | Asking a human (elicitation) | seam in `Platform.Core`, implementation in `Mcp.Server` |
-| MCP sessions, listChanged, the logging channel | `Mcp.Server` |
+| MCP sessions, `subscriptions/listen` streams, listChanged, the logging channel | `Mcp.Server` |
 | The readiness *contract* | `Platform.Hosting` (`IProtocolSurface`, `SurfaceReadiness`) |
 | The readiness *verdict*, `/readyz`, `/healthz` | `Platform.Server` |
 | FDC3 error literals (the closed 24-member union) | `Fdc3.Core` (`ResponseErrorDetail`) |
@@ -104,11 +104,11 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - `SchemaCheck.Validate` — the single JSON Schema evaluator (JsonSchema.Net) for both arguments in and structured results out; caps the detail at five violations. Two overloads: a `JsonElement` schema (parsed per call, for a schema an app registered) and an already-built `JsonSchema` with optional `EvaluationOptions`, for a fixed schema set whose documents `$ref` each other — that second form is how a front end validates against a *standard* vocabulary without a second evaluator or a second style of violation message. It names no protocol either way
 - `IInvocationDispatcher` + `ResolvedInvocation` — the delivery seam; `DirectInvocationDispatcher` (app-direct) and `KernelIngressDispatcher` (kernel, deadline + 500ms `OuterGrace`)
 - `ControlPlane` (`IControlPlane`) — registration/heartbeat/unregister/`task.complete`/`kernel.registry` handling, `bridge.hello` announcement, `bridge.resync` for unknown heartbeats, and the app-direct↔kernel trust rule
-- `ResourceCoordinator` (`IResourceCoordinator`) — MCP resource semantics over channels: subscriber sets per channel, `channel.listeners` publishing, `channel.data` caching, `channel.snapshot` reads with cache fallback, provider-loss reconciliation, `DropSession`
+- `ResourceCoordinator` (`IResourceCoordinator`) — MCP resource semantics over channels: subscriber sets per channel, `channel.listeners` publishing, `channel.data` caching, `channel.snapshot` reads with cache fallback, provider-loss reconciliation. Subscribers are keyed by an **opaque `subscriberKey`** — a front end's business what it names them, and `Mcp.Server` puts two kinds in the one set (a 2025-11-25 session id, a 2026-07-28 listen-stream key). `Subscribe`/`Unsubscribe`/`DropSubscriber` take that key and `SubscribersFor(uri)` hands it back, so one demand count and one `channel.listeners` 0→1/→0 lifecycle serve every audience: a producer's lifecycle is about whether anyone is listening, not how they said so
 - `DeferredInvocationRegistry` (`IDeferredInvocationRegistry`) — the `appId:deferralId` correlation table between a task-augmented invocation and its out-of-band `task.complete`
 - `SamplingCoordinator` (`ISamplingCoordinator`) — the app→bridge `sampling.createMessage` leg and its own deadline
 - `ISamplingBroker` / `SamplingSessionSelector` / `NullSamplingBroker` — the neutral seam for "ask the connected client's LLM", plus the pure recency+capability selection rule
-- `IInteractionGate` / `NullInteractionGate` — the neutral seam for "ask a human" (`PickCandidateAsync`, `ConfirmAsync`) with `Unsupported` as the degradation contract
+- `IInteractionGate` / `NullInteractionGate` — the neutral seam for "ask a human" (`PickCandidateAsync`, `ConfirmAsync`) with `Unsupported` as the degradation contract, plus the protocol-free `InteractionRequest` (key, prompt, optional candidates) and `InteractionRequiredException` — the third outcome, "not without another round trip", which the front end catches at its own handler boundary and converts into whatever its wire calls an input-required result. Core owns it because it unwinds through `ToolCatalog`, which must stay SDK-free
 - `BridgeOptions` (section `Bridge`) — `Transport`, `Topology`, `KernelAppId`, `HeartbeatIntervalMs`, `AppTtlMs`, `SweepIntervalMs`, `HelloIntervalMs`, `DefaultToolTimeoutMs`, `SnapshotTimeoutMs`, `SamplingTimeoutMs`, `DefaultSamplingMaxTokens`, `HubMaxFrameBytes`, `WebSocketKeepAliveMs`, `TaskApprovalTimeoutMs`, `TaskRetentionMs`, `ProgressThrottleMs`, `McpLogLevel`, `OpenFin*`
 - `BridgeDiagnostics` — the single `Meter`/`ActivitySource` named `OpenFin.McpBridge`, `DiagnosticTags`, `DiagnosticOutcomes`, `ResolutionOutcomes`, and the neutral instruments `mcpbridge.resolution.count`, `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active`, span `mcpbridge.dispatch`
 - Wire records: `CapabilityRegistration`, `ToolDefinition`/`ToolBinding`/`ToolAnnotations`/`IconDefinition`, `ResourceDefinition`, `ResourceTemplateDefinition`, `RegistrationAck`, `ToolResultEnvelope` (`platform.toolResult`), `DeferredResultEnvelope` (`platform.deferredResult`), `InvocationProgress`, `KernelIngressMessage`, `KernelRegistryMessage`, `SamplingCreateMessage`/`SamplingResultMessage`, `WsFrame`
@@ -184,7 +184,7 @@ referencing each other.
 **Does not own**
 
 - Aggregating verdicts into an HTTP status, and the not-ready reason prefix `"<surface name>: "` → `Platform.Server`'s `/readyz`
-- Any surface's readiness keys or their meaning → each surface (`mcpSessions`/`mcpLimits`, `fdc3Agents`/`fdc3Limits`)
+- Any surface's readiness keys or their meaning → each surface (`mcpSessions`/`mcpListenStreams`/`mcpLimits`, `fdc3Agents`/`fdc3Limits`)
 - The host's own neutral readiness inputs (draining, bus connectivity) → `Platform.Server`
 
 **Gaps and deviations**
@@ -205,7 +205,7 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 
 **Owns**
 
-- `ToolCatalog` (`IToolCatalog`) — `List()` projecting `ProviderGroup`s into `CatalogTool`s (single-provider passthrough, or a merged tool with an injected `targetAppId` enum, merged description and merged icons), and `CallAsync` running peel-target → resolve → elicit → dispatch → unwrap → validate-output
+- `ToolCatalog` (`IToolCatalog`) — `List()` projecting `ProviderGroup`s into `CatalogTool`s (single-provider passthrough, or a merged tool with an injected `targetAppId` enum, merged description and merged icons), and `CallAsync` running peel-target → resolve → elicit → dispatch → unwrap, under the caller's trace context when the request carried one → validate-output
 - `ToolCatalog.TargetAppIdArg` (`"targetAppId"`) — the constant that *is* MCP's way of naming a target
 - The deferred-result / MCP-tasks decision: a `platform.deferredResult` reply returns its `Immediate` value synchronously unless `taskAugmented` is true, in which case the call is held open on the deferral
 - Output-contract enforcement: a result violating the registered `outputSchema` becomes an error result, not a passthrough
@@ -213,7 +213,7 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 - `ResourceTemplateCatalog.MaxCompletionValues = 100` — a `const`, deliberately not an option; MCP fixes it (`schema.ts` `CompleteResult`: *"Must not exceed 100 items"*)
 - `InMemoryTaskStore` (`ITaskStore`) — `TaskState` (`Working`/`Completed`/`Failed`/`Cancelled`), `TaskRecord`, per-task cancellation tokens, and the retention sweep bounded by `Bridge:TaskRetentionMs`
 - `SessionLogRouter` + `BridgeLogLevel` + `BridgeLogRecord` — the eight RFC 5424 severities as a neutral ascending enum, per-session minimum level, and the `Admits(level, minimum)` filter
-- `McpDiagnostics` — `mcpbridge.mcp.sessions.active`, `mcpbridge.mcp.tool.calls`, `mcpbridge.mcp.tool.duration`, span `mcpbridge.mcp.tool_call`, all created on `BridgeDiagnostics.Meter`
+- `McpDiagnostics` — `mcpbridge.mcp.sessions.active`, `mcpbridge.mcp.tool.calls`, `mcpbridge.mcp.tool.duration`, span `mcpbridge.mcp.tool_call` (parented to a caller's `traceparent` when one is passed), all created on `BridgeDiagnostics.Meter`
 
 **Refuses, and how it says so**
 
@@ -225,7 +225,7 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 - Arguments failing the schema → `"arguments failed the tool's registered schema: <detail>"`
 - Result violating the registered `outputSchema` → `"the app '<app>' answered, but its response violates the tool's registered outputSchema: <detail>"` plus a warning log
 - Dispatch `TIMEOUT` → `"the app '<app>' did not answer within <n>s — it may be busy or awaiting user input"`; `DISCONNECTED` → `"the platform bus is currently disconnected; try again shortly"`; anything else → `"<CODE>: <message>"`
-- Task-augmented deferral with no decision inside `Bridge:TaskApprovalTimeoutMs` → error result `"… no decision arrived within <n>s, so the task did not complete."`; a genuine `tasks/cancel` rethrows `OperationCanceledException` so the executor records `Cancelled`, not `Failed`
+- Task-augmented deferral with no decision inside `Bridge:TaskApprovalTimeoutMs` → error result `"… no decision arrived within <n>s, so the task did not complete."`; a genuine `tasks/cancel` trips the handler's own token and rethrows `OperationCanceledException`, so the SDK's tasks filter settles the task `Cancelled`, not `Failed`
 - Template read matching no live template → `PlatformBusException(NO_HANDLER, "no live app provides a resource template matching <uri>")`
 - Completion for an unknown template or a variable with no completion topic → `CompletionOutcome.Empty` (not an error — the spec-correct "no suggestions")
 - Completion whose dispatch failed → logged warning, `CompletionOutcome.Empty` — a **silent** degradation by design, because completion is mid-typing UX
@@ -237,15 +237,17 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 
 - Which app answers, targeting rules, ambiguity detection, argument validation → `Platform.Core.ProviderResolver`
 - How a human is asked, and how a client's LLM is reached → `IInteractionGate` / `ISamplingBroker` implementations in `Mcp.Server`
-- Any SDK type — `CallToolResult`, `Tool`, `McpTask`, `LoggingLevel` → `Mcp.Server` (`McpSurfaceMap`, `McpTaskStoreAdapter`, `McpLogForwarder`)
-- Serving `tasks/get|result|list|cancel` — the store is driven through the SDK's `IMcpTaskStore` by `Mcp.Server`
+- Any SDK type — `CallToolResult`, `Tool`, `McpTaskInfo`, `LoggingLevel` → `Mcp.Server` (`McpSurfaceMap`, `McpTaskStoreAdapter`, `McpLogForwarder`)
+- Serving `tasks/get|update|cancel`, and the task lifecycle itself — both belong to the SDK's tasks extension, which reaches this store only through `Mcp.Server`'s `IMcpTaskStore` adapter
+- Which protocol revision a client is speaking, and every consequence of it → `Mcp.Server` (`McpSurfaceMap`); this assembly's projection is identical for both eras
 - Resolving `task.complete` frames into deferrals → `Platform.Core.ControlPlane`; the catalog only registers and awaits
 
 **Gaps and deviations**
 
-- The task store is in-memory: a bridge restart loses every pending task, and a client polling `tasks/get` gets "task not found". `ITaskStore` is the seam a durable store would replace
-- MCP's `input_required` task status is unused — the bridge never asks the client for more input mid-task; `McpTaskStatus.InputRequired` maps down to `Working`
-- `ListTasksAsync` has no pagination and ignores the cursor
+- The task store is in-memory: a bridge restart loses every pending task, and a client polling `tasks/get` for one gets a not-found. `ITaskStore` is the seam a durable store would replace
+- `TaskState` has **no `InputRequired` member**, deliberately: an outstanding question is an extension concept rather than a durable-result one, so the pending `inputRequests` set lives in `Mcp.Server.McpTaskStoreAdapter` and only the terminal states are Core's. A task with outstanding requests still reports `McpTaskStatus.InputRequired` to the client — the adapter decides that, not this assembly
+- `ITaskStore.Create` still takes a `sessionId`, which the MCP surface now passes as the empty string: SEP-2663 addresses a task by id alone. Retiring the parameter is deferred with the rest of the session-keyed code
+- `ITaskStore.List` is unused by the MCP surface — `tasks/list` does not exist in the tasks extension
 - URI-template matching is RFC 6570 **level 1 only** — a single `{variable}` per path segment; query, fragment and exploded variables are out of scope
 - The merged-tool surface advertises the *primary* provider's `outputSchema` while validating against the *answering* provider's, so same-named tools across desks must share an output contract or the advertised schema lies
 - `mcpbridge.tool` carries the caller-supplied tool name verbatim, including unknown ones — the same unbounded-cardinality gap as `mcpbridge.capability`
@@ -255,37 +257,48 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 ### Mcp.Server
 
 `dotnet/src/Mcp.Server` — the MCP front end as a server library: `AddMcpSurface()`, the fully dynamic
-MCP server, the `/mcp` streamable-HTTP endpoint, per-session lifecycle, and every place an official
-MCP SDK type is named. It sits above both cores because it is the only assembly allowed to see the
+MCP server, the `/mcp` streamable-HTTP endpoint, the per-session lifecycle, the `subscriptions/listen`
+streams that stand in for a session in the modern era, and every place an official MCP SDK type is named. It sits above both cores because it is the only assembly allowed to see the
 SDK; everything below states its needs through seams (`ISamplingBroker`, `IInteractionGate`,
-`ITaskStore`) that this library implements or adapts.
+`ITaskStore`) that this library implements or adapts. It is **dual-era**: `/mcp` serves 2025-11-25
+clients as sessions and 2026-07-28 clients statelessly per request
+(`HttpServerSessionMode.StatefulForInitializeClients`, SDK 2.2.0 + `ModelContextProtocol.Extensions.Tasks`),
+from one handler set. Every surface that only one era can reach is labelled in the source — `[MCP 2025-11-25]` for the session-only survivors, `[MCP 2026-07-28]` for the listen stream.
 
 **Owns**
 
-- `AddMcpSurface()` — registers `McpDiagnostics`, `IToolCatalog`, `IResourceTemplateCatalog`, `ITaskStore`, `McpTaskStoreAdapter`, `McpTaskExecutor`, `ISamplingBroker`, `McpSessionRegistry`, `BridgeNotifier`, `McpLogForwarder`, the SDK server, `McpSurfaceWorker` and the `IProtocolSurface`
-- `McpProtocolSurface` — maps `/mcp`; contributes `mcpSessions` and `mcpLimits` (`defaultToolTimeoutMs`, `snapshotTimeoutMs`, `samplingTimeoutMs`, `defaultSamplingMaxTokens`, `taskApprovalTimeoutMs`, `taskRetentionMs`, `progressThrottleMs`, `logLevel`, `maxCompletionValues (spec-fixed)`); **always returns `SurfaceReadiness.Ready`**
-- The dynamic handler set — `WithListToolsHandler`, `WithCallToolHandler`, `WithListResourcesHandler`, `WithListResourceTemplatesHandler`, `WithReadResourceHandler`, `WithCompleteHandler`, `WithSubscribeToResourcesHandler`, `WithUnsubscribeFromResourcesHandler`, `WithSetLoggingLevelHandler` — every one reads the live registry rather than attribute-discovered static tools
-- Declared server capabilities: `Tools { ListChanged = true }`, `Resources { Subscribe = true, ListChanged = true }`, `Completions`, `Logging`, plus tasks (advertised by the SDK once `McpServerOptions.TaskStore` is set)
-- `McpSurfaceMap` — the only mapping of our wire records onto SDK types (`IconDefinition` → `Icon` with the single size descriptor promoted to a one-element list; `ToolAnnotations` → SDK `ToolAnnotations`)
+- `AddMcpSurface()` — registers `McpDiagnostics`, `IToolCatalog`, `IResourceTemplateCatalog`, `ITaskStore`, `McpTaskStoreAdapter`, `ISamplingBroker`, `McpSessionRegistry`, `McpListenStreams`, `BridgeNotifier`, `McpLogForwarder`, the SDK server, `McpSurfaceWorker` and the `IProtocolSurface`
+- `McpProtocolSurface` — maps `/mcp`; contributes `mcpSessions` (real sessions only — a stateless modern client is never counted), `mcpListenStreams` (the modern era's own long-lived thing, counted beside it; a 2026-07-28 client that only calls tools is in neither) and `mcpLimits` (`defaultToolTimeoutMs`, `snapshotTimeoutMs`, `samplingTimeoutMs`, `defaultSamplingMaxTokens`, `taskApprovalTimeoutMs`, `taskRetentionMs`, `taskPollIntervalMs`, `progressThrottleMs`, `logLevel`, `maxCompletionValues (spec-fixed)`); **always returns `SurfaceReadiness.Ready`**
+- The dynamic handler set — `WithListToolsHandler`, `WithCallToolHandler`, `WithListResourcesHandler`, `WithListResourceTemplatesHandler`, `WithReadResourceHandler`, `WithCompleteHandler`, `WithSubscribeToResourcesHandler`, `WithUnsubscribeFromResourcesHandler`, `WithSetLoggingLevelHandler`, `WithSubscriptionsListenHandler` — every one reads the live registry rather than attribute-discovered static tools; `WithSubscribeToResourcesHandler`/`WithUnsubscribeFromResourcesHandler`/`WithSetLoggingLevelHandler` are `[MCP 2025-11-25]` and `WithSubscriptionsListenHandler` is `[MCP 2026-07-28]`
+- `RunSessionHandler` — runs once per session for `initialize` clients and **once per request** for 2026-07-28 clients; a per-request run has no `SessionId` and returns early, so no phantom session enters `McpSessionRegistry`, `McpLogForwarder` or `IResourceCoordinator`
+- Declared server capabilities: `Tools { ListChanged = true }`, `Resources { Subscribe = true, ListChanged = true }`, `Completions`, `Logging`, plus the tasks extension (advertised by the SDK's `WithTasks(store)`)
+- `McpSurfaceMap` — the only mapping of our wire records onto SDK types (`IconDefinition` → `Icon` with the single size descriptor promoted to a one-element list; `ToolAnnotations` → SDK `ToolAnnotations`) **and the only place "which era is this client?" is answered**: `IsModern` (over `McpServer.NegotiatedProtocolVersion`), `ToStructuredContent` (objects only for a session, any JSON value from 2026-07-28 per SEP-2106), `DeclaresTasksExtension` (per-request `_meta` opt-in), `TraceContextOf` (W3C `traceparent`/`tracestate` from `_meta`, malformed = absent, parenting the tool-call span), `LiveSurfaceTtl` (`ttlMs: 0` on every cacheable result)
 - `McpSessionRegistry` — live `McpServer`s with a monotonic connect sequence, so "most recently connected" is answerable
-- `McpSamplingBroker` (`ISamplingBroker`) — capability-gated session selection + `McpServer.SampleAsync`; the `maxTokens` fallback to `Bridge:DefaultSamplingMaxTokens`
-- `McpElicitationGate` (`IInteractionGate`) — SEP-1330 `TitledSingleSelectEnumSchema` for the ambiguity pick, an empty schema for a confirmation
-- `McpTaskExecutor` — the manual task lifecycle the SDK's automatic path cannot serve for a dynamic tool surface: create → return `CreateTaskResult` now → run in the background → `StoreResult`
-- `McpTaskStoreAdapter` (`IMcpTaskStore`) — the only place SDK task types meet the Core store; `CapTtl` caps a client-requested TTL at `Bridge:TaskRetentionMs`
-- `BridgeNotifier` — registry/launch-directory changes → `tools/list_changed` + `resources/list_changed`; channel data → `notifications/resources/updated` for subscribed sessions only
+- `McpListenStreams` / `McpListenStream` / `McpListenHandler` (`McpListenStreams.cs`) — `[MCP 2026-07-28]` the open `subscriptions/listen` streams and the one way to send on them. Per stream: a minted subscriber key (never the request id, which two clients may both use as `1`), the request's `RequestId` as the subscription id, the per-request `McpServer` that is the address, the **granted** filter, and an acknowledgement gate every other send awaits. The handler grants `toolsListChanged`/`resourcesListChanged` when asked plus the `resourceSubscriptions` a live app actually provides, subscribes those in `IResourceCoordinator` under the stream key, writes `notifications/subscriptions/acknowledged` first, holds the request open until the client closes it or the host stops, and on the way out removes the stream and calls `DropSubscriber`. Every frame — the ack, each notification, and the shutdown response — carries `_meta[io.modelcontextprotocol/subscriptionId]`. `WithSubscriptionsListenHandler` is a **full replacement** for the SDK's built-in, deliberately: the SDK's resource subscriptions are an unimplemented TODO in 2.2.0, its list-change routing is keyed to a per-request server instance only a custom handler reaches, and it drops the `listChanged` capability flags for modern clients
+- `McpSamplingBroker` (`ISamplingBroker`) — `[MCP 2025-11-25]`, file-scoped MCP9005 suppression: capability-gated session selection + `McpServer.SampleAsync`; the `maxTokens` fallback to `Bridge:DefaultSamplingMaxTokens`
+- `McpElicitationGate` (`IInteractionGate`) — the MRTR mapping (SEP-2322) for one `tools/call`: answers from the retry's `inputResponses`, else throws Core's `InteractionRequiredException`, which the call handler converts with `InputRequest.ForElicitation(...)`. SEP-1330 `TitledSingleSelectEnumSchema` for the ambiguity pick, an empty schema for a confirmation. Gate condition is `IsMrtrSupported && ClientCanElicit`, the capability read from `McpServer.ClientCapabilities` for a session and from `_meta`'s `io.modelcontextprotocol/clientCapabilities` for a modern request. Carries prior rounds' answers as plain-JSON `requestState` and answers from the union
+- `McpTaskStoreAdapter` (`IMcpTaskStore`) — the only place SDK task types meet the Core store: `CreateTaskAsync`/`GetTaskAsync`/`SetCompletedAsync`/`SetFailedAsync`/`SetCancelledAsync`/`SetInputRequestsAsync`/`ResolveInputRequestsAsync` + `InputResponseReceived`; `TaskRecord` → `McpTaskInfo`; advertises `Bridge:TaskRetentionMs` as the task's `ttlMs`; holds the extension's pending `inputRequests`, which Core's `TaskState` has no member for. The task **lifecycle** is not owned here — `WithTasks(store)` installs the SDK's alternate-result call-tool filter, which augments even this dynamic handler
+- `BridgeNotifier` — one event, **two audiences**: registry/launch-directory changes → `tools/list_changed` + `resources/list_changed` unsolicited to every session, and to each listen stream only the kinds that stream was granted; channel data → `notifications/resources/updated` to whichever subscribers `IResourceCoordinator.SubscribersFor(uri)` names, resolved to a session or a stream by which registry holds the key (a key in neither is a subscriber that has already gone)
 - `McpLogForwarder` — the SDK adapter over `SessionLogRouter`; logger names `bridge.registry`, `bridge.tools`, `bridge.resources`, `bridge.launch`, `bridge.session`
 - `McpProgressRelay` — two independent lenses on `InvocationProgress`: `notifications/progress` (only with a client `progressToken`, throttled by `Bridge:ProgressThrottleMs`) and the log channel (always)
 - `McpSurfaceWorker` — attaches the notifier and log forwarder in its synchronous prelude (before the bus starts), then owns the task-retention sweep
 
 **Refuses, and how it says so**
 
-- A client that did not declare the elicitation capability → both gate methods return `Unsupported` **without touching the wire**, and the catalog silently takes its non-interactive path (fail-fast on ambiguity, automatic launch)
-- Elicitation `accept` with a missing/blank/non-string pick field → treated as `Declined`; `decline` and `cancel` are both "do not proceed"
-- No connected session declared the `sampling` capability → `SamplingOutcome.NoCapableClient` (a result, never a throw), which the coordinator turns into `NO_HANDLER`
+- A client that did not declare the elicitation capability, in either era → both gate methods return `Unsupported` **without touching the wire** (no round trip is spent), and the catalog silently takes its non-interactive path (fail-fast on ambiguity, automatic launch). `IsMrtrSupported` alone is not enough: it says the client will retry, not that it can ask a human
+- Elicitation `accept` with a missing/blank/non-string pick field → treated as `Declined`; `decline` and `cancel` are both "do not proceed". A picked id is never trusted from `requestState` — it is re-resolved against live candidates, so a stale or invented target fails resolution rather than routing. A malformed `requestState` blob is read as "no prior answers" rather than failing the call
+- `resources/subscribe` / `resources/unsubscribe` / `logging/setLevel` from a **2026-07-28 client** → refused by the SDK *before* the bridge's handler runs: HTTP 404 carrying JSON-RPC `-32601`, `"Method 'resources/subscribe' is not available on protocol version '2026-07-28'"`. The bridge never learns the client asked, so the providing desk is never told it has a listener. The modern route to the same thing is naming the URI in a `subscriptions/listen` filter
+- A `subscriptions/listen` filter asking for `promptsListChanged` → the key is **omitted from the acknowledgement**, never granted and never sent: this server has no prompts to change. Same for any kind the bridge has no source for — the stream opens regardless, and the acknowledgement is where a client discovers the difference
+- A `resourceSubscriptions` URI no live app provides → that URI alone is **left out of the acknowledgement**; the coordinator's `NO_HANDLER` is logged at Information and swallowed, the honoured URIs stay subscribed, and the stream opens. A client that asked for two and was granted one is subscribed to one, not to nothing
+- A notification of a kind a stream did **not** ask for → never sent, in either direction: "The server **MUST NOT** send notification types the client has not explicitly requested". A stream that asked only for `resourceSubscriptions` receives no `*_list_changed` at all
+- A frame that would race ahead of the acknowledgement → **parked, not dropped**: every send awaits the stream's `Acknowledged` gate, so an update landing between `Subscribe` and the ack still arrives, and arrives second
+- A listen stream whose client vanishes → cancellation ends the hold, the stream is removed and `DropSubscriber` releases every resource it held (→0 stops the desk's producer). No unsubscribe is ever sent by a dying agent, so this is the normal end of a stream, not the exceptional one. The graceful-closure response has nobody to write to and is dropped by the SDK
+- No connected **session** declared the `sampling` capability → `SamplingOutcome.NoCapableClient` (a result, never a throw), which the coordinator turns into `NO_HANDLER`. A modern client is never a candidate, so a desktop with only modern clients attached always gets this answer
+- A `tools/call` from a client that did not declare the tasks extension on that request → the ordinary synchronous result; the bridge never returns an unsolicited task handle, though SEP-2663 permits it
 - `resources/read`, `resources/subscribe` failing in the core → re-thrown as `McpException($"{code}: {message}")`
 - A `completion/complete` whose `ref` is not a `ResourceTemplateReference`, or that carries no argument → an empty `CompleteResult` (there are no promptable completions)
-- Structured content that is not a JSON **object** → `StructuredContent` is left null and the value reaches the agent only through the text block; strict clients reject non-object structured content
-- `tasks/get|result|cancel` for an unknown task → `McpException("task not found: '<id>'")`; `GetTaskResultAsync` for a task with no stored result returns the JSON literal `null`
+- Structured content that is not a JSON **object**, answering a **2025-11-25 session** → `StructuredContent` is left null and the value reaches the agent only through the text block; that revision types the field as an object and strict clients reject anything else. A 2026-07-28 request gets it through unchanged (SEP-2106)
+- `tasks/get`/`tasks/cancel` for an unknown task → the SDK's own not-found answer against our store (`GetTaskAsync` returns null); `SetCancelledAsync` reports `false` for a task that does not exist or is already terminal, read **before** the transition rather than from the record it produces
 - A notification to a dead or stalled session → **fire-and-forget, swallowed**: `BridgeNotifier` logs a warning, `McpLogForwarder` and `McpProgressRelay` log at Debug. Nothing is ever queued for a gone client
 - A progress frame inside the throttle window → **dropped, never queued**; progress is advisory and monotonic because the upstream owns the counter
 - A log record below the session's level → not sent (the filter is `SessionLogRouter`'s)
@@ -293,6 +306,9 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 **Does not own**
 
 - Per-envelope hot-path narration — the MCP logging channel covers **lifecycle only**, by design; a line per bus message would swamp both wire and client
+- **The task lifecycle** — creating the task, returning the handle, running the call in the background under a cancellable token, settling the store → the SDK's tasks extension, installed by `WithTasks(store)`. This library owns only the store adapter and the per-request opt-in read
+- **The SSE framing, cancellation signal and response-stream routing of a listen stream** → the SDK's HTTP transport. This library owns what the stream *carries* — the grant, the ordering, the tag, the demand — and holds the request open; the transport owns the socket and turns the client's close into the cancellation token the handler waits on
+- **Protocol-version negotiation and era selection** → the SDK's transport. This library reads the outcome (`NegotiatedProtocolVersion`, `SessionId`, per-request `_meta`); it never decides it
 - The `sampling.createMessage` bus leg and its deadline → `Platform.Core.SamplingCoordinator`
 - Resolving deferrals from `task.complete` → `Platform.Core.ControlPlane`
 - `IResourceCoordinator`, `IProviderResolver`, `IInvocationDispatcher`, `IControlPlane` instances → registered by the host; this library only resolves them
@@ -300,13 +316,17 @@ SDK; everything below states its needs through seams (`ISamplingBroker`, `IInter
 
 **Gaps and deviations**
 
-- Sampling is **text-only**: `CreateMessageRequestParams.Tools`/`ToolChoice` exist in SDK 1.4.1 and are deliberately never populated (SEP-1577 gap)
-- Elicitation, sampling and tasks are all reshaped by the MCP 2026-07-28 RC (SEP-2322 MRTR, SEP-2663); each is behind exactly one class so migration is a leaf change
+- Sampling is **text-only**: `CreateMessageRequestParams.Tools`/`ToolChoice` exist in the SDK and are deliberately never populated (SEP-1577 gap)
+- **A 2026-07-28 client is told nothing it did not ask to be told.** There is no unsolicited channel to a stateless request, so list changes and resource updates reach a modern client only while it holds a `subscriptions/listen` stream, and only for the kinds in its filter. A client that opens no stream sees changes by refetching (`ttlMs: 0` says it may). This is the revision's design rather than a shortfall here, but it is the behavioural difference an operator is most likely to trip over
+- **A 2026-07-28 client gets no log channel, by decision** — `logging/setLevel` is removed by that revision, and the per-request `io.modelcontextprotocol/logLevel` lens is deliberately not built because it belongs to the Deprecated Logging feature ("New implementations **SHOULD NOT** adopt it", `server/utilities/logging.mdx`); the bridge's metrics and spans are the migration path, and a `traceparent` in `_meta` joins the caller's trace. Decision note: ARCHITECTURE "Progress narration and the MCP logging channel"
+- **`baggage` in `_meta` is not read** — `traceparent`/`tracestate` are (`McpSurfaceMap.TraceContextOf` parents the tool-call span, SEP-414); W3C Baggage has no consumer in the bridge, so it is passed over rather than parsed and dropped
+- **`ITaskStore.Create` receives an empty session id.** SEP-2663 addresses a task by id alone and `IMcpTaskStore` has no session parameter, so the adapter writes `""` rather than inventing one. Retiring the Core parameter is a phase 3 tidy-up, deliberately deferred with the rest of the session-keyed code
+- **A task-augmented call that also needs the human does not work, and the SDK is where it stops.** The extension surfaces `inputRequests` on `tasks/get` and takes answers via `tasks/update`, and `McpTaskStoreAdapter` implements that contract (`SetInputRequestsAsync`, `ResolveInputRequestsAsync`, `InputResponseReceived`, `McpTaskStatus.InputRequired` outranking `Working`) — but SDK 2.2.0 does not compose the two: the client gets a task handle that fails at once, before any desk is raised, with error `-32600`, `"MRTR and tasks cannot be composed via [McpServerTool] yet"` (measured in a live kernel-topology run and pinned by `McpModernEraTests.A_task_augmented_call_that_would_need_the_human_is_refused_by_the_SDK_rather_than_hung`). The practical consequence is topology-shaped: in the **kernel** topology `create-fx-order` always has two candidates, so an unnamed target is an ambiguity and every task call there must pass `targetAppId`. Our half of the contract stays implemented-and-unproven until the SDK lifts the restriction
+- Sampling has **no 2026-07-28 form at all**, and this is a bound rather than a backlog item: a desk-initiated ask has no client request to ride, and a stateless client is never a selectable session. It ends when the last session-holding client does
 - The MCP surface can never report not-ready: zero connected sessions is its normal state, and an empty registry is an honest empty `tools/list`
-- The SDK's own task augmentation is bypassed entirely — it keys on `RequestContext.MatchedPrimitive`, which a fully dynamic surface never has
 - `McpProgressRelay` narrows our `double` progress to the SDK's `float` (lossless in practice, since the counter is a small monotonic integer)
 
-**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it (the SDK-facing classes have no unit suite); `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpLimits` contribution.
+**Proven by** — `dotnet/tests/Mcp.Core.Tests` for the projection behaviour behind it; `dotnet/tests/Platform.Server.Tests/Mcp*Tests.cs` for the SDK-facing classes, driven by the SDK's own `McpClient` over streamable HTTP against the assembled host with a fake app seated on the in-process bus (tools, validation, resources and subscriptions, templates and completions, logging, elicitation, tasks, sampling). **Both eras are gated:** `McpHarness.ConnectClientAsync` pins `ProtocolVersion = "2025-11-25"` for `McpToolTests`/`McpResourceTests`/`McpInteractionTests`, and `McpHarness.ConnectModernClientAsync` leaves it null for `McpModernEraTests`, which asserts every behaviour meant to be identical a second time against the same composition root (99 tests in the project, none skipped). The listen stream has no SDK client API, so its seven tests — acknowledgement contents, resource updates and the desk's demand, kinds never asked for, an unknown URI, sessions and streams sharing one count, the `listChanged` flags surviving for a modern client, and graceful closure on shutdown — drive the raw-wire `ListenStream` in `McpHarness.cs`. `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs` for the `mcpSessions`/`mcpListenStreams`/`mcpLimits` contribution.
 
 ### Fdc3.Core
 

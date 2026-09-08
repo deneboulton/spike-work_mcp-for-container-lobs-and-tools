@@ -28,6 +28,39 @@ public enum ConfirmResult
     Unsupported,
 }
 
+/// <summary>
+/// A neutral description of the one thing the gate needs a human to answer. It is the
+/// payload of <see cref="InteractionRequiredException"/>, and it is deliberately
+/// protocol-free: <see cref="Key"/> is a stable server-assigned identifier the answer
+/// comes back under, <see cref="Prompt"/> is what the human reads, and
+/// <see cref="Candidates"/> is null for a yes/no confirmation and non-empty for a pick.
+/// A front end turns this into whatever its own wire calls "ask the user".
+/// </summary>
+public sealed record InteractionRequest(string Key, string Prompt, IReadOnlyList<InteractionCandidate>? Candidates);
+
+/// <summary>
+/// Thrown by a gate that cannot answer within the current call and needs the caller to
+/// come back with the answer. This is the neutral shape of a *stateless* human round trip:
+/// the front end abandons this attempt, asks the user, and the client re-issues the same
+/// call carrying the answer, at which point the gate answers from it without asking again.
+///
+/// <para>It is an exception rather than a third <c>PickResult</c> because there is no
+/// result to return: the call genuinely has no answer yet, and every frame between the
+/// gate and the front end has to unwind. <see cref="IInteractionGate"/>'s contract is
+/// therefore three-valued in practice — answered, unsupported, or "not without another
+/// round trip" — and only the front end knows how to perform that round trip.</para>
+///
+/// <para>Core defines it (rather than the MCP surface) because it travels up through
+/// protocol-neutral code — <c>ToolCatalog</c> is the frame it unwinds through — and Core
+/// must stay free of any MCP SDK type. The MCP surface catches it at the handler boundary
+/// and converts it to that protocol's own input-required result.</para>
+/// </summary>
+public sealed class InteractionRequiredException(InteractionRequest request)
+    : Exception($"input required from the user: {request.Key}")
+{
+    public InteractionRequest Request { get; } = request;
+}
+
 /// <summary>Result of <see cref="IInteractionGate.PickCandidateAsync"/>.</summary>
 public sealed record CandidatePick(PickResult Result, string? PickedId)
 {
@@ -37,9 +70,10 @@ public sealed record CandidatePick(PickResult Result, string? PickedId)
 }
 
 /// <summary>
-/// The seam through which the bridge asks a *human* to resolve something mid-call —
-/// today, MCP elicitation (2025-11-25, SEP-1330 single-select shapes). It exists as an
-/// interface in Core for two reasons that together make it mandatory:
+/// The seam through which the bridge asks a *human* to resolve something mid-call — today,
+/// MCP elicitation carried as a Multi Round-Trip Request (SEP-2322, SEP-1330 single-select
+/// shapes). It exists as an interface in Core for two reasons that together make it
+/// mandatory:
 ///
 /// <para><b>Core must not see the MCP SDK.</b> Elicitation is a client-facing wire
 /// concern; the SDK mapping (schema construction, capability check, ElicitAsync) lives
@@ -48,12 +82,13 @@ public sealed record CandidatePick(PickResult Result, string? PickedId)
 /// candidates", "confirm this launch" — in neutral terms and never knows how the answer
 /// was obtained.</para>
 ///
-/// <para><b>The 2026-07-28 RC replaces the wire shape.</b> Server-initiated elicitation
-/// becomes a stateless Multi Round-Trip Request (SEP-2322): the server returns an
-/// InputRequired result and the client re-issues the call, rather than the server
-/// calling the client. Keeping the need behind this one interface means that migration
-/// swaps only the Server-side implementation — ToolCatalog's decision logic (when to
-/// disambiguate, when to ask before launching) is untouched.</para>
+/// <para><b>One shape for both revisions.</b> Under SEP-2322 the server returns an
+/// input-required result and the client re-issues the call carrying the answer, rather
+/// than the server calling the client mid-request. Both methods below therefore have a
+/// third outcome — <see cref="InteractionRequiredException"/>, "not without another round
+/// trip" — which only the front end can perform. Keeping the need behind this one
+/// interface is what kept ToolCatalog's decision logic (when to disambiguate, when to ask
+/// before launching) untouched across that migration.</para>
 ///
 /// <para><b>Capability-gated, cheap to no-op.</b> A client that did not declare the
 /// elicitation capability must see exactly the historical behaviour — fail-fast with

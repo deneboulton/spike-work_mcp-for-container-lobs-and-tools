@@ -83,7 +83,12 @@ public interface IToolCatalog
     /// trails <paramref name="ct"/> with a default so every non-task call site — and every
     /// existing test — is unchanged, itself the regression lock on today's path.
     /// </summary>
-    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false);
+    /// <param name="trace">
+    /// The caller's trace context when its request carried one (W3C <c>traceparent</c> in
+    /// MCP's <c>_meta</c>), so the bridge's tool-call span continues the agent's trace;
+    /// default when the request carried none.
+    /// </param>
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default);
 }
 
 public sealed class ToolCatalog(
@@ -163,9 +168,13 @@ public sealed class ToolCatalog(
     /// its several exits — <see cref="ToolCallOutcome.IsError"/> already carries the verdict, so
     /// there is exactly one place that needs to read it.
     /// </summary>
-    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false)
+    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default)
     {
-        using var activity = diagnostics?.StartActivity(McpDiagnostics.ToolCallActivityName, ActivityKind.Server);
+        // ActivityKind.Server, parented to the caller's context when it sent one: from the
+        // agent's point of view the bridge is the server that took its request, and its trace
+        // should read that way — one trace from the agent, through this span, down to the
+        // dispatch span the bus leg records, rather than a fresh root at the bridge's door.
+        using var activity = diagnostics?.StartActivity(McpDiagnostics.ToolCallActivityName, ActivityKind.Server, trace);
         activity?.SetTag(DiagnosticTags.Tool, name);
         var started = Stopwatch.GetTimestamp();
         var outcome = DiagnosticOutcomes.Error;

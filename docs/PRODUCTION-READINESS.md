@@ -142,7 +142,7 @@ response frame for them, so answering would be the invention.
 - **Demo-grade:** `CapabilityRegistry`, `InMemoryTaskStore`, `DeferredInvocationRegistry`, the FDC3
   `AgentSessionRegistry`, and the fan-out/forward correlation are all in-process. A bridge restart
   loses pending tasks, deferrals, and connected-agent state (apps re-register on reconnect;
-  MCP tasks surface a documented "task not found").
+  a `tasks/get` for a lost task is a documented not-found).
 - **Production:** back the `ITaskStore` / deferral / registry seams with durable stores if pending
   work must survive a restart. Note what a restart is *not*, as of batch 4b: an unannounced
   disappearance. Host shutdown drains every agent concurrently and closes each socket with
@@ -296,9 +296,13 @@ OpenTelemetry package appears below the composition root. Published today:
 Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
 `mcpbridge.fdc3.fanout`, `mcpbridge.fdc3.raise.forward`.
 
-- **Demo-grade — the trace stops at the .NET boundary.** Spans cover agent socket → bridge →
-  dispatcher → bus send, and no further (the resolver is counted, not spanned — it is a
-  synchronous routing decision, not a hop that can spend a budget). **Our bus envelopes and the FDC3 bridging
+- **The trace joins the caller's on the way in, and stops at the .NET boundary on the way
+  out.** An MCP client that sends a W3C `traceparent` in its call's `_meta` (SEP-414) gets the
+  bridge's `mcpbridge.mcp.tool_call` span as a child of its own, so an agent's trace continues
+  through the bridge rather than restarting at its door. Spans then cover bridge → dispatcher →
+  bus send (and, on the FDC3 side, agent socket → bridge → dispatcher → bus send), and no
+  further (the resolver is counted, not spanned — it is a synchronous routing decision, not a
+  hop that can spend a budget). **Our bus envelopes and the FDC3 bridging
   frames carry no `traceparent`,** so the container legs (kernel → router → app) are absent from
   the span tree and are correlated only by invocation id in the logs. A raise that is slow
   *inside the container* therefore shows up as one long `mcpbridge.dispatch` span with no

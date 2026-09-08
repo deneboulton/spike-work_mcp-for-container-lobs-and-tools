@@ -41,7 +41,7 @@ public class ResourceCoordinatorTests
         coordinator.Subscribe("fx://blotter", "session-1");
         coordinator.Subscribe("fx://blotter", "session-2");
         coordinator.Unsubscribe("fx://blotter", "session-1");
-        coordinator.DropSession("session-2"); // session died without unsubscribing
+        coordinator.DropSubscriber("session-2"); // session died without unsubscribing
 
         await Eventually(() => { lock (counts) return counts.Count == 4; });
         Assert.Equal([1, 2, 1, 0], counts);
@@ -132,7 +132,7 @@ public class ResourceCoordinatorTests
         // the surface, but the MCP client's subscription must stay armed…
         registry.Unregister("fx-trader", registration.InstanceId);
         await Eventually(() => { lock (updated) return updated.Contains("fx://blotter"); }); // provider-loss nudge
-        Assert.Contains("session-1", coordinator.SessionsFor("fx://blotter"));
+        Assert.Contains("session-1", coordinator.SubscribersFor("fx://blotter"));
 
         // …reads while it's away fail with a clear "offline, will resume" error…
         var ex = await Assert.ThrowsAsync<PlatformBusException>(
@@ -166,12 +166,12 @@ public class ResourceCoordinatorTests
         coordinator.Subscribe("fx://blotter", "session-1");
 
         registry.Unregister("fx-trader", registration.InstanceId);
-        Assert.Contains("session-1", coordinator.SessionsFor("fx://blotter")); // still armed
+        Assert.Contains("session-1", coordinator.SubscribersFor("fx://blotter")); // still armed
 
         // Unsubscribing while the provider is away must still work — and now the
         // orphaned channel is cleaned up entirely.
         coordinator.Unsubscribe("fx://blotter", "session-1");
-        Assert.Empty(coordinator.SessionsFor("fx://blotter"));
+        Assert.Empty(coordinator.SubscribersFor("fx://blotter"));
     }
 
     [Fact]

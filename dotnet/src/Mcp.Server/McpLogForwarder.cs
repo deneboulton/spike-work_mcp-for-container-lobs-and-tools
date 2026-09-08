@@ -4,6 +4,20 @@ using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
 using Platform.Core.Registry;
 
+// [MCP 2025-11-25] The whole logging channel this file implements is deprecated in the next
+// revision: "The Logging feature is deprecated as of specification version 2026-07-28 and may
+// be removed in a future version. See SEP-2577" (the SDK's own MCP9005 text), and
+// `logging/setLevel` is gone — "Log level is now set per-request via
+// `io.modelcontextprotocol/logLevel` in `_meta`" (spec/mcp/2026-07-28 changelog.mdx). It is
+// still the right thing to serve to the sessions this bridge still has, and the SDK still
+// serves it to them, so the diagnostic is suppressed for this file only — deliberately not
+// solution-wide, so it names exactly the code it excuses and cannot hide the next
+// deprecation. No modern-era lens replaces this file: the revision that removed the
+// session-level API deprecated the whole feature, and the bridge's answer for a stateless
+// client is its OpenTelemetry metrics and spans (ARCHITECTURE "Progress narration and the MCP
+// logging channel"). This file ends with the sessions it serves.
+#pragma warning disable MCP9005
+
 namespace Mcp.Server;
 
 /// <summary>

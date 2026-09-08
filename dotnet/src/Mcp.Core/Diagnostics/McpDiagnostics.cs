@@ -64,7 +64,17 @@ public sealed class McpDiagnostics(BridgeDiagnostics platform)
         ToolCallDuration.Record(elapsedMs, toolTag, outcomeTag);
     }
 
-    /// <summary>Start a span on the bridge's shared source. Null when nothing is listening.</summary>
-    public Activity? StartActivity(string name, ActivityKind kind = ActivityKind.Internal) =>
-        _source.StartActivity(name, kind);
+    /// <summary>
+    /// Start a span on the bridge's shared source. Null when nothing is listening.
+    /// <paramref name="parent"/> is the caller's own context when the request carried one —
+    /// a W3C <c>traceparent</c> in MCP's <c>_meta</c> — so the bridge's span continues the
+    /// agent's trace instead of starting a new one at the bridge's door; default means
+    /// "whatever is ambient", which is the ordinary case for a request without one.
+    /// <see cref="ActivityContext"/> is a BCL type, so taking it here keeps this assembly
+    /// free of any transport or SDK notion of where the context came from.
+    /// </summary>
+    public Activity? StartActivity(string name, ActivityKind kind = ActivityKind.Internal, ActivityContext parent = default) =>
+        parent == default
+            ? _source.StartActivity(name, kind)
+            : _source.StartActivity(name, kind, parent);
 }

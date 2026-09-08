@@ -476,7 +476,7 @@
         <div class="cell"><span class="pill live">live</span><span class="f">logging channel</span><span class="w">per-session setLevel · alongside Serilog</span></div>
         <div class="cell"><span class="pill live">live</span><span class="f">progress</span><span class="w">upstream narration · token-gated · advisory</span></div>
         <div class="cell"><span class="pill live">live</span><span class="f">elicitation</span><span class="w">ambiguity pick + launch consent · capability-gated</span></div>
-        <div class="cell"><span class="pill live">live</span><span class="f">tasks</span><span class="w">durable approval · tasks/get · result · cancel</span></div>
+        <div class="cell"><span class="pill live">live</span><span class="f">tasks</span><span class="w">durable approval · io.modelcontextprotocol/tasks extension · tasks/get · cancel · 2026-07-28 clients</span></div>
         <div class="cell"><span class="pill live">live</span><span class="f">sampling (SEP-1577)</span><span class="w">the desk borrows the agent's LLM</span></div>
         <div class="cell"><span class="pill out">out of scope</span><span class="f">prompts</span><span class="w">no template use case in the FX domain</span></div>
         <div class="cell"><span class="pill out">out of scope</span><span class="f">roots</span><span class="w">a client-side capability; nothing to consume</span></div>
@@ -531,11 +531,11 @@
 
   <footer>
     <p>
-      Built against stable MCP <span class="a">2025-11-25</span> on ModelContextProtocol.AspNetCore 1.4.1 ·
-      single-revision policy: on the 2026-07-28 migration the last old-revision state is tagged, migrated
-      behind the seams, and old shapes deleted in the same commit ·
-      suites <span class="a">92 vitest / 132 xunit</span> · every feature verified against a real MCP client
-      over streamable HTTP in both topologies.
+      Built on ModelContextProtocol.AspNetCore 2.2.0, serving MCP <span class="a">2026-07-28</span> statelessly and
+      <span class="a">2025-11-25</span> sessions on one endpoint · the last single-revision state is tagged
+      <span class="a">v0.11-mcp-2025-11-25</span> · suites <span class="a">250 vitest / 523 xunit</span>, including an
+      assembled-host MCP conformance suite driven by the SDK's own client in both eras · every feature verified
+      against a real MCP client over streamable HTTP.
     </p>
   </footer>
 </div>
@@ -543,14 +543,14 @@
 <script>
   (function () {
     var steps = [
-      { who: 'agent', cls: 'agent', msg: 'tools/call create-fx-order { EURUSD, BUY, 5,000,000, task: {ttl} }' },
-      { who: 'bridge', cls: 'bridge', msg: 'CreateTaskResult { taskId, status: <span class="status working">working</span> } — returned immediately' },
+      { who: 'agent', cls: 'agent', msg: 'tools/call create-fx-order { EURUSD, BUY, 5,000,000 } · _meta declares the tasks extension' },
+      { who: 'bridge', cls: 'bridge', msg: 'task { taskId, status: <span class="status working">working</span>, ttlMs, pollIntervalMs } — returned immediately' },
       { who: 'desk', cls: 'desk', msg: 'ticket populates · <span class="status pending">PENDING_APPROVAL</span> · agent banner shown' },
       { who: 'agent', cls: 'agent', msg: 'tasks/get → <span class="status working">working</span> (polling, optional)' },
       { who: 'human', cls: 'desk', msg: 'clicks <b>Approve ▸ Fill</b> — minutes later, on their own clock' },
       { who: 'desk', cls: 'desk', msg: 'task.complete { deferralId: ORD-…, FILLED } — source-verified frame' },
       { who: 'bridge', cls: 'bridge', msg: 'terminal result validated against the registered outputSchema' },
-      { who: 'agent', cls: 'agent', msg: 'tasks/result → { status: <span class="status filled">FILLED</span>, rate: 1.08494 } — the true outcome' }
+      { who: 'agent', cls: 'agent', msg: 'tasks/get → completed · result { status: <span class="status filled">FILLED</span>, rate: 1.08494 } — the true outcome' }
     ];
     var log = document.getElementById('log');
     var btn = document.getElementById('runBtn');
