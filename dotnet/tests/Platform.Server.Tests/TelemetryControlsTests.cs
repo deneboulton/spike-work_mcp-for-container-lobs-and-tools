@@ -54,20 +54,23 @@ public sealed class TelemetryControlsTests
     /// mutated objects. Anything added to this suite that flushes twice must snapshot the values
     /// it cares about between flushes.</para>
     /// </summary>
-    private static bool Overflowed(List<Metric> exported, string stream)
+    private static (bool Overflowed, int Points) Inspect(List<Metric> exported, string stream)
     {
+        var overflowed = false;
+        var points = 0;
         foreach (var metric in exported)
         {
             if (!string.Equals(metric.Name, stream, StringComparison.Ordinal)) continue;
             foreach (ref readonly var point in metric.GetMetricPoints())
             {
+                points++;
                 foreach (var tag in point.Tags)
                 {
-                    if (string.Equals(tag.Key, OverflowTag, StringComparison.Ordinal)) return true;
+                    if (string.Equals(tag.Key, OverflowTag, StringComparison.Ordinal)) overflowed = true;
                 }
             }
         }
-        return false;
+        return (overflowed, points);
     }
 
     /// <summary>
@@ -76,7 +79,7 @@ public sealed class TelemetryControlsTests
     /// limit exists for: `mcpbridge.mcp.tool` carries the name the caller ASKED for, including
     /// one that matched nothing, so a typo loop or a scanner mints a fresh series per attempt.
     /// </summary>
-    private static async Task<bool> ToolStreamOverflowedAsync(string? cardinalityLimit)
+    private static async Task<(bool Overflowed, int Points)> ToolStreamAsync(string? cardinalityLimit)
     {
         var exported = new List<Metric>();
         var settings = Settings();
@@ -96,23 +99,30 @@ public sealed class TelemetryControlsTests
         }
 
         host.Services.GetRequiredService<MeterProvider>().ForceFlush();
-        return Overflowed(exported, McpDiagnostics.ToolCallsMetricName);
+        return Inspect(exported, McpDiagnostics.ToolCallsMetricName);
     }
 
     [Fact]
     public async Task A_stated_cardinality_limit_reaches_the_stream_it_names()
     {
         // The knob, turned to a value whose effect cannot be mistaken for the SDK's own default.
+        var limited = await ToolStreamAsync("2");
         Assert.True(
-            await ToolStreamOverflowedAsync("2"),
+            limited.Overflowed,
             "six distinct tool names under a limit of 2 should have folded into the overflow bucket — the configured limit never reached the stream");
 
         // The control arm, and the reason the first assertion means something: at the shipped
-        // default the same six names are six ordinary series. Without this, a bug that clamped
-        // every stream to nothing would pass the assertion above.
-        Assert.False(
-            await ToolStreamOverflowedAsync(cardinalityLimit: null),
-            "the default budget should comfortably hold six series");
+        // default the same six names are six ordinary series. Without it, a bug that clamped every
+        // stream to nothing would pass the assertion above.
+        //
+        // The POINT COUNT is asserted, not just the absence of the fold, and that is deliberate:
+        // adding a view REPLACES the instrument's default stream, so a view that suppressed the
+        // stream outright would leave nothing to overflow and would satisfy a bare `Assert.False`
+        // vacuously. Six ordinary series is the only reading that says the stream survived the
+        // view intact.
+        var unlimited = await ToolStreamAsync(cardinalityLimit: null);
+        Assert.False(unlimited.Overflowed, "the default budget should comfortably hold six series");
+        Assert.Equal(6, unlimited.Points);
     }
 
     /// <summary>
