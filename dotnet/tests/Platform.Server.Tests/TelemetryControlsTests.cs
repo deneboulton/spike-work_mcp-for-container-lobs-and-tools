@@ -258,12 +258,16 @@ public sealed class TelemetryControlsTests
                 builder => builder.AddInMemoryExporter(exported)));
 
         using var probe = host.CreateClient();
-        // Both spellings ASP.NET routing accepts for the same endpoint. A probe configured as
-        // `/healthz/` or `/Healthz` is served by the same handler, so a filter that missed either
-        // would let the one thing this excludes back into every trace.
-        await probe.GetAsync("/healthz");
-        await probe.GetAsync("/readyz/");
-        await probe.GetAsync("/Readyz");
+        // Every spelling ASP.NET routing accepts for these endpoints, asserted to be served rather
+        // than assumed: routing matches the mapped path case-insensitively and ignores a trailing
+        // slash, so a probe configured as `/readyz/` or `/Readyz` reaches the same handler. A
+        // filter written as string equality would miss those two and let the one thing this
+        // excludes back into every trace — silently, which is the part that matters.
+        foreach (var spelling in new[] { "/healthz", "/readyz/", "/Readyz" })
+        {
+            var response = await probe.GetAsync(spelling);
+            Assert.True(response.IsSuccessStatusCode, $"{spelling} should reach the probe endpoint");
+        }
 
         // ORDER MATTERS HERE, and it is the difference between evidence and luck. ASP.NET stops
         // its request activity in context disposal, which can run after the client's await has
