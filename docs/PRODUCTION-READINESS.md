@@ -323,7 +323,7 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   unsampled **local** parent is a hosting artefact, an unsampled **remote** one is an upstream
   decision. Pinned by `dotnet/tests/Platform.Server.Tests/TelemetryTests.cs`, which asserts what
   an exporter actually receives rather than what a listener supplied by a test can see.
-- **Demo-grade — three tag values are caller-supplied and unbounded.** `mcpbridge.tool` and
+- **Half closed — three tag values are caller-supplied and unbounded, and the budget for them is now stated.** `mcpbridge.tool` and
   `mcpbridge.capability` carry the name the caller asked for *verbatim*, including one that
   matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients
   keep getting wrong" is worth answering); `mcpbridge.agent` carries the bridge-assigned agent
@@ -363,7 +363,9 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   stream and the modern era's `subscriptions/listen` stream are long-lived, so a request span
   over either stays open — and unexported — for as long as the client is attached, and reads in
   a backend as a stall rather than as a subscription. When it is on, `/healthz` and `/readyz` are
-  filtered out, because a deployment polls those forever and none of it describes work done for
-  a caller. **HttpClient instrumentation is deliberately absent**: the bridge makes no outbound
+  filtered out with `PathString.StartsWithSegments` rather than string equality — routing matches
+  those paths case-insensitively and ignores a trailing slash, so a probe configured as `/readyz/`
+  would otherwise have defeated the filter silently — because a deployment polls them forever and
+  none of it describes work done for a caller. **HttpClient instrumentation is deliberately absent**: the bridge makes no outbound
   HTTP calls of its own (`grep HttpClient dotnet/src` returns nothing), so the package would
   instrument only whatever the OpenFin adapter does internally.
