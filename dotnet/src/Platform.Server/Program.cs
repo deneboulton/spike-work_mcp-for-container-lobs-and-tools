@@ -1,4 +1,6 @@
+using Fdc3.Core.Diagnostics;
 using Fdc3.Server;
+using Mcp.Core.Diagnostics;
 using Mcp.Server;
 using Platform.Server.Observability;
 using Platform.Server.OpenFin;
@@ -86,6 +88,31 @@ builder.Services.AddOptions<TelemetryOptions>()
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<TelemetryOptions>>().Value);
 builder.Services.AddSingleton<BridgeDiagnostics>();
 
+// The streams whose tag set carries a value the CALLER chose, and therefore the ones a
+// cardinality budget is about. Each name is a constant on the type that owns the instrument —
+// this list is the deployment's view of them, and the XML docs at each constant say which tag
+// is unbounded and why it is recorded verbatim anyway.
+string[] callerTaggedMetrics =
+[
+    BridgeDiagnostics.ResolutionCountMetricName,
+    McpDiagnostics.ToolCallsMetricName,
+    McpDiagnostics.ToolCallDurationMetricName,
+    Fdc3Diagnostics.RaiseDurationMetricName,
+    Fdc3Diagnostics.PeerAnswerDurationMetricName,
+    Fdc3Diagnostics.PeerFailuresMetricName,
+    Fdc3Diagnostics.OutboundDropsMetricName,
+];
+
+// Polled forever by any deployment that has a probe, and describing no work done for a caller.
+// Only consulted when ASP.NET instrumentation is switched on.
+//
+// Matched with PathString's own segment semantics rather than by string equality, because that is
+// how ASP.NET decides what these endpoints ARE: routing matches `MapGet("/healthz")`
+// case-insensitively and ignores a trailing slash, so `/Healthz` and `/healthz/` are both served
+// by the probe. An exact-ordinal filter would let a Kubernetes `httpGet.path` written either way
+// through, and the failure would be silent — a trace bill full of the one thing this excludes.
+PathString[] healthEndpoints = ["/healthz", "/readyz"];
+
 var telemetry = builder.Configuration.GetSection(TelemetryOptions.SectionName).Get<TelemetryOptions>() ?? new TelemetryOptions();
 if (telemetry.Enabled)
 {
@@ -97,6 +124,19 @@ if (telemetry.Enabled)
         .WithMetrics(metrics =>
         {
             metrics.AddMeter(BridgeDiagnostics.MeterName);
+            // An explicit cardinality budget on exactly the streams whose tags carry a value the
+            // CALLER chose — a tool name, a capability name, an agent name — and on no others.
+            // The bounded streams (outcomes, reasons, topologies) are bounded by the vocabulary
+            // constants beside them, so giving them a budget would only be ceremony.
+            //
+            // Views are the right layer for this and the reason is the same boundary the rest of
+            // this block keeps: the core decides WHAT is measured and under which name, and takes
+            // no OpenTelemetry dependency; how much of it this deployment is willing to hold is a
+            // fact about the collector. Subscribed by name for the same reason the meter is.
+            foreach (var stream in callerTaggedMetrics)
+            {
+                metrics.AddView(stream, new MetricStreamConfiguration { CardinalityLimit = telemetry.MetricCardinalityLimit });
+            }
             if (telemetry.ConsoleMetrics)
             {
                 metrics.AddConsoleExporter((_, reader) =>
@@ -107,6 +147,17 @@ if (telemetry.Enabled)
         .WithTracing(tracing =>
         {
             tracing.AddSource(BridgeDiagnostics.ActivitySourceName);
+            if (telemetry.AspNetCoreInstrumentation)
+            {
+                // Opt-in, because two of this bridge's endpoints are long-lived streams whose
+                // request spans would stay open for hours (see TelemetryOptions). The filter is
+                // the part that makes it usable when it IS on: a deployment polls the health
+                // endpoints forever, and none of that traffic describes work done for a caller.
+                tracing.AddAspNetCoreInstrumentation(options =>
+                    options.Filter = context => !Array.Exists(
+                        healthEndpoints,
+                        probe => context.Request.Path.StartsWithSegments(probe, StringComparison.OrdinalIgnoreCase)));
+            }
             // WHY THIS SAMPLER IS STATED RATHER THAN DEFAULTED, and it is not a preference.
             //
             // ASP.NET Core opens its own `Microsoft.AspNetCore.Hosting.HttpRequestIn` activity

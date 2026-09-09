@@ -58,6 +58,56 @@ public sealed record TelemetryOptions
     public bool ConsoleTraces { get; init; }
 
     /// <summary>
+    /// The maximum number of distinct tag combinations the SDK will keep for each stream whose
+    /// tags carry a CALLER-SUPPLIED value — the tool name, the capability name, the agent name.
+    /// Beyond it, every further combination folds into one point tagged
+    /// <c>otel.metric.overflow</c>.
+    ///
+    /// <para><b>Why this is stated rather than left to the SDK.</b> The default applies to every
+    /// stream equally and silently, so the first sign of trouble is an instrument that has
+    /// stopped answering its question: once a typo loop or a port scanner has minted enough
+    /// series, GENUINE ones fold into the overflow bucket too, and a p99 that has quietly become
+    /// a p99 of whatever fitted looks exactly like a healthy p99. Naming the budget makes it a
+    /// number an operator chose and can raise, and makes the fold a thing they can see coming.</para>
+    ///
+    /// <para>The default is the SDK's own, so this option changes nothing until someone sets it —
+    /// deliberately: the shipped behaviour should not move because a knob appeared. What the
+    /// knob buys is that the budget is now per-stream and adjustable for the streams that need
+    /// it, without touching the bounded ones. Which streams are affected, and why each carries
+    /// an unbounded tag, is documented at each name constant in the core.</para>
+    ///
+    /// <para>Note what this is NOT: a fix for the unbounded tag itself. Bounding the VALUE — a
+    /// tool name that resolved to nothing recorded as <c>(unknown)</c>, with the verbatim name
+    /// kept on the span and in the log — is the other half, and it is a change to what the
+    /// bridge records rather than to how this deployment collects it. See
+    /// docs/PRODUCTION-READINESS.md.</para>
+    /// </summary>
+    [Range(1, 1_000_000)]
+    public int MetricCardinalityLimit { get; init; } = 2000;
+
+    /// <summary>
+    /// Trace incoming HTTP requests with the OpenTelemetry ASP.NET Core instrumentation, so a
+    /// tool call's span sits inside the request span that carried it, with route, status and
+    /// method on the trace.
+    ///
+    /// <para><b>Off by default, and the reason is this bridge's shape rather than taste.</b> Two
+    /// of its endpoints are long-lived by design: an MCP session's stream and the modern era's
+    /// <c>subscriptions/listen</c> stream stay open for as long as the client is attached, so a
+    /// request span over one of them stays open — and unexported — for hours, and reads in a
+    /// backend as a stall rather than as a subscription. A deployment that wants HTTP-level
+    /// traces should turn this on knowingly, with that in mind.</para>
+    ///
+    /// <para>The health endpoints (<c>/healthz</c>, <c>/readyz</c>) are filtered out when it is
+    /// on: a deployment polls those forever, none of it describes anything the bridge did for a
+    /// caller, and left in they would be the bulk of every trace bill.</para>
+    ///
+    /// <para>Turning this on does NOT make the stated sampler in Program.cs redundant. It changes
+    /// the ASP.NET request activity from unsampled to sampled, which is one of the two worlds
+    /// that sampler has to be right in; the other is this option's default.</para>
+    /// </summary>
+    public bool AspNetCoreInstrumentation { get; init; }
+
+    /// <summary>
     /// Export metrics and traces over OTLP. Off by default because there is no collector on a
     /// developer's machine and an exporter aimed at a closed port spends every export interval
     /// failing — quietly, but for nothing.
