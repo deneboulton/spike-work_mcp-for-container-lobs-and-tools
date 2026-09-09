@@ -1833,9 +1833,9 @@ policy rather than bridge behaviour. Written test-first against the assembled ho
   `(unknown)` for a tool/capability name that resolved to nothing, keeping the verbatim name on
   the span and in the log. That is where the existing precedent points —
   `mcpbridge.fdc3.requests.rejected` already carries no agent tag for exactly this reason, sending
-  its offender to the log instead. Needs a cheap membership answer at the point of record
-  (`ToolCatalog.CallAsync` has the name but not the resolver's verdict), which is the only real
-  design question in it.
+  its offender to the log instead. The design is settled — see **Brief 3** below — but the
+  implementation touches two production libraries and rewrites a test that landed with the budget,
+  so it is handed over rather than squeezed in.
 
 ## Ready to hand to a Fable agent (written 2026-09-09)
 
@@ -1924,6 +1924,52 @@ driver.
 **Smaller than it looks.** The app iframe's callbacks arrive as ordinary `tools/call` through the
 host, so nothing new touches dispatch and the existing input/output validation gate still stands
 in front of every call — but that is a claim to *pin with a test*, not to assume.
+
+### Brief 3 — bound the metric tag VALUE, not just the budget (smallest of the three)
+
+**Why it is worth doing at all**, given the budget landed in September 2026: a budget bounds the
+damage, it does not stop unbounded series being minted. Past the limit, the series that fold into
+`otel.metric.overflow` include the *genuine* ones, so a typo loop or a port scanner does not
+merely waste the budget — it silently disables the instrument for everyone else.
+
+**The decision is made; it is the implementation that is handed over.** Record a bucket instead of
+the verbatim name *only where the name resolved to nothing*, and keep the verbatim name on the
+span and in the log, where cardinality costs nothing and "which tool name do clients keep getting
+wrong" is still answerable. The existing precedent to follow is
+`mcpbridge.fdc3.requests.rejected`, which already carries no agent tag for exactly this reason and
+sends its offender to the log.
+
+**Two places, and they are asymmetric — that asymmetry is the whole job.**
+
+- `BridgeDiagnostics.RecordResolution` is nearly free: it *already* takes the outcome, so bucket
+  the capability tag when that outcome is `ResolutionOutcomes.NotFound` and leave every other
+  verdict verbatim (`target_not_found`, `ambiguous` and `validation_failed` all mean the name
+  matched something registered, so those values are bounded by what apps registered).
+- `McpDiagnostics.ToolCallSettled` is the awkward one: its outcome vocabulary is
+  ok/error/cancelled, which cannot tell an unknown tool from a tool that failed. The verdict lives
+  in `ToolCatalog.CallCoreAsync`, and the metric is recorded in `CallAsync`'s `finally`. Options,
+  in the order they were considered: (1) ask `_resolver.Groups()` in `CallAsync` for membership —
+  one extra projection per call, one added line, no seam change, and the recommended starting
+  point; (2) have `CallCoreAsync` return a private verdict record carrying the flag — cleaner in
+  principle, but it touches roughly eight `return Error(...)` sites in a sacrosanct file; (3) add
+  a membership query to `IProviderResolver` — a seam change, and a bigger commitment than the
+  problem warrants. Do **not** call `Resolve` a second time: it records a resolution metric, so
+  the count would double.
+- Put the bucket spelling in one place (a constant in `Platform.Core`, e.g. `(unknown)`) so the
+  two streams cannot disagree.
+
+**Knock-on you must plan for, because it will look like a regression.**
+`TelemetryControlsTests.A_stated_cardinality_limit_reaches_the_stream_it_names` currently mints its
+six distinct series by calling six *unknown* tool names — which is exactly what this change stops.
+That test will go red, correctly, and must be rebuilt on six *registered* tools (a `FakeApp` with
+six tool definitions via `Registrations.For`). Rebuilding it is part of this task, not a surprise
+found halfway through.
+
+**Docs that must move in the same commit** (each currently states the open half explicitly, so
+each is a one-line narrowing): `docs/PRODUCTION-READINESS.md` telemetry section,
+`docs/CAPABILITIES.md` entries for `mcpbridge.capability` and `mcpbridge.tool`, the shortcut
+comment on `BridgeDiagnostics.RecordResolution`, and `ARCHITECTURE.md` "The instruments live in
+the core", whose closing paragraphs are written around this being the half that had not landed.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
