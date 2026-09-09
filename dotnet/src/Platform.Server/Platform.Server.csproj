@@ -23,6 +23,10 @@
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.17.0" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.17.0" />
     <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.17.0" />
+    <!-- ASP.NET request tracing, off unless a deployment turns it on (Telemetry:AspNetCoreInstrumentation).
+         Referenced rather than optional because a package cannot be conditionally acquired at runtime;
+         what the switch controls is whether the instrumentation is ADDED to the tracer. -->
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.17.0" />
   </ItemGroup>
 
   <!-- The host is composition only: the neutral core it wires (Platform.Core), the seam it

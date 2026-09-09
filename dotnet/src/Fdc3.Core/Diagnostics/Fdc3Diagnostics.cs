@@ -121,6 +121,25 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
     /// <summary>The span covering the forwarded leg of a raise — the hop into another agent.</summary>
     public const string ForwardActivityName = "mcpbridge.fdc3.raise.forward";
 
+    // The four streams tagged by AGENT NAME, named as constants so the deployment layer can put
+    // an explicit cardinality budget on each. The name is bridge-assigned and its charset and
+    // length are bounded by AgentNames.Sanitize, but its VALUE SET is not: an agent that
+    // reconnects under a fresh name each time mints a fresh series each time. Note which stream
+    // is deliberately NOT here — requests.rejected is the instrument an abusive client drives
+    // hardest, so it carries no agent tag at all and sends its offender to the log instead.
+
+    /// <summary>Outbound frames dropped for a slow consumer, by agent.</summary>
+    public const string OutboundDropsMetricName = "mcpbridge.fdc3.outbound.drops";
+
+    /// <summary>Settled raise latency, by direction, agent and outcome.</summary>
+    public const string RaiseDurationMetricName = "mcpbridge.fdc3.raise.duration";
+
+    /// <summary>Per-peer answer latency during a fan-out, by agent and operation.</summary>
+    public const string PeerAnswerDurationMetricName = "mcpbridge.fdc3.peer.answer.duration";
+
+    /// <summary>Per-peer failures during a fan-out, by agent, operation and reason.</summary>
+    public const string PeerFailuresMetricName = "mcpbridge.fdc3.peer.failures";
+
     /// <summary>Agents connected right now. Up on join, down on departure — a gauge, not a rate.</summary>
     public UpDownCounter<long> AgentsConnected { get; } = platform.Meter.CreateUpDownCounter<long>(
         "mcpbridge.fdc3.agents.connected",
@@ -176,7 +195,7 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
 
     /// <summary>End-to-end raise latency, tagged by direction, target (local/remote) and outcome.</summary>
     public Histogram<double> RaiseDuration { get; } = platform.Meter.CreateHistogram<double>(
-        "mcpbridge.fdc3.raise.duration",
+        RaiseDurationMetricName,
         unit: "ms",
         description: "Time to settle a raiseIntent, by direction, target and outcome.");
 
@@ -203,7 +222,7 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
     /// slowness that filled the queue.
     /// </summary>
     public Histogram<double> PeerAnswerDuration { get; } = platform.Meter.CreateHistogram<double>(
-        "mcpbridge.fdc3.peer.answer.duration",
+        PeerAnswerDurationMetricName,
         unit: "ms",
         description: "Time one peer agent took to answer a bridge-initiated request, by agent and operation. "
             + "A peer that never answered is recorded at the full budget; a peer whose queue refused the "
@@ -217,7 +236,7 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
     /// tell "answered slowly" from "did not answer" once they are both in the same distribution.
     /// </summary>
     public Counter<long> PeerFailures { get; } = platform.Meter.CreateCounter<long>(
-        "mcpbridge.fdc3.peer.failures",
+        PeerFailuresMetricName,
         unit: "{failure}",
         description: "Peer agents that timed out, refused or answered unusably during a fan-out or forwarded raise.");
 
@@ -227,7 +246,7 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
     /// held, and this is what it cost.
     /// </summary>
     public Counter<long> OutboundDrops { get; } = platform.Meter.CreateCounter<long>(
-        "mcpbridge.fdc3.outbound.drops",
+        OutboundDropsMetricName,
         unit: "{frame}",
         description: "Frames not queued for an agent because its bounded outbound queue rejected them.");
 

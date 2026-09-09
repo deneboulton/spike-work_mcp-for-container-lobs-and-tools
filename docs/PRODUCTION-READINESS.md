@@ -333,12 +333,37 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   client drives hardest, so its offender goes to the log instead.) The OTel SDK's default
   per-stream cardinality limit means this is not an OOM — it is worse to diagnose: once a typo
   loop or a port scanner has burned the budget, genuine series fold into `otel.metric.overflow`
-  and the instrument quietly stops answering its question, `peer.answer.duration` included. A
-  real deployment sets explicit `MetricStreamConfiguration` cardinality limits per stream, or
-  records `(unknown)` for a name that resolved to nothing and accepts the lost detail.
+  and the instrument quietly stops answering its question, `peer.answer.duration` included.
+  **The deployment half of the answer is now wired**: `Telemetry:MetricCardinalityLimit` states
+  the budget as a `MetricStreamConfiguration` view over exactly the seven streams that carry a
+  caller-chosen tag (`resolution.count`, the two `mcp.tool.*`, and the four FDC3 streams tagged
+  by agent) and over no others, each named by a constant on the type that owns the instrument.
+  It defaults to the SDK's own 2000, so nothing moved when the knob appeared; what it buys is a
+  budget an operator chose, per stream, raisable for the streams that need it. **The other half
+  is still open and is a change to the bridge, not to the collector:** bounding the tag VALUE —
+  recording `(unknown)` for a name that resolved to nothing while keeping the verbatim name on
+  the span and in the log — is what stops the unbounded series being minted at all. Pinned by
+  `TelemetryControlsTests`, which drives six distinct tool names under a limit of two and
+  asserts the fold, then asserts the default holds all six.
 - **Production:** run a collector and set `Telemetry:Otlp=true` (leave `OtlpEndpoint` unset to
   honour the standard `OTEL_EXPORTER_OTLP_*` environment variables). The gap worth closing first
   is **trace propagation onto the bus** — an additive trace-context field on our own envelope
   would put the kernel and router legs in the same span tree; the FDC3 socket legs cannot follow
-  without a standards-track change. Log correlation (stamping trace/span ids into Serilog) and
-  ASP.NET/HttpClient auto-instrumentation are also not wired.
+  without a standards-track change.
+- **Log correlation is wired** (2026-09-09): the rolling file sink stamps `[{TraceId}/{SpanId}]`
+  on every line, so a bridge log line joins to the span that produced it — including the MCP
+  SDK's own lines, which are logged inside our request's activity. The console sink deliberately
+  does **not** carry them: it is the demo's narration, and an id on every line buys nothing to a
+  human watching a window. One honest caveat, measured rather than assumed: the ids populate
+  even with tracing switched off, because ASP.NET creates its request activity regardless and
+  Serilog reads `Activity.Current` without consulting the sampler — so with no exporter running,
+  those ids correlate log lines *to each other* and to nothing in a backend.
+- **ASP.NET request tracing is available and off** (`Telemetry:AspNetCoreInstrumentation`).
+  Off by default for a reason particular to this bridge rather than to taste: an MCP session's
+  stream and the modern era's `subscriptions/listen` stream are long-lived, so a request span
+  over either stays open — and unexported — for as long as the client is attached, and reads in
+  a backend as a stall rather than as a subscription. When it is on, `/healthz` and `/readyz` are
+  filtered out, because a deployment polls those forever and none of it describes work done for
+  a caller. **HttpClient instrumentation is deliberately absent**: the bridge makes no outbound
+  HTTP calls of its own (`grep HttpClient dotnet/src` returns nothing), so the package would
+  instrument only whatever the OpenFin adapter does internally.

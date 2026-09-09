@@ -155,7 +155,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 **Gaps and deviations**
 
 - All state is in-process: a restart loses registrations, deferrals and cached channel data (apps re-register on the next hello)
-- `RecordResolution` tags `mcpbridge.capability` with the caller-supplied name **verbatim, including names that matched nothing** — unbounded cardinality from an untrusted source; a deployment must set explicit per-stream cardinality limits
+- `RecordResolution` tags `mcpbridge.capability` with the caller-supplied name **verbatim, including names that matched nothing** — unbounded cardinality from an untrusted source. The composition root states a per-stream budget (`Telemetry:MetricCardinalityLimit`), which bounds the damage; bounding the VALUE (recording `(unknown)` for a name that resolved to nothing) is still open and belongs here rather than at the root
 - The dispatch span is the last of the trace: no `traceparent` rides an `Envelope`, so kernel → router → app legs are correlated by invocation id only
 - Duplicate resource URIs across apps resolve last-writer-wins deterministically by appId, which is a silent shadowing rather than an error
 - `BusConnection._connectGate` and the hub's per-socket send semaphore are deliberately never disposed (documented in-place)
@@ -250,7 +250,7 @@ severities — but none of it touches the MCP SDK either, which is what makes it
 - `ITaskStore.List` is unused by the MCP surface — `tasks/list` does not exist in the tasks extension
 - URI-template matching is RFC 6570 **level 1 only** — a single `{variable}` per path segment; query, fragment and exploded variables are out of scope
 - The merged-tool surface advertises the *primary* provider's `outputSchema` while validating against the *answering* provider's, so same-named tools across desks must share an output contract or the advertised schema lies
-- `mcpbridge.tool` carries the caller-supplied tool name verbatim, including unknown ones — the same unbounded-cardinality gap as `mcpbridge.capability`
+- `mcpbridge.tool` carries the caller-supplied tool name verbatim, including unknown ones — the same unbounded-cardinality gap as `mcpbridge.capability`, and the same split — budgeted at the composition root, value not yet bounded here
 
 **Proven by** — `dotnet/tests/Mcp.Core.Tests` (`ToolCatalogTests`, `ToolCatalogElicitationTests`, `ResourceTemplateCatalogTests`, `TaskStoreTests`, `SessionLogRouterTests`, `McpDiagnosticsTests`).
 
@@ -501,7 +501,8 @@ references the OpenTelemetry SDK.
 - `WebSocketHubHandler` — adapts one dev socket to a `BusHub` member; per-socket send lock; mid-message ceiling at `Bridge:HubMaxFrameBytes`
 - `OpenFinTransport` — the container-mode `IBusTransport` over `OpenFin.Net.Adapter`: one IAB topic per platform topic, `DownOnce` per-connect down-signal guard, self-instance loopback filtering, and the `JsonElement` → plain CLR tree conversion the adapter's `Publish(string, object)` requires
 - `BridgeWorker` — attach the control plane and sampling coordinator, connect the bus (retrying forever), publish `bridge.hello` on `Bridge:HelloIntervalMs`, sweep the registry on `Bridge:SweepIntervalMs` against `Bridge:AppTtlMs`
-- `TelemetryOptions` (section `Telemetry`) — `Enabled`, `ServiceName` (`mcp-bridge`), `ConsoleMetrics`, `ConsoleMetricIntervalMs`, `ConsoleTraces`, `Otlp`, `OtlpEndpoint`; the OTel pipeline subscribes **by name** to `BridgeDiagnostics.MeterName` / `ActivitySourceName`, and states its own `ParentBasedSampler` so that ASP.NET's unsampled `HttpRequestIn` activity cannot veto the bridge's spans while a remote caller's `-00` still can (ARCHITECTURE "The instruments live in the core"; pinned by `TelemetryTests`)
+- `TelemetryOptions` (section `Telemetry`) — `Enabled`, `ServiceName` (`mcp-bridge`), `ConsoleMetrics`, `ConsoleMetricIntervalMs`, `ConsoleTraces`, `MetricCardinalityLimit`, `AspNetCoreInstrumentation`, `Otlp`, `OtlpEndpoint`; the OTel pipeline subscribes **by name** to `BridgeDiagnostics.MeterName` / `ActivitySourceName`, and states its own `ParentBasedSampler` so that ASP.NET's unsampled `HttpRequestIn` activity cannot veto the bridge's spans while a remote caller's `-00` still can (ARCHITECTURE "The instruments live in the core"; pinned by `TelemetryTests`)
+- **The deployment's collector policy, and only that**: an explicit `MetricStreamConfiguration` cardinality budget applied by name to the seven streams that carry a caller-chosen tag and to no others (`BridgeDiagnostics.ResolutionCountMetricName`, the two `McpDiagnostics.ToolCall*MetricName`, and the four `Fdc3Diagnostics.*MetricName` tagged by agent), and — off unless asked for — ASP.NET request tracing with `/healthz` and `/readyz` filtered out. Both are facts about this deployment rather than about the bridge, which is why they live here and not beside the instruments; pinned by `TelemetryControlsTests`
 - One `UseWebSockets` policy (`Bridge:WebSocketKeepAliveMs`) for every socket the host accepts — Kestrel-level, so it cannot be per-surface
 - Serilog's two-stage bootstrap, so a `ValidateOnStart` failure is logged rather than silent
 
@@ -530,7 +531,8 @@ references the OpenTelemetry SDK.
 - `/healthz` and `/readyz` are **unauthenticated**, and `/readyz` names the topology, the connected agents and every tuned limit. Right for loopback, wrong for anything else
 - `/readyz` answers *"can I reach the fabric"*, not *"is anyone home"*: under `Transport=openfin` the .NET adapter launches a runtime if none is up and joins the IAB itself, so a bridge with no desks running reports **ready**. "The desks are gone" must be read from `apps`/`launchable`
 - No exporter is on by default — `Telemetry:Otlp`, `ConsoleMetrics` and `ConsoleTraces` are all off, because a dev machine has no collector and the console is also the demo's narration
-- No log correlation (trace/span ids are not stamped into Serilog), and no ASP.NET/HttpClient auto-instrumentation
+- Log correlation is on the **file** sink only (`[{TraceId}/{SpanId}]`); the console template stays clean because it is the demo's narration. The ids populate even with tracing off — ASP.NET creates its request activity regardless — so with no exporter running they correlate log lines to each other and to nothing in a backend
+- No HttpClient auto-instrumentation, and it would instrument nothing: the bridge makes no outbound HTTP calls of its own
 - Single-instance assumptions throughout: one bridge process, one container; the OpenFin licence key in the manifests is a placeholder (reported on `/readyz` as a boolean, never the value)
 - The project name is now a misnomer — it hosts two protocols. The rename is a tracked, purely mechanical decision about timing
 - `Bridge:HubMaxFrameBytes` and `Fdc3:MaxFrameBytes` carry the same 1 MiB default but are deliberately **separate knobs**, because they bound two transports facing two populations

@@ -109,13 +109,22 @@ public sealed class BridgeDiagnostics : IDisposable
     /// <summary>The span a call's time in the container occupies (see <c>IInvocationDispatcher</c>).</summary>
     public const string DispatchActivityName = "mcpbridge.dispatch";
 
+    /// <summary>
+    /// The one stream on this type whose tag set carries a caller-supplied value: the capability
+    /// name is recorded verbatim, INCLUDING one that matched nothing (see
+    /// <see cref="RecordResolution"/> for why that is deliberate). Named as a constant so the
+    /// deployment layer can put an explicit cardinality budget on it without this assembly
+    /// learning what a view is.
+    /// </summary>
+    public const string ResolutionCountMetricName = "mcpbridge.resolution.count";
+
     public BridgeDiagnostics()
     {
         Meter = new Meter(MeterName);
         ActivitySource = new ActivitySource(ActivitySourceName);
 
         ResolutionCount = Meter.CreateCounter<long>(
-            "mcpbridge.resolution.count",
+            ResolutionCountMetricName,
             unit: "{resolution}",
             description: "Provider-resolution verdicts, tagged by capability and outcome.");
 
@@ -159,9 +168,12 @@ public sealed class BridgeDiagnostics : IDisposable
     /// <para>SHORTCUT, tracked in docs/PRODUCTION-READINESS.md: <paramref name="capability"/> is
     /// the name the CALLER asked for, recorded verbatim even when it matched nothing — which is
     /// what makes "clients keep asking for a tool that does not exist" visible, and also makes
-    /// this tag unbounded-cardinality from an untrusted source. Acceptable here because the SDK
-    /// caps points per stream, not acceptable in a deployment: set an explicit cardinality limit
-    /// or fold unresolved names into a single bucket.</para>
+    /// this tag unbounded-cardinality from an untrusted source. The composition root now states a
+    /// budget for this stream (<c>Telemetry:MetricCardinalityLimit</c>), which bounds the damage
+    /// but does not stop the series being minted — the remaining half is to fold a name that
+    /// resolved to nothing into a single bucket here, keeping the verbatim name on the span and
+    /// in the log. That half is still open, and it is a change to what the bridge RECORDS rather
+    /// than to how a deployment collects it, which is why it belongs in this assembly.</para>
     /// </summary>
     public void RecordResolution(string capability, string outcome) =>
         ResolutionCount.Add(1,

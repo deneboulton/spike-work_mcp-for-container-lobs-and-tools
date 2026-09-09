@@ -1525,6 +1525,38 @@ call can be sliced by the same tag keys. Every instrumented class takes its diag
 *optional* constructor parameter: instrumentation must never be the reason a call site has to
 change, and the FDC3 core still stands up — and still tests — with no telemetry at all.
 
+**Where a cardinality budget belongs, and why it is not beside the instrument.** Seven of the
+bridge's streams carry a tag whose value the *caller* chose: the tool name and the capability
+name are recorded verbatim including one that matched nothing, and four FDC3 streams are tagged
+by an agent name whose charset is bounded but whose value set is not. Unbounded tag values are a
+real operational hazard — past the SDK's per-stream limit, *genuine* series fold into
+`otel.metric.overflow` and the instrument stops answering its question — so the budget is now
+stated rather than defaulted (`Telemetry:MetricCardinalityLimit`, applied as a
+`MetricStreamConfiguration` view per named stream).
+
+It lives at the composition root, and the placement test is the same one that put the exporters
+there: *how much telemetry is this deployment willing to hold* is a fact about its collector, not
+about the bridge's behaviour — two deployments of the same binary can honestly answer it
+differently. What the core contributes is only the **names**, promoted to constants beside each
+instrument for exactly the reason the meter name already was: the SDK subscribes by name, and the
+host never sees the type.
+
+Note what this does *not* fix, because the distinction is the interesting part. A budget bounds
+the damage; it does not stop unbounded series being minted. Bounding the **value** — recording
+`(unknown)` for a name that resolved to nothing, while keeping the verbatim name on the span and
+in the log — would, and that is a change to what the bridge records, so it belongs in the core
+and is tracked as open work rather than smuggled in behind a collector knob. The two halves sit
+on opposite sides of this boundary, which is why only one of them landed here.
+
+One coupling was chosen rather than overlooked. The list of budgeted streams is enumerated at the
+composition root, so a third protocol surface with a caller-tagged instrument would need an edit
+there — a small dent in the "adding a surface is one more `AddXSurface()` call" invariant. The
+alternative, letting each `IProtocolSurface` contribute its own list, would push a *collector*
+concern into a *protocol* seam, which is the worse trade: which streams a deployment is willing to
+pay for is not a fact a protocol surface knows. The residual risk is honest and worth stating —
+the shared constants make name drift impossible, but nothing catches a new caller-tagged
+instrument that is simply omitted from the list.
+
 ### Why the trace stops at the .NET boundary
 
 On the way **in**, the trace is the caller's: an MCP client that puts a W3C `traceparent` in

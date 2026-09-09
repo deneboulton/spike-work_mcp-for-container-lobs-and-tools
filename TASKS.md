@@ -1795,6 +1795,136 @@ live e2e; implementation agents run unit suites only.
   is "First revision released on or after 2027-07-28"; the client population, not the
   calendar, decides.
 
+## Production telemetry hardening (closed 2026-09-09)
+
+*The small tier of `docs/PRODUCTION-READINESS.md`'s telemetry gaps — the ones that are deployment
+policy rather than bridge behaviour. Written test-first against the assembled host
+(`dotnet/tests/Platform.Server.Tests/TelemetryControlsTests.cs`, 4 tests).*
+
+- [x] **An explicit per-stream cardinality budget** (`Telemetry:MetricCardinalityLimit`, default
+  2000 — the SDK's own, so nothing moved when the knob appeared). Applied as a
+  `MetricStreamConfiguration` view to exactly the seven streams carrying a caller-chosen tag and
+  to no others; each is now a named constant beside its instrument, because the SDK subscribes by
+  name and the host must never see the type. Pinned by driving six distinct tool names under a
+  limit of two and asserting the fold into `otel.metric.overflow`, with the default as the control
+  arm — the knob is proven *connected*, not merely bound.
+- [x] **ASP.NET request tracing, opt-in** (`Telemetry:AspNetCoreInstrumentation`, default off),
+  with `/healthz` and `/readyz` filtered out. Off by default for a reason particular to this
+  bridge: an MCP session's stream and a `subscriptions/listen` stream are long-lived, so a request
+  span over either stays open — and unexported — for as long as the client is attached. Turning it
+  on does not make the stated sampler redundant; it changes the request activity from unsampled to
+  sampled, and `TelemetryTests` + `TelemetryControlsTests` now pin the sampler correct in *both*
+  worlds. The filter matches with `PathString.StartsWithSegments` (ordinal-ignore-case) rather than
+  by string equality, because that is how ASP.NET decides what those endpoints are: `/Healthz` and
+  `/readyz/` are served by the same handlers, and a probe configured either way would otherwise
+  have defeated the filter silently. Pinned by requesting all three spellings.
+- [x] **Log correlation** — the rolling file sink stamps `[{TraceId}/{SpanId}]`; the console
+  template deliberately does not, being the demo's narration. Verified against a running bridge
+  rather than assumed: bridge and MCP-SDK log lines both carry the ids. Measured caveat recorded
+  in PRODUCTION-READINESS — the ids populate even with tracing off, because ASP.NET creates its
+  request activity regardless, so without an exporter they correlate lines to each other and to
+  nothing in a backend.
+- [x] **HttpClient auto-instrumentation: closed as not applicable.** It was listed as a gap; the
+  bridge makes no outbound HTTP calls of its own, so the package would instrument only whatever
+  the OpenFin adapter does internally. PRODUCTION-READINESS and CAPABILITIES now say so rather
+  than carrying it as an open item.
+- [ ] **Bound the tag VALUE, not just the budget** — the other half, and it is a change to what
+  the bridge *records*, so it belongs in the core rather than behind a collector knob: record
+  `(unknown)` for a tool/capability name that resolved to nothing, keeping the verbatim name on
+  the span and in the log. That is where the existing precedent points —
+  `mcpbridge.fdc3.requests.rejected` already carries no agent tag for exactly this reason, sending
+  its offender to the log instead. Needs a cheap membership answer at the point of record
+  (`ToolCatalog.CallAsync` has the name but not the resolver's verdict), which is the only real
+  design question in it.
+
+## Ready to hand to a Fable agent (written 2026-09-09)
+
+*Both are library work. Read `CLAUDE.md` first — house rules, the spec-fidelity rule, and the
+live-verification recipe — then `docs/CAPABILITIES.md` to find who owns what. Neither brief may
+be started from a summary of the spec: quote the vendored copy.*
+
+### Brief 1 — trace context on our own envelope (do this first)
+
+**Why it is first.** `docs/PRODUCTION-READINESS.md` nominates it as the gap worth closing first,
+it is entirely library work with no demo component, and it only became provable in September 2026
+when the stated sampler let spans reach an exporter at all (before that, a joined span tree could
+not have been observed even if it were correct).
+
+**What.** An additive trace-context field on **our own** bus envelope
+(`dotnet/src/Platform.Core/Protocol/Envelope.cs` and its zod twin in
+`packages/interop/src/protocol`), carrying the W3C `traceparent` string, so the container legs
+(kernel → router → app) can join the span tree instead of being correlated only by invocation id.
+
+**Constraints that are not negotiable.**
+
+- **Wire discipline**: the shape exists twice, C# record and TS zod, with golden-JSON parity tests
+  both ways. A field added to one and not the other is the exact drift those tests exist to catch.
+- **`Platform.Core` takes no OpenTelemetry dependency.** Carry the W3C *string*; parse with
+  `ActivityContext.Parse`, which is BCL. `McpSurfaceMap.TraceContextOf` is the existing precedent
+  for reading one off the wire — read it before writing a second parser.
+- **Nothing goes on the FDC3 bridging frames.** They are spec-fixed, and a non-standard field
+  breaks every agent that validates them — the same argument that keeps the remote-raise `route`
+  off the socket. ARCHITECTURE "Why the trace stops at the .NET boundary" states this; that
+  section needs *amending*, not deleting, since half of what it explains stops being true.
+- **Target end state**: update every in-repo app and test in the same commit.
+
+**Honest phasing, because the payoff is not in phase A.** Phase A is the wire: the field, the
+parity tests, the bridge stamping it on the way out and honouring it on the way in. Phase B is
+where an operator sees anything — the TS kernel/router/app boot has to *start spans* from the
+propagated context and export them, which means an OpenTelemetry-JS pipeline on that side that
+does not exist today. Phase A alone carries a context nobody consumes. Scope both, and say which
+one is being delivered.
+
+### Brief 2 — MCP Apps (`ui://` embedded UI)
+
+**Step 0, and it is a real blocker: vendor the spec.** `spec/mcp/2026-07-28/docs/extensions/apps/`
+has the overview and the getting-started guide, and both defer the actual protocol to
+`apps.extensions.modelcontextprotocol.io` / the `modelcontextprotocol/ext-apps` repository. The
+house rule forbids writing a field name from memory or from a guide's prose, so the extension's
+machine-readable schema and specification must be vendored (verbatim files plus a MANIFEST with
+source, tag, date and git blob SHAs — `spec/README.md`) before any code is written.
+
+**The architecture decision is settled; do not re-open it.** A UI surface rides the **neutral
+registration wire**, exactly as tools, resources and templates do:
+
+- `Platform.Core/Protocol/Capabilities.cs` gains a neutral view declaration — a name, a
+  **`ReadTopic`** the HTML is fetched from, a mime type, and the optional CSP/permissions the
+  extension defines — and `ToolDefinition` gains a link to it. `ResourceTemplateDefinition` is the
+  precedent to copy: a read is a *request answered by the app*, not a channel subscription.
+- The placement test passes: a non-MCP front end would still want to know a capability has a
+  renderable view served from a topic. `IconDefinition` is the existing proof that an
+  MCP-motivated field belongs on the neutral wire when the *registration wire* carries it.
+- `Mcp.Core` mints the `ui://` URI and projects `_meta.ui.resourceUri` on the tool — the `ui://`
+  namespace is MCP's, so it is created in the MCP projection and never on the neutral wire.
+- `Mcp.Server` maps to the SDK in `McpSurfaceMap` only. `ModelContextProtocol.Extensions.Apps`
+  **2.2.0** exists on nuget, the same version line as the two packages already pinned.
+- The desks supply the HTML. The bridge never holds app content — same as every other resource.
+- Label it `[MCP 2026-07-28]`: the extension is modern-era only, so `docs/SPEC-COVERAGE.md` gains
+  an Era row.
+
+**Two things to know before promising a demo.**
+
+- **The approval gate is demo policy, not library policy.** The amber ticket's *approve* button
+  lives on the FX desk today, and that separation is the safety story the whole project tells. The
+  library must be capable of either arrangement; the recommendation is that the app renders the
+  ticket as a **view** and the approve button stays on the desk. It does not block the library
+  work either way.
+- **Verification needs a different client from our baseline.** The vendored
+  `docs/extensions/client-matrix.mdx` lists Claude web, Claude Desktop, VS Code Copilot, Goose,
+  Postman, MCPJam and others — **not** Claude Code, which is the client every measurement in this
+  repo was taken against. An e2e demonstration means a custom connector on Claude Desktop or
+  claude.ai, or MCPJam.
+
+**A genuine opportunity, worth designing for rather than discovering.** A client that renders no
+elicitation may still render a `ui://` app, so the pick-a-desk question that the Claude Code
+desktop app currently answers without showing anyone (see the honest-decline work, PR #65) could
+become a two-button panel instead of a refusal. That reframes a measured limitation as a design
+driver.
+
+**Smaller than it looks.** The app iframe's callbacks arrive as ordinary `tools/call` through the
+host, so nothing new touches dispatch and the existing input/output validation gate still stands
+in front of every call — but that is a claim to *pin with a test*, not to assume.
+
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
 - [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** The 2026-07-28 revision

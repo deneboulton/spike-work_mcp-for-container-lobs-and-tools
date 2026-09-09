@@ -760,6 +760,15 @@ variables.
 The span tree ends at the .NET boundary: the container legs (kernel → router → app) are not in
 it, deliberately — see ARCHITECTURE.md, *"Why the trace stops at the .NET boundary"*.
 
+Two more switches exist for a deployment rather than a demo. `--Telemetry:MetricCardinalityLimit`
+states how many distinct tag combinations each caller-tagged stream may hold before the rest fold
+into `otel.metric.overflow` — it defaults to the SDK's own 2000, so it changes nothing until you
+lower or raise it. `--Telemetry:AspNetCoreInstrumentation=true` adds a request span around each
+call, with the health probes filtered out; it is off by default because this bridge's MCP session
+and `subscriptions/listen` streams are long-lived, and a request span over one of those stays open
+for as long as the client is attached. Log lines in `logs/` carry `[traceId/spanId]` either way,
+so a line joins to the span that produced it.
+
 ## Run in the OpenFin container
 
 Start Vite servers and the bridge first, then launch apps into the container:
