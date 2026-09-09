@@ -113,6 +113,22 @@ internal sealed class FakeAgent : IAsyncDisposable
     /// <summary>Drop the socket without a close handshake — a process that died, not one that left.</summary>
     public void Abort() => _socket.Abort();
 
+    /// <summary>
+    /// Close our own half and keep reading, which is what an agent shutting down politely does.
+    /// The half-close is the point: it ends the bridge's receive loop while leaving this socket
+    /// able to take the bridge's answering close frame, so
+    /// <see cref="ClosedWith"/>/<see cref="CloseDescription"/> capture what the bridge actually
+    /// sent rather than what we sent it. <see cref="Abort"/> is the opposite case and is why both
+    /// exist: one leaves, the other dies.
+    ///
+    /// <para>Only safe for an agent nobody is still fanning out to. A frame that arrives after the
+    /// half-close and calls for an answer would try to send on a <c>CloseSent</c> socket, and the
+    /// pump's catch clauses do not cover what that throws — the failure would surface as a
+    /// timeout waiting for the close rather than as itself.</para>
+    /// </summary>
+    public Task CloseOutputAsync(CancellationToken ct = default) =>
+        _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "agent closing", ct);
+
     /// <summary>Await the first received frame satisfying <paramref name="match"/>.</summary>
     public async Task<JsonElement> WaitForAsync(Func<JsonElement, bool> match, string what, TimeSpan? budget = null)
     {
@@ -183,7 +199,11 @@ internal sealed class FakeAgent : IAsyncDisposable
         using var message = new MemoryStream();
         try
         {
-            while (_socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            // CloseSent as well as Open, so a HALF-closed socket (see CloseOutputAsync) keeps
+            // reading long enough to receive the bridge's answering close frame. Stopping at Open
+            // would have made the polite-departure case unobservable: we would close, the bridge
+            // would answer, and nothing would be listening.
+            while (_socket.State is WebSocketState.Open or WebSocketState.CloseSent && !ct.IsCancellationRequested)
             {
                 message.SetLength(0);
                 WebSocketReceiveResult result;
