@@ -4,6 +4,12 @@ Guidance for Claude Code sessions in this repo. For what the system *is*, read
 README.md → ARCHITECTURE.md; for work state, TASKS.md is authoritative — keep it
 updated in the same commit as the work it describes.
 
+**Starting cold, or picking up the next piece of work?** TASKS.md opens with a
+*"Start here"* section: what state the repo is in, what to read in what order, and
+the self-contained briefs for the work that is ready to be taken. Read the rest of
+this file first — the house rules below bind every session, agent and orchestrator
+alike — then go there.
+
 ## Working model: orchestrator + agents
 
 Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
@@ -24,6 +30,21 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   Briefs must be self-contained (agents start cold): embed the repo context, the item's
   spec, the house rules below, and the gotchas — agents don't inherit this file's
   conversation context.
+- **Exception, agreed 2026-09-09: complex coding goes to a Fable agent the user invokes.**
+  The orchestrator still owns every architecture decision, the review integration and the
+  brief itself — what moved is the typing, not the deciding. So a handed-over brief must
+  arrive with its decisions already made and written down (TASKS.md → *"Ready to hand to a
+  Fable agent"*), and an agent that finds one under-specified should say so and stop rather
+  than choose for the repo. The orchestrator keeps the small and mechanical tier inline.
+  **Live e2e does not move**: an implementation agent runs `dotnet test dotnet` and
+  `npm test` and never starts the bridge, the dev servers or an MCP client, so every brief's
+  acceptance is split into the agent's half and the orchestrator's.
+- **Ranking work: production libraries first** (Dene, 2026-09-09). The purpose of this repo
+  is the production-quality code and its implementation; the apps, desks and demo surfaces
+  exist to *demonstrate* that code. When two pieces of work compete, the one that improves
+  `Platform.Core` / `Mcp.Core` / `Mcp.Server` / `Fdc3.Core` / `Fdc3.Server` outranks the one
+  whose payoff is a better demo — and never sell a library feature on its demo value, or
+  treat a demo-app policy question as though it blocked library work.
 - **Docs carry the learning, not just the state**: where two spec revisions shaped a
   design (MCP 2025-11-25 vs 2026-07-28), the docs and the code comments say what each
   revision offered, what the design kept constant across them and why — the end state,

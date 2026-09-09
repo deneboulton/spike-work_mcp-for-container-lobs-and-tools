@@ -37,6 +37,32 @@ public sealed class ShutdownTests
     }
 
     /// <summary>
+    /// The other direction of the same courtesy, and the reason it is worth a test of its own:
+    /// `docs/FDC3-WIRE-SPEC.md` publishes a close-code table to app teams and states that its
+    /// numerals and reason texts come from real close frames. Five of its rows were captured over
+    /// a raw socket; the two `1000` variants are asserted here instead, because provoking them by
+    /// hand needs a graceful stop of a detached bridge — kill it and you get `1006`, which is a
+    /// different row.
+    ///
+    /// <para>This is the AGENT-initiated variant: an agent that closes its own half is answered
+    /// with a normal closure and the reason `bye`, not left to time out at the TTL. An agent
+    /// reading that reason knows it was heard.</para>
+    /// </summary>
+    [Fact]
+    public async Task An_agent_that_closes_politely_is_answered_with_a_normal_close_and_a_reason()
+    {
+        using var host = BridgeHost.Create();
+        await using var agent = await host.ConnectAsync("leaving", AgentBehaviour.Responsive);
+
+        await agent.CloseOutputAsync();
+
+        await BridgeHost.WaitUntilAsync(() => agent.ClosedWith is not null, "the bridge to answer the close");
+        Assert.Equal(WebSocketCloseStatus.NormalClosure, agent.ClosedWith);
+        Assert.Equal("bye", agent.CloseDescription);
+        Assert.False(agent.Aborted, "the socket was aborted rather than closed");
+    }
+
+    /// <summary>
     /// The drain is BOUNDED, and that bound is what makes shutdown safe to wait on. A peer that
     /// has stopped taking delivery cannot hold the whole host open: the per-agent budget is spent
     /// once, concurrently across agents, and then the sockets are closed regardless.

@@ -214,6 +214,12 @@ seven digits when trailing zeros are trimmed ([1.3](#13-step-2-hello-bridge-to-y
 Examples showing what **you** send are constructed, not captured — they are inputs, and the
 bridge's acceptance of them is asserted by the test suites rather than by a recording.
 
+A third kind appears once, in the close-code table in [1.9](#19-connection-failure-variants): two rows whose
+**reason text** is observed but whose **numeral** is the .NET status enum, because the assembled-host
+suite runs over an in-process transport with no RFC 6455 framing. That row says so where it stands.
+It is called out here because "captured" and "asserted" are different strengths of evidence, and
+this document's whole argument is that you should be able to tell which one you are reading.
+
 ---
 
 ## 1. Connecting
@@ -747,12 +753,22 @@ out-of-order frame closes the socket instead of producing an error frame.** Afte
 `Active`, a malformed *intent request* is answered with an error frame and your socket
 survives. See [5.3](#53-malformed-frames-two-different-treatments).
 
-Close codes you may observe. **The numerals and reason texts below were captured from real close
-frames**, not derived from the server's status enum:
+Close codes you may observe. **Every reason text below is a string the bridge actually sends**,
+never a paraphrase — and the numerals are evidenced two different ways, which is worth knowing
+before you rely on one.
 
-| Code | Meaning here | Reason text (examples) | Provoked by, as captured |
+Four rows were **captured over a raw socket**: the condition in the last column was provoked
+against a running bridge and the numeral read off the close frame that came back. The two `1000`
+variants are **pinned by the test suite** instead — `ShutdownTests` drives the assembled host
+in-process and asserts `WebSocketCloseStatus.NormalClosure` (the enum member behind `1000`)
+together with the exact reason, once for the bridge's own drain and once for an agent that closed
+its own half. So for that row the reason text is observed and the numeral is the .NET constant,
+not a byte off a wire; provoking it by hand would need a graceful stop of a *detached* bridge, and
+killing one instead gives you `1006`, a different row (below).
+
+| Code | Meaning here | Reason text (examples) | Evidence: provoked by, or pinned by |
 |---|---|---|---|
-| `1000` Normal | Orderly: drain complete, or bridge shutting down | `bye`, `bridge shutting down` | Host shutdown, with the drain running |
+| `1000` Normal | Orderly: you closed your own half, or the bridge is shutting down | `bye` when you closed first; `bridge shutting down` when the bridge did | Both asserted by `ShutdownTests` (see above), not hand-captured |
 | `1001` Endpoint unavailable | You stopped reading, or went silent past TTL + grace | `unresponsive`, `socket closed`, `socket error` | Connected, then sent nothing past `AgentTtlMs` + `DegradedGraceMs` |
 | `1002` Protocol error | Bad frame, wrong step, junk bytes, handshake deadline | `MalformedMessage`, `expected handshake`, `handshake timeout`, `frame received in a terminal state` | Sent `not json at all`; sent a `findIntentRequest` before handshaking |
 | `1008` Policy violation | Authentication failed, or name refused | the authenticator's message, e.g. `the requested agent name is unavailable` | Second agent requesting a taken name under `DuplicateNamePolicy=reject`. **Preceded by an `authenticationFailed` frame** carrying the same message — read that before the socket goes |

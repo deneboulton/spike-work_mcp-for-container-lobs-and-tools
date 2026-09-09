@@ -2,6 +2,33 @@
 
 Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[x]` done.
 
+## Start here — picking up this repo cold (2026-09-09)
+
+**Everything committed is merged and green**: 543 xunit + 250 vitest, zero warnings, `main` clean.
+Nothing is half-finished, so nothing below is a rescue job — each item is a fresh piece of work.
+
+Read in this order:
+
+1. **`CLAUDE.md`** — house rules, and they bind agents and orchestrator equally. The two that catch
+   people out: *spec fidelity* (never write a wire shape, field name or timeout from memory — quote
+   the vendored copy under `spec/`, and vendor it first if it is not there) and *target end state*
+   (the repo presents one coherent current design; update every in-repo app and test in the same
+   commit, and never write docs that narrate history).
+2. **`README.md` → `ARCHITECTURE.md`** — what the system is and why the seams fall where they do.
+3. **`docs/CAPABILITIES.md`** — the per-component lookup: what each component owns, refuses, does
+   not own, and where its gaps are. Written to be trusted, so it is also the file most likely to
+   need updating when you change a boundary.
+
+**The work that is ready to be picked up** is in
+[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09), three
+self-contained briefs in recommended order — trace context on our own envelope, MCP Apps
+(`ui://`), and bounding the metric tag value. Each names its own blockers, its non-negotiable
+constraints, and what "done" looks like. The architecture decisions in them are already settled;
+they are written to be implemented, not re-litigated.
+
+Gates before any commit: `dotnet test dotnet` and `npm test`. Build gotchas — a running bridge
+locks DLLs, and a zero-byte `rpswa.dswa.cache.json` breaks every later build — are in `CLAUDE.md`.
+
 ## Core build → tagged `v0.1-app-direct`
 
 The app-direct foundation: `@platform/interop` (envelope bus over WebSocket + OpenFin +
@@ -1295,11 +1322,17 @@ sending extra members cannot make our frame non-conformant. Do not "fix" either;
   2026-09-06) Its ref page offers both. Checked every in-repo mention: ARCHITECTURE, CAPABILITIES,
   FDC3-COVERAGE and PRODUCTION-READINESS all say "Request/Response" without the qualifier, so
   nothing misclassifies it and nothing needed changing.
-- [ ] **Capture close code `1000` over a raw socket.** The other five are captured; `1000` is proven
-  by `ShutdownTests` driving the real drain over a real `WebSocketClient`, which is arguably better
-  evidence — but the session that tried could not deliver Ctrl+C to a detached process. Worth ten
-  minutes from a terminal that can, purely so the doc's close-code table is uniformly
-  session-captured.
+- [x] **Close code `1000`: the claim was fixed rather than the capture** (closed 2026-09-09). The
+  item existed because `docs/FDC3-WIRE-SPEC.md` told app teams every numeral and reason in its
+  close-code table came from a real close frame, and `1000` alone had not been hand-captured —
+  provoking it needs a *graceful* stop of a detached bridge, and killing one yields `1006`, a
+  different row. Chasing the capture would have bought nothing the code did not already prove, so
+  the table now says what each row's evidence actually is, and `ShutdownTests` was extended to make
+  that honest: it already asserted the bridge's own drain (`bridge shutting down`), and now also
+  asserts the agent-initiated half (`bye`) — an agent that closes its own half is answered with a
+  normal closure and a reason rather than left to time out. `FakeAgent` grew `CloseOutputAsync`,
+  and its receive loop now continues in `CloseSent` so a half-closed socket can still read the
+  bridge's answering frame; without that the polite departure was unobservable.
 
 ### Open, still
 
@@ -1839,9 +1872,22 @@ policy rather than bridge behaviour. Written test-first against the assembled ho
 
 ## Ready to hand to a Fable agent (written 2026-09-09)
 
-*Both are library work. Read `CLAUDE.md` first — house rules, the spec-fidelity rule, and the
-live-verification recipe — then `docs/CAPABILITIES.md` to find who owns what. Neither brief may
-be started from a summary of the spec: quote the vendored copy.*
+*All three are library work. Read `CLAUDE.md` first — house rules, the spec-fidelity rule, and the
+live-verification recipe — then `docs/CAPABILITIES.md` to find who owns what. No brief may be
+started from a summary of the spec: quote the vendored copy.*
+
+**Why these are handed over at all, given CLAUDE.md.** The house rules reserve complex production
+code and every architecture decision for the main session, and agents get scripted runs and
+mechanical docs passes. These briefs are a **stated exception** (Dene, 2026-09-09): complex coding
+now goes to a Fable agent the user invokes deliberately. What did *not* move is the design
+authority — every architecture decision in these three is already made and recorded here, so the
+brief is an instruction to implement, not an invitation to re-decide. If a brief turns out to be
+under-specified, say so and stop rather than choosing for the repo.
+
+**Live end-to-end verification is still the orchestrator's**, per CLAUDE.md: an implementation
+agent runs `dotnet test dotnet` and `npm test` and must not start the bridge, the dev servers or an
+MCP client. Each *Done when* below is therefore split — what the agent can finish alone, and what
+has to be confirmed against a real client afterwards.
 
 ### Brief 1 — trace context on our own envelope (do this first)
 
@@ -1854,6 +1900,24 @@ not have been observed even if it were correct).
 (`dotnet/src/Platform.Core/Protocol/Envelope.cs` and its zod twin in
 `packages/interop/src/protocol`), carrying the W3C `traceparent` string, so the container legs
 (kernel → router → app) can join the span tree instead of being correlated only by invocation id.
+
+**The decisions that are already made, because they are the ones parity tests police and there is
+no existing convention to infer them from — `Envelope` is a flat record with no `_meta` bag:**
+
+- The member is named **`traceparent`**, lower-case on the wire in both languages, matching the
+  W3C header name exactly. Optional (`string?` / `.optional()`); absent is the normal case and
+  must stay legal, since every existing producer omits it.
+- **`tracestate` does not travel.** It is vendor-routing state whose value is meaningless without
+  the vendor that wrote it, and nothing in this repo reads it. Carrying an unread field on every
+  envelope would be cargo. Revisit only if a real backend asks for it.
+- `Envelope.Create` gains a **trailing optional parameter** (`string? traceparent = null`) rather
+  than a new overload or post-construction mutation, so every existing call site compiles
+  unchanged and the record stays immutable.
+- It rides **every `MessageKind`**, not just request/response. A publish is a hop too, and
+  restricting it would mean a span tree that silently loses its broadcast legs.
+- **A malformed value is treated as absent**, never an error. Trace context is an operator's
+  convenience riding on a caller's request and must never cost the caller its call — the rule
+  `McpSurfaceMap.TraceContextOf` already follows on the way in.
 
 **Constraints that are not negotiable.**
 
@@ -1874,6 +1938,14 @@ where an operator sees anything — the TS kernel/router/app boot has to *start 
 propagated context and export them, which means an OpenTelemetry-JS pipeline on that side that
 does not exist today. Phase A alone carries a context nobody consumes. Scope both, and say which
 one is being delivered.
+
+**Done when** (phase A) the field round-trips in both languages with golden-JSON parity tests both
+ways; a tool call carrying a client `traceparent` stamps the same trace on the outbound envelope;
+a malformed or absent value is treated as absent and never costs the caller its call; the FDC3
+socket frames are demonstrably unchanged; `ARCHITECTURE.md` "Why the trace stops at the .NET
+boundary" is amended rather than deleted, since half of what it explains stops being true; and
+`docs/PRODUCTION-READINESS.md` no longer nominates this as the first gap. Both suites green,
+zero warnings.
 
 ### Brief 2 — MCP Apps (`ui://` embedded UI)
 
@@ -1925,6 +1997,18 @@ driver.
 host, so nothing new touches dispatch and the existing input/output validation gate still stands
 in front of every call — but that is a claim to *pin with a test*, not to assume.
 
+**Done when — the agent's half**: the extension's spec is vendored under `spec/` with a MANIFEST
+naming source, tag, date and blob SHAs; an app can declare a view on the neutral registration wire
+and the MCP projection turns it into a `ui://` resource plus `_meta.ui` on the tool, pinned by the
+assembled-host suite; a call originating from the app is shown to pass the same input/output
+validation as any other; the surface is labelled `[MCP 2026-07-28]` with a row in
+`docs/SPEC-COVERAGE.md`'s Era column; `docs/CAPABILITIES.md` and `docs/USING-WITH-CLAUDE.md`
+describe it in the same commit. Both suites green, zero warnings.
+
+**Then the orchestrator's half**, which the agent must not attempt: driving a real client until one
+outside the Claude Code family has actually rendered the view. Until that happens the feature is
+implemented, not demonstrated, and the docs should say which.
+
 ### Brief 3 — bound the metric tag VALUE, not just the budget (smallest of the three)
 
 **Why it is worth doing at all**, given the budget landed in September 2026: a budget bounds the
@@ -1971,21 +2055,28 @@ each is a one-line narrowing): `docs/PRODUCTION-READINESS.md` telemetry section,
 comment on `BridgeDiagnostics.RecordResolution`, and `ARCHITECTURE.md` "The instruments live in
 the core", whose closing paragraphs are written around this being the half that had not landed.
 
+**Done when** a name that resolved to nothing records the bucket on both metric streams while the
+span and the log still carry it verbatim — asserted, not asserted-about; every other resolution
+verdict still records the real name; the cardinality test is rebuilt on registered tools and still
+discriminates (it must fail if the views are removed); and the four docs above state only the part
+that is still open. Both suites green, zero warnings.
+
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
-- [ ] **MCP Apps (`ui://` embedded UI) — headline candidate.** The 2026-07-28 revision
-  is final and MCP Apps is an official extension (`io.modelcontextprotocol/ui`; the
-  vendored `docs/extensions/client-matrix.mdx` lists Claude web and Claude Desktop as
-  supporting it; the C# SDK ships `ModelContextProtocol.Extensions.Apps`): the order
-  ticket rendered *inside* the MCP client. Trigger: after Stage 6 phase 1 — it needs
-  the 2.x SDK and a 2026-07-28-capable client. (Carried from the Stage 3
-  migration-watch item.) The wider
-  OpenFin feature mapping (attested identity, interop-broker override, lifecycle
-  liveness, manifest intents as launch directory, snapshots for compound launch) is
-  in ARCHITECTURE.md Design feedback #1. Acceptance sketch: InteropRouterCore grows an
-  `fdc3` raise binding behind the existing seam; app-direct and kernel-bus modes keep
-  working unchanged; targetAppId targeting survives (no resolver UI on headless
-  calls); bridge-side input/output validation demonstrably still gates every call.
+- [~] **MCP Apps (`ui://` embedded UI)** — no longer a candidate for deliberation: its trigger
+  (Stage 6, the 2.x SDK, a 2026-07-28-capable client) has passed and the architecture decision is
+  settled. It has moved up to **Brief 2** in
+  [Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09). Nothing
+  further is decided here; that brief is the single source.
+- [ ] **The wider OpenFin feature mapping** — attested identity, interop-broker override,
+  lifecycle liveness, manifest intents as a launch directory, snapshots for compound launch. The
+  reasoning is in ARCHITECTURE.md Design feedback #1. Acceptance sketch: `InteropRouterCore` grows
+  an `fdc3` raise binding behind the existing seam; app-direct and kernel-bus modes keep working
+  unchanged; targetAppId targeting survives (no resolver UI on headless calls); bridge-side
+  input/output validation demonstrably still gates every call. *(This sketch used to sit under the
+  MCP Apps bullet above, where it did not belong — it is about FDC3 raise routing in the router,
+  not about embedded UI, and reading the two as one item made MCP Apps look as though it required
+  a router change that it does not.)*
 
 ## Design feedback resolutions (2026-07-12)
 
