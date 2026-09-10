@@ -2,10 +2,11 @@
 
 Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-## Start here — picking up this repo cold (2026-09-09)
+## Start here — picking up this repo cold (2026-09-11)
 
-**Everything committed is merged and green**: 563 xunit + 256 vitest, zero warnings, `main` clean.
-Nothing is half-finished, so nothing below is a rescue job — each item is a fresh piece of work.
+**Everything committed is merged and green**: 563 xunit + 275 vitest (+22 skipped without a live
+bridge), zero warnings, `main` clean. Nothing is half-finished, so nothing below is a rescue job —
+each item is a fresh piece of work.
 
 Read in this order:
 
@@ -21,12 +22,18 @@ Read in this order:
 
 **The work that is ready to be picked up** is in
 [Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): two
-self-contained briefs still open, in recommended order — MCP Apps (`ui://`) and bounding the
-metric tag value. The first brief, trace context on our own envelope, was delivered on
-2026-09-10 (phase A, the wire, live-verified the same day); its entry records what landed and
-the container-side phase B that needs a design decision before it can be briefed. Each brief names its own blockers, its non-negotiable constraints, and what "done"
-looks like. The architecture decisions in them are already settled; they are written to be
-implemented, not re-litigated.
+self-contained briefs still open, in recommended order — **Brief 3, bounding the metric tag
+value** (library work, small, fully specified) and then **Brief 2, MCP Apps (`ui://`)**, whose
+step 0 is vendoring the extension's spec. The first brief, trace context on our own envelope,
+is done in full — both phases merged in PR #68 on 2026-09-10 (`97f3c43`), live-verified — and
+its entry is now the record of the decisions plus two small follow-ons listed under
+[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11). Each brief names its own blockers,
+its non-negotiable constraints, and what "done" looks like. The architecture decisions in them
+are already settled; they are written to be implemented, not re-litigated.
+
+After those, what remains is not ready to brief: Stage 6 Phase 3 (stateless-only) waits on the
+client population, the Stage 4+ candidates and the ARCHITECTURE design-feedback queue wait on a
+decision.
 
 Gates before any commit: `dotnet test dotnet` and `npm test`. Build gotchas — a running bridge
 locks DLLs, and a zero-byte `rpswa.dswa.cache.json` breaks every later build — are in `CLAUDE.md`.
@@ -1891,7 +1898,7 @@ agent runs `dotnet test dotnet` and `npm test` and must not start the bridge, th
 MCP client. Each *Done when* below is therefore split — what the agent can finish alone, and what
 has to be confirmed against a real client afterwards.
 
-### Brief 1 — trace context on our own envelope — DELIVERED, phase A (2026-09-10)
+### Brief 1 — trace context on our own envelope — DELIVERED, both phases (PR #68, merged 2026-09-10 as `97f3c43`)
 
 - [x] **Phase A, the wire** (Fable, 2026-09-10; branch `feat/trace-context-on-envelope`).
   `Envelope.Traceparent` / `EnvelopeSchema.traceparent`, optional, every `MessageKind`, golden-JSON
@@ -2117,6 +2124,24 @@ span and the log still carry it verbatim — asserted, not asserted-about; every
 verdict still records the real name; the cardinality test is rebuilt on registered tools and still
 discriminates (it must fail if the views are removed); and the four docs above state only the part
 that is still open. Both suites green, zero warnings.
+
+## Smaller than a brief (open, 2026-09-11)
+
+Follow-ons from Brief 1 that are recorded as honest gaps in `docs/CAPABILITIES.md` and
+`docs/PRODUCTION-READINESS.md` rather than briefed, because each needs one decision first.
+
+- [ ] **App handlers do not receive the trace context.** `@platform/platform`'s wrappers hand an
+  app `(input, meta)`, so a bus request an app makes from inside a handler starts a fresh trace
+  instead of nesting under the desk's `bus.serve` span (the span still covers the handler's
+  duration). Decision needed: extend `meta` with the context, or add a third argument — either
+  is a change to the app-facing contract the ladder's rung 1 promises, so it is the app SDK's
+  call, not the bus's. Once decided it is a small change with one vitest in
+  `packages/platform`.
+- [ ] **OTLP export from the browser pages has not been exercised against a collector.** The
+  console exporter was verified live; `VITE_OTLP_TRACES_URL` is wired but unproven. An
+  orchestrator live check the day a collector (e.g. an OTel Collector or Jaeger on `:4318`) is
+  available: point both `Telemetry:Otlp` and `VITE_OTLP_TRACES_URL` at it and confirm one trace
+  shows the bridge's and the container's spans together.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
