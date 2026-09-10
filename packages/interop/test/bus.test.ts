@@ -3,6 +3,7 @@ import { PlatformBus, IGNORE_REQUEST } from '../src/bus/bus.js';
 import { MemoryHub, MemoryTransport } from '../src/transport/memory.js';
 import { ErrorCodes, PlatformError, isPlatformError } from '../src/errors.js';
 import { setLogLevel } from '../src/logger.js';
+import { contextFromTraceparent } from '../src/tracing.js';
 
 setLogLevel('error');
 
@@ -238,7 +239,7 @@ describe('PlatformBus', () => {
     await expect(a.request('t/x', {})).resolves.toBe('ok');
   });
 
-  it('puts a caller-supplied traceparent on the request and publish envelopes, and nowhere else', async () => {
+  it('with no SDK registered, a given context rides the request and publish envelopes unchanged, and nowhere else', async () => {
     const hub = new MemoryHub();
     const { bus: a } = makeBus(hub, 'app-a');
     const { bus: b } = makeBus(hub, 'app-b');
@@ -254,10 +255,13 @@ describe('PlatformBus', () => {
       return 'ok';
     });
 
-    // The TS side starts no spans of its own (that is the follow-on work); what it does is
-    // carry a context it was handed, so a relay can pass the bridge's span through unchanged.
-    a.publish('t/x', { n: 1 }, { traceparent });
-    await a.request('t/work', {}, { traceparent });
+    // No SDK is registered in this file, so the bus's spans are the API's no-ops — which still
+    // hand a valid parent through. That is the uninstrumented-hop rule: a page with nothing
+    // installed relays the bridge's span verbatim (bus.tracing.test.ts pins what changes once
+    // an SDK is registered).
+    const ctx = contextFromTraceparent(traceparent);
+    a.publish('t/x', { n: 1 }, { context: ctx });
+    await a.request('t/work', {}, { context: ctx });
     await flush();
 
     expect(seen).toEqual([

@@ -58,12 +58,12 @@ export const EnvelopeSchema = z.object({
    * the TS side parses it: `z.object` strips undeclared keys, so a field left out of the schema
    * would be silently dropped by every transport's parse and never reach a handler.
    *
-   * The TS side records no spans yet (that is the follow-on work, see TASKS.md); what it does
-   * is what the W3C rules ask of an uninstrumented hop — carry a context it was handed through
-   * unchanged, so the bridge's dispatch span reaches the app as the parent it can join. A
-   * value is carried verbatim, never validated: trace context is an operator's convenience
-   * riding on a caller's message, and a malformed one must never cost the caller its call.
-   * `tracestate` deliberately does not travel — vendor-routing state nothing here reads.
+   * Written by `PlatformBus` from the span it opened for the request (see `tracing.ts`): with an
+   * SDK registered on the page that is the hop's own span, and with none it is the context the
+   * hop was handed, unchanged — what the W3C rules ask of an uninstrumented hop. A value is
+   * carried verbatim, never validated: trace context is an operator's convenience riding on a
+   * caller's message, and a malformed one must never cost the caller its call. `tracestate`
+   * deliberately does not travel — vendor-routing state nothing here reads.
    */
   traceparent: z.string().optional(),
 });

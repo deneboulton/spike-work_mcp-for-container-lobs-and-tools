@@ -5,6 +5,15 @@ import { backoffDelay, sleep, withTimeout } from '../retry.js';
 import { TypedEmitter, type Unsubscribe } from '../events.js';
 import { newId } from '../ids.js';
 import type { Transport, TransportSession } from '../transport/transport.js';
+import { context as otelContext, type Context } from '@opentelemetry/api';
+import {
+  TraceAttributes,
+  contextFromTraceparent,
+  endSpan,
+  startClientSpan,
+  startServerSpan,
+  traceparentOf,
+} from '../tracing.js';
 
 export type BusState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
@@ -48,19 +57,28 @@ export interface RequestOptions {
    */
   onProgress?: (payload: unknown) => void;
   /**
-   * W3C `traceparent` to stamp on the outgoing envelope. The TS side starts no spans of its
-   * own; a caller that passes this is almost always a RELAY (the kernel, the router) handing
-   * on the context it received, so the bridge's dispatch span reaches the app as the parent
-   * it can join. Carried verbatim — a hop that records nothing must change nothing.
+   * The trace context to parent this request's span under and to carry on the envelope as
+   * `traceparent`. Explicit rather than ambient on purpose: a browser page has no reliable
+   * ambient context across `await` without a zone-patching context manager, which a bus
+   * library must not impose, so a relay (the kernel, the router) passes on the context its
+   * handler was given — the third argument of {@link RequestHandler} — exactly as the .NET
+   * side threads an `ActivityContext` at its seams. Omitted, the active context is used,
+   * which is the right thing for a synchronous caller and harmless for everyone else.
    */
-  traceparent?: string;
+  context?: Context;
 }
 
 /** The subset of {@link RequestOptions} a fire-and-forget publish can carry. */
-export type PublishOptions = Pick<RequestOptions, 'traceparent'>;
+export type PublishOptions = Pick<RequestOptions, 'context'>;
 
 export type EnvelopeHandler = (env: Envelope) => void;
-export type RequestHandler = (payload: unknown, env: Envelope) => Promise<unknown> | unknown;
+/**
+ * `ctx` is the context the request is being served under: the SERVER span the bus opened for
+ * it, parented to whatever the envelope carried. A handler that makes bus requests of its own
+ * passes it on (`{ context: ctx }`) so its work nests under this one; a handler that does not
+ * can ignore it, and every existing handler does.
+ */
+export type RequestHandler = (payload: unknown, env: Envelope, ctx: Context) => Promise<unknown> | unknown;
 
 interface Pending {
   resolve: (value: unknown) => void;
@@ -184,12 +202,16 @@ export class PlatformBus {
 
   /** Fire-and-forget publish. Buffered (bounded) while reconnecting. */
   publish(topic: string, payload: unknown, options?: PublishOptions): void {
+    // The context rides; no span is opened. A span per publish would bury a trace under
+    // heartbeats and channel ticks, and a publish awaits nothing, so there is no duration to
+    // record — the receiver's handler is where the interesting time is spent.
+    const traceparent = traceparentOf(options?.context ?? otelContext.active());
     const env = createEnvelope({
       kind: MessageKind.Publish,
       topic,
       source: this.identity,
       payload,
-      ...(options?.traceparent !== undefined ? { traceparent: options.traceparent } : {}),
+      ...(traceparent !== undefined ? { traceparent } : {}),
     });
     this.dispatchOrQueue(env);
   }
@@ -201,12 +223,18 @@ export class PlatformBus {
         retryable: true,
       });
     }
+    // One CLIENT span per request, and its context is what the envelope carries — so the far
+    // side's SERVER span becomes this span's child. With no SDK registered the span is a
+    // no-op that still hands the parent context through, which is how a hop on a page with
+    // nothing installed relays a `traceparent` unchanged (see tracing.ts).
+    const { span, context: spanContext } = startClientSpan(topic, options?.context);
+    const traceparent = traceparentOf(spanContext);
     const env = createEnvelope({
       kind: MessageKind.Request,
       topic,
       source: this.identity,
       payload,
-      ...(options?.traceparent !== undefined ? { traceparent: options.traceparent } : {}),
+      ...(traceparent !== undefined ? { traceparent } : {}),
     });
     const timeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
 
@@ -222,13 +250,22 @@ export class PlatformBus {
       await this.transport.send(env);
     } catch (err) {
       this.pending.delete(env.id);
-      throw PlatformError.from(err, ErrorCodes.Disconnected);
+      const perr = PlatformError.from(err, ErrorCodes.Disconnected);
+      endSpan(span, perr);
+      throw perr;
     }
 
-    return (await withTimeout(promise, timeoutMs, `request ${topic}`, {
-      ...(options?.signal ? { signal: options.signal } : {}),
-      onTimeout: () => this.pending.delete(env.id),
-    })) as T;
+    try {
+      const result = (await withTimeout(promise, timeoutMs, `request ${topic}`, {
+        ...(options?.signal ? { signal: options.signal } : {}),
+        onTimeout: () => this.pending.delete(env.id),
+      })) as T;
+      endSpan(span);
+      return result;
+    } catch (err) {
+      endSpan(span, PlatformError.from(err));
+      throw err;
+    }
   }
 
   /**
@@ -270,10 +307,29 @@ export class PlatformBus {
 
   private async serveRequest(env: Envelope, handler: RequestHandler): Promise<void> {
     const replyTopic = Topics.replies(env.source.instanceId);
+    // One SERVER span per request served, parented to the context the envelope carried — the
+    // requester's CLIENT span, wherever it lives (the .NET bridge's dispatch span, another
+    // page's bus). The handler runs with that context active AND receives it as an argument:
+    // the former covers synchronous callers for free, the latter is what survives an `await`
+    // (see RequestHandler). The reply carries no context: W3C has no response-side
+    // propagation, and the requester already holds the span the answer belongs to.
+    //
+    // The span covers the SEND of the reply, not just the handler: a reply that fails to
+    // leave (the bus mid-blip) is the case an operator opens the trace for, and a `bus.serve`
+    // that read OK beneath a `bus.request` that timed out would have the tree contradicting
+    // itself with the only evidence in a console line that has scrolled away.
+    const { span, context: ctx } = startServerSpan(env.topic, env.source.appId, contextFromTraceparent(env.traceparent));
+    let failure: PlatformError | undefined;
     let reply: Envelope;
     try {
-      const result = await handler(env.payload, env);
-      if (result === IGNORE_REQUEST) return; // declined: someone else will answer
+      const result = await otelContext.with(ctx, () => handler(env.payload, env, ctx));
+      if (result === IGNORE_REQUEST) {
+        // Declined: someone else will answer. The span is still real work the bus did — the
+        // request was delivered here — so it ends normally, marked as not ours.
+        span.setAttribute(TraceAttributes.ignored, true);
+        endSpan(span);
+        return;
+      }
       reply = createEnvelope({
         kind: MessageKind.Response,
         topic: replyTopic,
@@ -282,13 +338,13 @@ export class PlatformBus {
         correlationId: env.id,
       });
     } catch (err) {
-      const perr = PlatformError.from(err, ErrorCodes.HandlerError);
-      this.log.warn('request handler failed', { topic: env.topic, code: perr.code, msg: perr.message });
+      failure = PlatformError.from(err, ErrorCodes.HandlerError);
+      this.log.warn('request handler failed', { topic: env.topic, code: failure.code, msg: failure.message });
       reply = createEnvelope({
         kind: MessageKind.Error,
         topic: replyTopic,
         source: this.identity,
-        payload: perr.toJSON(),
+        payload: failure.toJSON(),
         correlationId: env.id,
       });
     }
@@ -296,6 +352,11 @@ export class PlatformBus {
       await this.transport.send(reply);
     } catch (err) {
       this.log.warn('failed to send reply', { topic: env.topic, err: String(err) });
+      // A handler failure is the more specific fact when both happen; the send failure only
+      // fills in when the handler had succeeded.
+      failure ??= PlatformError.from(err, ErrorCodes.Disconnected);
+    } finally {
+      endSpan(span, failure);
     }
   }
 

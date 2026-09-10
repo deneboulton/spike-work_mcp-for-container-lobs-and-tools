@@ -10,6 +10,7 @@ import {
   PlatformError,
   RegisterCapabilitiesSchema,
   Topics,
+  contextFromTraceparent,
   setLogLevel,
   type AppRegistryEntry,
   type CapabilityRegistration,
@@ -734,7 +735,7 @@ describe('ingress → router → app', () => {
    * and a direct request — so the container legs join the bridge's trace instead of arriving
    * with no context at all.
    */
-  it('relays the satellite traceparent through the kernel and the router to the app, unchanged', async () => {
+  it('with no SDK registered, relays the satellite traceparent through the kernel and the router to the app unchanged', async () => {
     const { hub, satellite } = await harness([], noLauncher);
     const traceparent = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
 
@@ -770,7 +771,7 @@ describe('ingress → router → app', () => {
           timeoutMs: 900,
         },
       },
-      { traceparent },
+      { context: contextFromTraceparent(traceparent) },
     );
     await satellite.request(
       KernelTopics.kernelIngress,
@@ -778,7 +779,7 @@ describe('ingress → router → app', () => {
         type: 'kernel.ingress',
         invocation: { type: 'request', topic: 'tools/fx-sales/get-fx-quote', payload: {}, timeoutMs: 900 },
       },
-      { traceparent },
+      { context: contextFromTraceparent(traceparent) },
     );
 
     expect(arrived).toEqual([traceparent, traceparent]);

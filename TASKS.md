@@ -1926,18 +1926,34 @@ has to be confirmed against a real client afterwards.
   appeared in the desk's DOM (`ORD-MTW2SMVC`). Probe technique worth keeping: a second WebSocket to
   `ws://localhost:7346/bus` from any browser tab, `{type:'sub', topics:[…]}`, sees every envelope on
   those topics without disturbing the call.
-- [ ] **Phase B — the container side records spans** (NOT decided; an orchestrator design
-  decision before any brief). Phase A carries a context nobody on the TS side acts on yet. What
-  has to be decided, not inferred: which OpenTelemetry-JS packages the kernel, router and app boot
-  take (and whether apps take any — the ladder's rung-1 promise is eleven lines); where the spans
-  start (`PlatformBus.handleRequests` is the one place every inbound request passes, but the bus is
-  a library that has so far taken no telemetry dependency, so it may want a seam rather than a
-  dependency); how a browser page exports (OTLP/HTTP to a collector is the standard answer, and
-  the dev posture of "sane with nothing installed" has to hold); and whether the TS hops should
-  then *replace* the relayed value with their own span (they must, once they record — relaying
-  unchanged is only right for a hop that records nothing). Two legs stay out of reach regardless:
-  native delivery (`raiseNative` — `fdc3.raiseIntent` has no place for the field) and the FDC3
-  socket frames (spec-fixed).
+- [x] **Phase B — the container side records spans** (2026-09-10; direction from Dene: "do the
+  idiomatic dotnet thing", i.e. mirror the .NET posture). Decisions, as taken: the libraries
+  (`@platform/interop`, `@platform/kernel`) depend only on `@opentelemetry/api` (the BCL
+  `ActivitySource` analogue); `PlatformBus` opens a `bus.serve` `SERVER` span per request served
+  and a `bus.request` `CLIENT` span per request sent, and a publish carries the context with no
+  span (heartbeats); the W3C string is hand-rendered/parsed in `tracing.ts` because the API's
+  global propagator is a no-op until an SDK registers one; context is threaded **explicitly**
+  (handlers receive `(payload, env, ctx)`, `request`/`publish` take `{ context }`) rather than
+  through a zone-patching context manager the bus must not impose; the SDK is wired only at
+  composition roots by the new `@platform/telemetry-web` (`enableWebTracingFromEnv`, switched by
+  `VITE_CONSOLE_TRACES` / `VITE_OTLP_TRACES_URL`, registering nothing otherwise) — the bridge's
+  two switches, by name; hops replace the relayed value with their own span once they record, and
+  relay it unchanged when they don't (pinned both ways: `bus.test.ts` + `kernel.test.ts` no-SDK,
+  `bus.tracing.test.ts` + kernel `tracing.test.ts` against a real in-memory SDK). Kernel and router
+  annotate the served span with `platform.intent` / `platform.target.app_id`; the router's
+  liveness query nests under the route. Still out of reach: native delivery (`raiseNative`), the
+  FDC3 socket frames, and — recorded as an honest gap in CAPABILITIES — app handlers in
+  `@platform/platform`, which do not yet receive the context. The apps' `traceparent` string
+  option from phase A was removed in favour of `context` (target end state, no duality).
+  **Live-verified 2026-09-10** (kernel topology, ws hub, `VITE_CONSOLE_TRACES=true` on the
+  kernel, router and desk pages, TS SDK client over streamable HTTP): one traced `tools/call`
+  produced, in the caller's trace id, `bus.serve platform/kernel/ingress` on the kernel (parent =
+  the bridge's dispatch span, annotated `platform.intent`/`platform.target.app_id`) →
+  `bus.request platform/router/route` → `bus.serve` on the router → `bus.request
+  platform/kernel/query` and `bus.request platform/intents/CreateFxOrder` beneath it → `bus.serve`
+  on the desk, every span parented to the one before, all OK; a second call refused by the desk
+  ("ticket already awaiting approval") carried the ERROR status back up every hop. OTLP export
+  was NOT exercised (no collector on this machine) — only the console exporter.
 
 The decisions below are kept as the record of *why the wire looks the way it does*; they were
 implemented as written.

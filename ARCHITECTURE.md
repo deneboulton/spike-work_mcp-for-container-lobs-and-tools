@@ -1593,16 +1593,39 @@ parser so the process has one leniency rule rather than two. What does **not** t
 `tracestate`: vendor-routing state whose value means nothing without the vendor that wrote it,
 read by nothing here, so carrying it on every envelope would be cargo.
 
-The TypeScript side records no spans yet. The kernel and the router therefore do what the W3C
-rules ask of an uninstrumented hop — they pass the inbound `traceparent` through **unchanged**
-(`KernelControlPlane.handleIngress`, `InteropRouterCore.route`/`raise`), so the bridge's dispatch
-span reaches the app as the parent it can join, and inventing a fresh id at a hop that exports
-nothing would only insert a span nobody receives. Starting real spans on that side — an
-OpenTelemetry-JS pipeline in the kernel, router and app boot — is the remaining half of the
-intra-container breakdown, recorded in `docs/PRODUCTION-READINESS.md` and TASKS.md; until it
-lands, the container legs carry a context they do not yet act on. One leg cannot be reached at
-all: an intent delivered natively (`InteropRouterCore.raiseNative`) goes through the container's
-own FDC3 API, which has no place for the field.
+The TypeScript side mirrors the .NET posture exactly, and the mirror is the design. The
+libraries (`@platform/interop`, `@platform/kernel`) take only `@opentelemetry/api` — the
+analogue of the BCL's `ActivitySource`: a publication API that is a no-op until something
+subscribes — and never a package that records or exports. `PlatformBus` opens one `SERVER`
+span per request it serves (`bus.serve`, parented to the context the envelope carried) and one
+`CLIENT` span per request it sends (`bus.request`, whose context becomes the envelope's
+`traceparent`); a publish carries the context and opens no span, because a span per heartbeat
+would bury the trace. The kernel and router annotate the span they serve under with the
+invocation (`platform.intent`, `platform.target.app_id`). Whether any of it is *recorded* is
+decided once, at a composition root: `@platform/telemetry-web` wires the OpenTelemetry-JS SDK
+when a page boots with `VITE_CONSOLE_TRACES=true` or `VITE_OTLP_TRACES_URL` set, and registers
+nothing otherwise — the bridge's "sane with nothing installed" rule, by name and by switch.
+
+Two properties fall out of that, and both are pinned rather than assumed. **A page with nothing
+registered relays the context unchanged**: the API's no-op tracer hands a valid parent through
+to the child span verbatim, so the hop does what the W3C rules ask of an uninstrumented one and
+the bridge's dispatch span reaches the desk untouched (`kernel.test.ts`, the relay test). **A
+page with an SDK registered replaces it with its own span**: the same code, now recording,
+parents kernel → router → desk beneath the bridge's dispatch span in one trace and puts each
+hop's own span id on the wire (`bus.tracing.test.ts`, `tracing.test.ts` in the kernel package,
+both against a real in-memory SDK). The W3C string is rendered and parsed by hand
+(`tracing.ts`) rather than through the API's global propagator, which is itself a no-op until
+an SDK sets one and would strip the context at every hop on an unconfigured page.
+
+Context is threaded **explicitly**, not read ambiently, and that is the one place the two
+sides differ in mechanism while agreeing in shape. .NET's `Activity.Current` flows across
+`await` for free; a browser's does not without a zone-patching context manager, which a bus
+library must not impose on every page that imports it. So a served handler receives its context
+as an argument and passes it on (`{ context: ctx }`) — the same explicit `ActivityContext` at a
+seam that `IToolCatalog.CallAsync` and `IRemoteIntentGateway` use. A reply carries nothing,
+for the reason the .NET side's replies carry nothing. One leg cannot be reached at all: an
+intent delivered natively (`InteropRouterCore.raiseNative`) goes through the container's own
+FDC3 API, which has no place for the field.
 
 Where the trace **does** stop is the FDC3 socket, and the reason is **conformance**: Desktop
 Agent Bridging frames are spec-fixed, and a non-standard field on a conformant frame breaks every
