@@ -36,7 +36,7 @@ public sealed class IntentFanoutTests
     private sealed class ThrowingBroker : IPeerIntentBroker
     {
         public Task FanOutAsync<TPayload>(string requestType, TPayload payload, PeerAsk ask, IntentCollation collation,
-            Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess, AgentSession? destination, CancellationToken ct) =>
+            Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess, AgentSession? destination, CancellationToken ct, System.Diagnostics.ActivityContext parent = default) =>
             Task.CompletedTask;
 
         public Task ForwardRaiseAsync(AgentSession target, RaiseIntentRequestPayload payload, PeerAsk ask, IRaiseRelay relay, CancellationToken ct) =>

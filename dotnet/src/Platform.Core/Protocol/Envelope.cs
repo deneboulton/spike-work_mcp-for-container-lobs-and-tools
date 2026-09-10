@@ -19,7 +19,33 @@ public sealed record Envelope
     public long Ts { get; init; }
     public JsonElement Payload { get; init; }
 
-    public static Envelope Create(string kind, string topic, Participant source, object? payload, string? correlationId = null) => new()
+    /// <summary>
+    /// W3C trace context, as the <c>traceparent</c> header string, so a hop on the other side
+    /// of this envelope can record its span under the sender's rather than starting a trace of
+    /// its own. Spelled exactly like the header, lower-case, in both languages: a reader who
+    /// knows the field from an HTTP request should recognise it here, and the two twins must
+    /// not be left to a casing policy to agree on.
+    ///
+    /// <para>Optional, and absent is the normal case — a producer with no ambient span sends
+    /// the envelope it always sent. It rides every <see cref="MessageKind"/>, a publish
+    /// included: a broadcast is a hop too, and a tree that silently lost its fan-out legs
+    /// would read as complete when it is not. Carried as the string rather than parsed
+    /// (see <c>Diagnostics/TraceContext</c>) because a malformed value is treated as absent,
+    /// never as a protocol error: trace context is an operator's convenience riding on a
+    /// caller's message, and must never cost the caller its call.</para>
+    ///
+    /// <para><c>tracestate</c> deliberately does not travel. It is vendor-routing state whose
+    /// value means nothing without the vendor that wrote it, and nothing in this platform reads
+    /// it; an unread field on every envelope would be cargo. Revisit if a real backend asks.</para>
+    /// </summary>
+    public string? Traceparent { get; init; }
+
+    /// <summary>
+    /// <paramref name="traceparent"/> is a trailing optional rather than a second overload so
+    /// that every existing call site compiles unchanged and the record stays immutable — the
+    /// context is decided at the moment the envelope is minted, never patched on afterwards.
+    /// </summary>
+    public static Envelope Create(string kind, string topic, Participant source, object? payload, string? correlationId = null, string? traceparent = null) => new()
     {
         Id = Guid.NewGuid().ToString(),
         Kind = kind,
@@ -28,6 +54,7 @@ public sealed record Envelope
         Source = source,
         Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         Payload = PlatformJson.ToElement(payload),
+        Traceparent = traceparent,
     };
 }
 

@@ -579,7 +579,11 @@ internal static class McpSurfaceMap
     /// respectively" (spec/mcp/2026-07-28 basic/index.mdx, SEP-414). A value that does not
     /// parse is treated as absent rather than as an error: trace context is an operator's
     /// convenience riding on a caller's request, and a malformed one must never cost the
-    /// caller its call. Revision-neutral — the keys are read whenever they are sent.
+    /// caller its call. Revision-neutral — the keys are read whenever they are sent. This
+    /// method only locates the keys in <c>_meta</c>; the parse and the leniency rule are
+    /// <see cref="Platform.Core.Diagnostics.TraceContext.Parse"/>, shared with the bus
+    /// envelope's own <c>traceparent</c>, so the process has one parser rather than two that
+    /// could disagree on what "malformed" means.
     /// </summary>
     public static System.Diagnostics.ActivityContext TraceContextOf(System.Text.Json.Nodes.JsonObject? meta)
     {
@@ -590,9 +594,7 @@ internal static class McpSurfaceMap
         var traceState = meta["tracestate"] is System.Text.Json.Nodes.JsonValue stateNode && stateNode.GetValueKind() == JsonValueKind.String
             ? stateNode.GetValue<string>()
             : null;
-        return System.Diagnostics.ActivityContext.TryParse(parentNode.GetValue<string>(), traceState, isRemote: true, out var context)
-            ? context
-            : default;
+        return Platform.Core.Diagnostics.TraceContext.Parse(parentNode.GetValue<string>(), traceState);
     }
 
     /// <summary>

@@ -41,6 +41,65 @@ public class ProtocolJsonTests
         Assert.DoesNotContain("correlationId", json);
     }
 
+    // ---- trace context on the envelope -------------------------------------------------
+    //
+    // The member is spelled exactly like the W3C header it carries, lower-case, in both
+    // languages — so that a reader who knows `traceparent` from an HTTP request recognises it
+    // here, and so that the TS zod twin (envelope.ts) and this record cannot disagree on a
+    // casing the camelCase policy would otherwise have decided for us.
+
+    [Fact]
+    public void Envelope_carries_the_trace_context_under_the_w3c_header_name()
+    {
+        const string traceparent = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01";
+        var env = Envelope.Create(
+            MessageKind.Request,
+            Topics.Intent("CreateFxOrder"),
+            new Participant("mcp-bridge", "instance-1"),
+            new { hello = "world" },
+            correlationId: null,
+            traceparent: traceparent);
+
+        var json = JsonSerializer.SerializeToElement(env, PlatformJson.Options);
+
+        Assert.Equal(traceparent, json.GetProperty("traceparent").GetString());
+        Assert.Equal(traceparent, env.Traceparent);
+    }
+
+    [Fact]
+    public void Envelope_with_no_trace_context_omits_the_field()
+    {
+        // Absent is the normal case: every producer that has no ambient span sends exactly the
+        // envelope it sent before the field existed.
+        var env = Envelope.Create(MessageKind.Publish, Topics.Control, new Participant("a", "b"), new { });
+        var json = JsonSerializer.Serialize(env, PlatformJson.Options);
+        Assert.DoesNotContain("traceparent", json);
+        Assert.Null(env.Traceparent);
+    }
+
+    [Fact]
+    public void Parses_a_ts_envelope_carrying_trace_context()
+    {
+        // Golden sample: packages/interop createEnvelope output with `traceparent` supplied.
+        const string wire = """
+        {
+          "v": 1,
+          "id": "5e0f7bb8-0f43-4b2f-9b9e-2f4f6a1c2d3e",
+          "kind": "request",
+          "topic": "platform/router/route",
+          "source": { "appId": "platform-kernel", "instanceId": "kernel-1" },
+          "ts": 1760000000000,
+          "traceparent": "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
+          "payload": { "type": "router.route" }
+        }
+        """;
+
+        var env = JsonSerializer.Deserialize<Envelope>(wire, PlatformJson.Options);
+
+        Assert.NotNull(env);
+        Assert.Equal("00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01", env.Traceparent);
+    }
+
     [Fact]
     public void Parses_an_envelope_as_produced_by_the_ts_side()
     {

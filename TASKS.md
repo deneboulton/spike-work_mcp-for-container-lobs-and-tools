@@ -4,7 +4,7 @@ Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[
 
 ## Start here — picking up this repo cold (2026-09-09)
 
-**Everything committed is merged and green**: 543 xunit + 250 vitest, zero warnings, `main` clean.
+**Everything committed is merged and green**: 563 xunit + 256 vitest, zero warnings, `main` clean.
 Nothing is half-finished, so nothing below is a rescue job — each item is a fresh piece of work.
 
 Read in this order:
@@ -20,11 +20,13 @@ Read in this order:
    need updating when you change a boundary.
 
 **The work that is ready to be picked up** is in
-[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09), three
-self-contained briefs in recommended order — trace context on our own envelope, MCP Apps
-(`ui://`), and bounding the metric tag value. Each names its own blockers, its non-negotiable
-constraints, and what "done" looks like. The architecture decisions in them are already settled;
-they are written to be implemented, not re-litigated.
+[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): two
+self-contained briefs still open, in recommended order — MCP Apps (`ui://`) and bounding the
+metric tag value. The first brief, trace context on our own envelope, was delivered on
+2026-09-10 (phase A, the wire, live-verified the same day); its entry records what landed and
+the container-side phase B that needs a design decision before it can be briefed. Each brief names its own blockers, its non-negotiable constraints, and what "done"
+looks like. The architecture decisions in them are already settled; they are written to be
+implemented, not re-litigated.
 
 Gates before any commit: `dotnet test dotnet` and `npm test`. Build gotchas — a running bridge
 locks DLLs, and a zero-byte `rpswa.dswa.cache.json` breaks every later build — are in `CLAUDE.md`.
@@ -1889,17 +1891,56 @@ agent runs `dotnet test dotnet` and `npm test` and must not start the bridge, th
 MCP client. Each *Done when* below is therefore split — what the agent can finish alone, and what
 has to be confirmed against a real client afterwards.
 
-### Brief 1 — trace context on our own envelope (do this first)
+### Brief 1 — trace context on our own envelope — DELIVERED, phase A (2026-09-10)
 
-**Why it is first.** `docs/PRODUCTION-READINESS.md` nominates it as the gap worth closing first,
-it is entirely library work with no demo component, and it only became provable in September 2026
-when the stated sampler let spans reach an exporter at all (before that, a joined span tree could
-not have been observed even if it were correct).
+- [x] **Phase A, the wire** (Fable, 2026-09-10; branch `feat/trace-context-on-envelope`).
+  `Envelope.Traceparent` / `EnvelopeSchema.traceparent`, optional, every `MessageKind`, golden-JSON
+  parity both ways. `Platform.Core/Diagnostics/TraceContext` (BCL only: `Current()` renders
+  `Activity.Id`, `Parse()`/`Of(envelope)` go through `ActivityContext.TryParse`, malformed =
+  absent) — and `McpSurfaceMap.TraceContextOf` now parses through it, so the process has one
+  parser. `BusConnection` stamps the ambient span on every request and publish it mints — the
+  kinds that start work at the receiver — so `mcpbridge.dispatch` leaves as the container's
+  parent on both topologies; replies, errors and progress are deliberately unstamped (reviewer
+  finding: on the ws hub the receive path runs inside the peer's socket request activity, so
+  the ambient there is a connection-lifetime, unsampled span that is nobody's unit of work). Honoured on the way in: `RemoteIntentCoordinator` hands `TraceContext.Of(env)` to
+  the gateway (`IRemoteIntentGateway` gained `ActivityContext trace = default` on its three
+  operations, `IPeerIntentBroker.FanOutAsync` a trailing `parent`, `Fdc3Diagnostics.StartActivity`
+  a `parent`), so a container-origin raise and fan-out continue the desk's trace; the bridging
+  frame that leaves for the peer carries nothing, and a test says so. TS: kernel ingress and the
+  router relay the inbound value **unchanged** (`PlatformBus.request/publish` take `traceparent`),
+  which is what the W3C rules ask of an uninstrumented hop. Docs amended in the same commit:
+  ARCHITECTURE "Why the trace stops at the FDC3 boundary" (retitled — half of the old section
+  stopped being true), README, PRODUCTION-READINESS, CAPABILITIES, SPEC-COVERAGE, FLOWS (new
+  sequence). Suites: 563 xunit / 250+ vitest (110 interop, 98 kernel), zero warnings. New tests:
+  `TraceContextTests`, `RemoteIntentCoordinatorTests`, and additions to `ProtocolJsonTests`,
+  `BusConnectionTests`, `DiagnosticsTests` (both dispatchers), `RemoteIntentTests`,
+  `TelemetryTests` (the end-to-end chain through the real host), `protocol.test.ts`,
+  `bus.test.ts`, `kernel.test.ts` (relay across both binding kinds).
+- [x] **Orchestrator's half — live run** (2026-09-10, kernel topology, ws transport, browser-hosted
+  kernel and router, real fx-trader desk, TS SDK client over streamable HTTP). A `tools/call` with
+  `_meta.traceparent = 00-4bf92f35…4736-00f067aa0ba902b7-01` produced, observed by a raw probe
+  socket on `/bus` subscribed to all three hop topics: `platform/kernel/ingress` from the bridge
+  carrying `00-4bf92f35…4736-ffd5f6f2475408da-01` (the caller's trace id, the bridge's own dispatch
+  span id, sampled), then `platform/router/route` from the kernel and `platform/intents/CreateFxOrder`
+  from the router carrying the **identical** string — relayed unchanged, as designed. The ticket
+  appeared in the desk's DOM (`ORD-MTW2SMVC`). Probe technique worth keeping: a second WebSocket to
+  `ws://localhost:7346/bus` from any browser tab, `{type:'sub', topics:[…]}`, sees every envelope on
+  those topics without disturbing the call.
+- [ ] **Phase B — the container side records spans** (NOT decided; an orchestrator design
+  decision before any brief). Phase A carries a context nobody on the TS side acts on yet. What
+  has to be decided, not inferred: which OpenTelemetry-JS packages the kernel, router and app boot
+  take (and whether apps take any — the ladder's rung-1 promise is eleven lines); where the spans
+  start (`PlatformBus.handleRequests` is the one place every inbound request passes, but the bus is
+  a library that has so far taken no telemetry dependency, so it may want a seam rather than a
+  dependency); how a browser page exports (OTLP/HTTP to a collector is the standard answer, and
+  the dev posture of "sane with nothing installed" has to hold); and whether the TS hops should
+  then *replace* the relayed value with their own span (they must, once they record — relaying
+  unchanged is only right for a hop that records nothing). Two legs stay out of reach regardless:
+  native delivery (`raiseNative` — `fdc3.raiseIntent` has no place for the field) and the FDC3
+  socket frames (spec-fixed).
 
-**What.** An additive trace-context field on **our own** bus envelope
-(`dotnet/src/Platform.Core/Protocol/Envelope.cs` and its zod twin in
-`packages/interop/src/protocol`), carrying the W3C `traceparent` string, so the container legs
-(kernel → router → app) can join the span tree instead of being correlated only by invocation id.
+The decisions below are kept as the record of *why the wire looks the way it does*; they were
+implemented as written.
 
 **The decisions that are already made, because they are the ones parity tests police and there is
 no existing convention to infer them from — `Envelope` is a flat record with no `_meta` bag:**

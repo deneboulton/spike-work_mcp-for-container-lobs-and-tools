@@ -148,4 +148,111 @@ public class BusConnectionTests
         var reply = await a.RequestAsync("t/pick", new { }, null, CancellationToken.None);
         Assert.Equal("c", reply.GetString());
     }
+
+    // ---- trace context on the way out ---------------------------------------------------
+    //
+    // The connection stamps whatever span is ambient when it MINTS a request or a publish, the
+    // way HttpClient stamps an outgoing request: the caller does not pass a context, it just
+    // runs its send inside its span. Replies, errors and progress are deliberately NOT
+    // stamped (see the class remarks on BusConnection). Observed at the transport rather than
+    // at the receiving connection, because a receiver never sees its own replies and progress
+    // frames — those are routed to a pending request, not to a subscriber.
+
+    /// <summary>Wraps the in-process transport and keeps every envelope this member sent.</summary>
+    private sealed class RecordingTransport(IBusTransport inner) : IBusTransport
+    {
+        public readonly List<Envelope> Sent = [];
+        public string Name => inner.Name;
+        public Task ConnectAsync(IBusTransportSession session, CancellationToken ct) => inner.ConnectAsync(session, ct);
+        public Task SubscribeAsync(string topic, CancellationToken ct) => inner.SubscribeAsync(topic, ct);
+        public Task UnsubscribeAsync(string topic, CancellationToken ct) => inner.UnsubscribeAsync(topic, ct);
+        public Task SendAsync(Envelope envelope, CancellationToken ct)
+        {
+            lock (Sent) Sent.Add(envelope);
+            return inner.SendAsync(envelope, ct);
+        }
+        public Task CloseAsync() => inner.CloseAsync();
+    }
+
+    private static async Task<(BusConnection Bus, RecordingTransport Transport)> ConnectRecordingAsync(BusHub hub, string appId)
+    {
+        var transport = new RecordingTransport(new LocalHubTransport(hub));
+        var bus = new BusConnection(appId, transport, Microsoft.Extensions.Logging.Abstractions.NullLogger<BusConnection>.Instance,
+            new BusConnectionOptions { DefaultRequestTimeout = TimeSpan.FromMilliseconds(500) });
+        await bus.StartAsync(CancellationToken.None);
+        return (bus, transport);
+    }
+
+    [Fact]
+    public async Task Requests_and_publishes_carry_the_ambient_span_and_the_return_kinds_carry_nothing()
+    {
+        using var source = new System.Diagnostics.ActivitySource("BusConnectionTests");
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = s => s.Name == "BusConnectionTests",
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+
+        var hub = NewHub();
+        var (a, aSent) = await ConnectRecordingAsync(hub, "app-a");
+        var (b, bSent) = await ConnectRecordingAsync(hub, "app-b");
+        await using var _a = a;
+        await using var _b = b;
+
+        string? servingSpan = null;
+        b.HandleRequests("t/work", (env, _) =>
+        {
+            // The responder narrates from inside a span of its own — and even so, the
+            // progress frame carries nothing: what is ambient on a receive path is not the
+            // connection's to hand on (on a hosted transport it is the peer's socket request
+            // activity, not a unit of work), so the return kinds are never stamped.
+            using var serving = source.StartActivity("serve");
+            servingSpan = serving?.Id;
+            b.ReportProgress(env, new { stage = 1 });
+            return ValueTask.FromResult<object?>("ok");
+        });
+        b.HandleRequests("t/fail", (_, _) => throw new PlatformBusException(ErrorCodes.HandlerError, "boom"));
+
+        using (var calling = source.StartActivity("call"))
+        {
+            Assert.NotNull(calling);
+            a.Publish("t/x", new { n = 1 });
+            await a.RequestAsync("t/work", new { }, null, CancellationToken.None);
+            await Assert.ThrowsAsync<PlatformBusException>(() => a.RequestAsync("t/fail", new { }, null, CancellationToken.None));
+
+            Assert.Equal(calling.Id, SentOfKind(aSent.Sent, MessageKind.Publish).Traceparent);
+            Assert.Equal(calling.Id, SentOn(aSent.Sent, MessageKind.Request, "t/work").Traceparent);
+            Assert.NotNull(servingSpan);
+            // On the in-process hub the serving path even runs inside the requester's own
+            // flow, so a span IS ambient for all three return kinds — which is exactly why
+            // asserting absence here has teeth: it fails if anyone reinstates the stamp.
+            Assert.Null(SentOfKind(bSent.Sent, MessageKind.Progress).Traceparent);
+            Assert.Null(SentOfKind(bSent.Sent, MessageKind.Response).Traceparent);
+            Assert.Null(SentOfKind(bSent.Sent, MessageKind.Error).Traceparent);
+        }
+
+        static Envelope SentOfKind(List<Envelope> from, string kind) { lock (from) return Assert.Single(from, e => e.Kind == kind); }
+        static Envelope SentOn(List<Envelope> from, string kind, string topic) { lock (from) return Assert.Single(from, e => e.Kind == kind && e.Topic == topic); }
+    }
+
+    [Fact]
+    public async Task Outbound_envelopes_carry_no_traceparent_when_nothing_is_current()
+    {
+        var hub = NewHub();
+        var (a, aSent) = await ConnectRecordingAsync(hub, "app-a");
+        var (b, bSent) = await ConnectRecordingAsync(hub, "app-b");
+        await using var _a = a;
+        await using var _b = b;
+        b.HandleRequests("t/echo", (_, _) => ValueTask.FromResult<object?>("ok"));
+
+        Assert.Null(System.Diagnostics.Activity.Current);
+        a.Publish("t/x", new { });
+        await a.RequestAsync("t/echo", new { }, null, CancellationToken.None);
+
+        // Absent, not empty: a producer with nothing to say sends the envelope it always sent.
+        lock (aSent.Sent) Assert.All(aSent.Sent, e => Assert.Null(e.Traceparent));
+        lock (bSent.Sent) Assert.All(bSent.Sent, e => Assert.Null(e.Traceparent));
+    }
 }

@@ -94,6 +94,12 @@ public interface IPeerIntentBroker
     /// Deliberately NOT optional: an origin that cannot express a destination should say so at the
     /// call site rather than by omitting an argument, because the two are the spec's two branches and
     /// silently defaulting into one of them is how the field came to be ignored in the first place.
+    ///
+    /// <paramref name="parent"/> IS optional, and for the opposite reason: it is the container's
+    /// trace context when the ask arrived on the bus carrying one, and the fan-out span is the
+    /// first span the bridge records for a container-origin discovery — so without it that
+    /// discovery would start a second, unrelated trace at the bridge's door. A socket-origin ask
+    /// already runs under the bridge's own raise span and leaves it default.
     /// </summary>
     Task FanOutAsync<TPayload>(
         string requestType,
@@ -102,7 +108,8 @@ public interface IPeerIntentBroker
         IntentCollation collation,
         Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess,
         AgentSession? destination,
-        CancellationToken ct);
+        CancellationToken ct,
+        ActivityContext parent = default);
 
     /// <summary>
     /// Forward a pre-targeted raise down <paramref name="target"/>'s socket and relay its
@@ -177,7 +184,8 @@ public sealed class PeerIntentBroker(
         IntentCollation collation,
         Func<AgentResponseFrame, DesktopAgentIdentifier, bool> onSuccess,
         AgentSession? destination,
-        CancellationToken ct)
+        CancellationToken ct,
+        ActivityContext parent = default)
     {
         // A container-origin ask holds no session, so it excludes nothing — and no session id is
         // ever the empty string, so the sentinel cannot accidentally skip a real agent.
@@ -200,7 +208,7 @@ public sealed class PeerIntentBroker(
         // AskPeerAsync records who made it wait. Only the second can answer "which hop spent the
         // budget", and only the first is what a caller experienced — reporting one without the
         // other leaves the obvious follow-up question unanswerable.
-        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.FanOutActivityName, ActivityKind.Client);
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.FanOutActivityName, ActivityKind.Client, parent);
         activity?.SetTag(DiagnosticTags.Direction, direction);
         activity?.SetTag(DiagnosticTags.Operation, operation);
         activity?.SetTag("mcpbridge.fdc3.peer_count", targets.Count);

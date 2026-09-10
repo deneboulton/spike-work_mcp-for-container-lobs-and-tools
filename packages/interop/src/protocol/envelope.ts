@@ -51,6 +51,21 @@ export const EnvelopeSchema = z.object({
   source: ParticipantSchema,
   ts: z.number(),
   payload: z.unknown(),
+  /**
+   * W3C trace context, as the `traceparent` header string — spelled exactly like the header,
+   * lower-case, in both languages, so the C# twin and this schema cannot disagree on a casing.
+   * Optional, and absent is the normal case. It has to be DECLARED here even though nothing on
+   * the TS side parses it: `z.object` strips undeclared keys, so a field left out of the schema
+   * would be silently dropped by every transport's parse and never reach a handler.
+   *
+   * The TS side records no spans yet (that is the follow-on work, see TASKS.md); what it does
+   * is what the W3C rules ask of an uninstrumented hop — carry a context it was handed through
+   * unchanged, so the bridge's dispatch span reaches the app as the parent it can join. A
+   * value is carried verbatim, never validated: trace context is an operator's convenience
+   * riding on a caller's message, and a malformed one must never cost the caller its call.
+   * `tracestate` deliberately does not travel — vendor-routing state nothing here reads.
+   */
+  traceparent: z.string().optional(),
 });
 
 /**
@@ -98,6 +113,7 @@ export function createEnvelope<T>(fields: {
   source: Participant;
   payload: T;
   correlationId?: string;
+  traceparent?: string;
 }): Envelope<T> {
   return {
     v: PROTOCOL_VERSION,
@@ -107,6 +123,9 @@ export function createEnvelope<T>(fields: {
     ...(fields.correlationId !== undefined ? { correlationId: fields.correlationId } : {}),
     source: fields.source,
     ts: Date.now(),
+    // Same treatment as correlationId: the key is absent, not `undefined`, so the wire shape
+    // of an envelope without context is byte-identical to what it was before the field existed.
+    ...(fields.traceparent !== undefined ? { traceparent: fields.traceparent } : {}),
     payload: fields.payload,
   };
 }

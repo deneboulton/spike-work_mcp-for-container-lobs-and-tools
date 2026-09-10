@@ -142,6 +142,50 @@ that delta is the `IInvocationDispatcher` seam (`Direct` vs `KernelIngress`), an
 inner deadlines nest (caller > kernel > router > app) so the most specific timeout
 error wins the race back.
 
+### Trace context along the same call
+
+What to notice: the trace is one tree from the agent to the desk's door, and every hop
+gets its parent from the message in front of it rather than from anything out of band.
+The MCP client's `traceparent` in `_meta` parents the bridge's tool-call span; the
+dispatch span beneath it is stamped on the bus envelope as `traceparent` — the same W3C
+header string, spelled the same way — by the bus connection, not by the dispatcher (it
+stamps whatever span is ambient on every request and publish it mints, the way an outgoing
+HTTP request is stamped; replies, errors and progress carry nothing, because what is
+ambient on a receive path is the peer's socket activity, not a unit of work). The kernel
+and router record no spans of their own yet, so they do what the
+W3C rules ask of an uninstrumented hop: relay the value **unchanged**. The desk receives
+the bridge's dispatch span as the parent it can join. A malformed value anywhere is
+treated as absent and never fails the call.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant MCP as MCP client
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant App as fx-trader
+
+    MCP->>B: tools/call {…, _meta.traceparent: 00-T-C-01}
+    Note over B: span mcpbridge.mcp.tool_call (parent C)<br/>└ span mcpbridge.dispatch = D (parent tool_call)
+    B->>K: kernel.ingress … envelope.traceparent: 00-T-D-01
+    Note over K: no span — relay unchanged
+    K->>R: router.route … envelope.traceparent: 00-T-D-01
+    Note over R: no span — relay unchanged
+    R->>App: intent.raise … envelope.traceparent: 00-T-D-01
+    Note over App: a span started here would be D's child, in trace T<br/>(no OpenTelemetry-JS pipeline yet — open work)
+    App-->>R: response (reply inbox; no traceparent — W3C has no response-side propagation)
+    R-->>K: response
+    K-->>B: response
+    B-->>MCP: CallToolResult
+```
+
+The container-origin FDC3 direction runs the same rule backwards: a `fdc3.remote.*`
+request the kernel sends on the bus with a `traceparent` parents the bridge's
+`mcpbridge.fdc3.raise` / `.fanout` spans, and the bridging frame that then leaves for a
+peer agent carries **nothing** — those frames are spec-fixed (ARCHITECTURE, "Why the
+trace stops at the FDC3 boundary").
+
 ## Native intent delivery (kernel topology, under OpenFin — Stage 4A)
 
 What to notice: the bus carries **control and registration**; the **data** of the call

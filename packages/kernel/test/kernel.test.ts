@@ -726,6 +726,63 @@ describe('ingress → router → app', () => {
 
     expect(result).toEqual({ echoed: { pair: 'EURUSD' } });
   });
+
+  /**
+   * The kernel and the router record no spans of their own yet, so the W3C rule for an
+   * uninstrumented hop applies: pass the inbound context through UNCHANGED. The bridge's
+   * dispatch span is then the parent the app sees, on both binding kinds — an intent raise
+   * and a direct request — so the container legs join the bridge's trace instead of arriving
+   * with no context at all.
+   */
+  it('relays the satellite traceparent through the kernel and the router to the app, unchanged', async () => {
+    const { hub, satellite } = await harness([], noLauncher);
+    const traceparent = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
+
+    const desk = bus(hub, 'fx-sales', 'sales-1');
+    await desk.start();
+    cleanups.push(() => desk.close());
+    const arrived: Array<string | undefined> = [];
+    desk.handleRequests(Topics.intent('CreateFxOrder'), (payload, env) => {
+      const raise = IntentRaiseSchema.parse(payload);
+      if (raise.target && raise.target.appId !== 'fx-sales') return IGNORE_REQUEST;
+      arrived.push(env.traceparent);
+      return { status: 'QUOTED' };
+    });
+    desk.handleRequests('tools/fx-sales/get-fx-quote', (_payload, env) => {
+      arrived.push(env.traceparent);
+      return { rate: 1.1 };
+    });
+    await desk.request(Topics.control, {
+      type: 'capabilities.register',
+      registration: registrationOf('fx-sales', 'sales-1'),
+    });
+
+    await satellite.request(
+      KernelTopics.kernelIngress,
+      {
+        type: 'kernel.ingress',
+        invocation: {
+          type: 'intent',
+          intent: 'CreateFxOrder',
+          contextType: 'demo.fx.order',
+          payload: { pair: 'EURUSD' },
+          target: { appId: 'fx-sales' },
+          timeoutMs: 900,
+        },
+      },
+      { traceparent },
+    );
+    await satellite.request(
+      KernelTopics.kernelIngress,
+      {
+        type: 'kernel.ingress',
+        invocation: { type: 'request', topic: 'tools/fx-sales/get-fx-quote', payload: {}, timeoutMs: 900 },
+      },
+      { traceparent },
+    );
+
+    expect(arrived).toEqual([traceparent, traceparent]);
+  });
 });
 
 describe('router native FDC3 delivery', () => {

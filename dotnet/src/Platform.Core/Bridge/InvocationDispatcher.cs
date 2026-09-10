@@ -48,10 +48,13 @@ public interface IInvocationDispatcher
 /// reporting the same event under different tags — which would make "did the kernel hop cost
 /// us anything?" unanswerable, the one comparison the topology split exists to allow.
 ///
-/// The span wraps the delivery only. It is the LAST span of the trace by design: the container
-/// legs (kernel → router → app) are correlated by invocation id in the logs, not by a
-/// propagated trace context, because our bus envelopes carry no <c>traceparent</c>. See
-/// ARCHITECTURE.md — that is a decision, not an omission.
+/// The span wraps the delivery only, and it is the last span the BRIDGE records — but not the
+/// end of the trace: the envelope that leaves under it carries the span as its
+/// <c>traceparent</c> (see <c>BusConnection</c>), so the container legs (kernel → router →
+/// app) can record theirs beneath it. Whether they do is the container side's business; the
+/// bridge's half is to hand the context over, on every topology, and never to lose it. The
+/// trace does still stop at the FDC3 socket — those frames are spec-fixed. See ARCHITECTURE.md
+/// "Why the trace stops at the FDC3 boundary".
 /// </summary>
 internal static class DispatchInstrumentation
 {

@@ -275,8 +275,16 @@ internal sealed class FakeApp : IAsyncDisposable
                     return ValueTask.FromResult<object?>(IgnoreRequest.Instance);
                 }
             }
+            LastIntentRequest = env;
             return ValueTask.FromResult(handle(raise.Context));
         }));
+
+    /// <summary>
+    /// The most recent intent envelope this desk answered, as it arrived on the bus — for
+    /// assertions about what the bridge put on the wire around the payload (trace context),
+    /// which the payload-only handler cannot see.
+    /// </summary>
+    public Envelope? LastIntentRequest { get; private set; }
 
     /// <summary>Serve a request-bound tool, a template read, or a template completion — all one shape on the wire.</summary>
     public void ServeRequest(string topic, Func<JsonElement, object?> handle) =>

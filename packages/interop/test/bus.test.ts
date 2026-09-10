@@ -238,6 +238,39 @@ describe('PlatformBus', () => {
     await expect(a.request('t/x', {})).resolves.toBe('ok');
   });
 
+  it('puts a caller-supplied traceparent on the request and publish envelopes, and nowhere else', async () => {
+    const hub = new MemoryHub();
+    const { bus: a } = makeBus(hub, 'app-a');
+    const { bus: b } = makeBus(hub, 'app-b');
+    await a.start();
+    await b.start();
+    const traceparent = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
+
+    const seen: Array<{ kind: string; traceparent: string | undefined }> = [];
+    b.subscribe('t/x', (env) => seen.push({ kind: env.kind, traceparent: env.traceparent }));
+    b.handleRequests('t/work', (_payload, env) => {
+      seen.push({ kind: env.kind, traceparent: env.traceparent });
+      b.reportProgress(env, { stage: 1 });
+      return 'ok';
+    });
+
+    // The TS side starts no spans of its own (that is the follow-on work); what it does is
+    // carry a context it was handed, so a relay can pass the bridge's span through unchanged.
+    a.publish('t/x', { n: 1 }, { traceparent });
+    await a.request('t/work', {}, { traceparent });
+    await flush();
+
+    expect(seen).toEqual([
+      { kind: 'publish', traceparent },
+      { kind: 'request', traceparent },
+    ]);
+    // Without one, nothing is invented: the envelope has no key at all, not `undefined`.
+    seen.length = 0;
+    a.publish('t/x', { n: 2 });
+    await flush();
+    expect(seen).toEqual([{ kind: 'publish', traceparent: undefined }]);
+  });
+
   it('rejects requests while disconnected instead of hanging', async () => {
     const hub = new MemoryHub();
     const { bus: a, transport: ta } = makeBus(hub, 'app-a');

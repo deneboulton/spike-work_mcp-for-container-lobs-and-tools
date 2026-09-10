@@ -584,11 +584,17 @@ export class KernelControlPlane {
     // router's throttling/bounding. Progress is advisory: a call that emits none leaves
     // the relay idle, and the −250ms hop margin is unaffected (progress never extends a
     // deadline).
+    //
+    // Trace context relay: the kernel records no span of its own, so it does what the W3C
+    // rules ask of an uninstrumented hop — passes the satellite's `traceparent` through
+    // UNCHANGED, so the bridge's dispatch span is still the parent when the router (and the
+    // app) see the request. Inventing a fresh id here would insert a span nobody exports.
     const routeRequest: RouterRoute = { type: 'router.route', invocation };
     const budget = (invocation.timeoutMs ?? 10_000) - 250;
     return this.bus.request(KernelTopics.routerRoute, routeRequest, {
       timeoutMs: Math.max(budget, 500),
       onProgress: (frame) => this.bus.reportProgress(env, frame),
+      ...(env.traceparent !== undefined ? { traceparent: env.traceparent } : {}),
     });
   }
 

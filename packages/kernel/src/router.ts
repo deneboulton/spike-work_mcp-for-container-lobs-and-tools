@@ -160,7 +160,7 @@ export class InteropRouterCore {
     });
     reporter.report(`received ${invocation.type} ${what}`);
     try {
-      return await this.route(invocation, reporter);
+      return await this.route(invocation, reporter, env.traceparent);
     } catch (err) {
       const perr = PlatformError.from(err);
       this.activity('error', `${invocation.type} ${what} failed: ${perr.code} ${perr.message}`);
@@ -168,7 +168,7 @@ export class InteropRouterCore {
     }
   }
 
-  async route(invocation: Invocation, reporter?: ProgressReporter): Promise<unknown> {
+  async route(invocation: Invocation, reporter?: ProgressReporter, traceparent?: string): Promise<unknown> {
     // A silent reporter for direct callers that don't care about narration (the
     // ingress path always passes a real one). Progress is advisory: the router's
     // routing logic reads identically whether or not anyone is listening.
@@ -181,6 +181,7 @@ export class InteropRouterCore {
       progress.report(`dispatching request ${invocation.topic}`);
       return this.bus.request(invocation.topic, invocation.payload, {
         timeoutMs: this.remaining(deadline),
+        ...(traceparent !== undefined ? { traceparent } : {}),
       });
     }
 
@@ -191,11 +192,11 @@ export class InteropRouterCore {
       const live = handlers.find(
         (h) => h.appId === appId && (instanceId === undefined || h.instanceId === instanceId),
       );
-      if (live) return this.raise(invocation, live, deadline, progress);
-      return this.launchAndRaise(appId, invocation, deadline, progress);
+      if (live) return this.raise(invocation, live, deadline, progress, traceparent);
+      return this.launchAndRaise(appId, invocation, deadline, progress, traceparent);
     }
 
-    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline, progress);
+    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline, progress, traceparent);
     if (handlers.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -204,7 +205,7 @@ export class InteropRouterCore {
     }
 
     const launchable = this.directory?.declaringIntent(invocation.intent) ?? [];
-    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline, progress);
+    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline, progress, traceparent);
     if (launchable.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -222,6 +223,7 @@ export class InteropRouterCore {
     invocation: Extract<Invocation, { type: 'intent' }>,
     deadline: number,
     progress: ProgressReporter,
+    traceparent?: string,
   ): Promise<unknown> {
     const entry = this.directory?.lookup(appId);
     if (!entry || !entry.intents.includes(invocation.intent)) {
@@ -257,7 +259,7 @@ export class InteropRouterCore {
       const live = handlers.find((h) => h.appId === appId);
       if (live) {
         this.activity('launch', `${appId} registered — delivering ${invocation.intent}`);
-        return this.raise(invocation, live, deadline, progress);
+        return this.raise(invocation, live, deadline, progress, traceparent);
       }
       if (Date.now() - lastWaitingAt >= 1_000) {
         progress.report(`still waiting for ${appId} to register…`);
@@ -272,11 +274,19 @@ export class InteropRouterCore {
     );
   }
 
+  /**
+   * `traceparent` is the context the ingress envelope carried, relayed unchanged (the router
+   * records no span of its own — see KernelControlPlane.handleIngress). It rides the bus raise
+   * only: the native plane below goes through the container's own FDC3 API, which has no
+   * place for it, so a natively delivered intent is the one container leg the trace cannot
+   * reach today.
+   */
   private async raise(
     invocation: Extract<Invocation, { type: 'intent' }>,
     target: { appId: string; instanceId: string },
     deadline: number,
     progress: ProgressReporter,
+    traceparent?: string,
   ): Promise<unknown> {
     // Tool arguments become the FDC3-style context, stamped with the registered
     // context type (the router stamps because it is the last hop that knows the
@@ -306,6 +316,7 @@ export class InteropRouterCore {
     progress.report(`raising ${invocation.intent} → ${target.appId}`);
     return this.bus.request(Topics.intent(invocation.intent), raise, {
       timeoutMs: this.remaining(deadline),
+      ...(traceparent !== undefined ? { traceparent } : {}),
     });
   }
 
@@ -338,6 +349,11 @@ export class InteropRouterCore {
     }
   }
 
+  /**
+   * Deliberately relays no trace context: this is a liveness lookup against the kernel, not a
+   * leg of the invocation being delivered, so it does not belong under the caller's span. Once
+   * the router records spans of its own it will sit under the router's, not the bridge's.
+   */
   private async queryHandlers(
     intent: string,
     deadline: number,

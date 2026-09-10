@@ -47,7 +47,17 @@ export interface RequestOptions {
    * progress is advisory, so frames arriving for a request with no sink are dropped.
    */
   onProgress?: (payload: unknown) => void;
+  /**
+   * W3C `traceparent` to stamp on the outgoing envelope. The TS side starts no spans of its
+   * own; a caller that passes this is almost always a RELAY (the kernel, the router) handing
+   * on the context it received, so the bridge's dispatch span reaches the app as the parent
+   * it can join. Carried verbatim — a hop that records nothing must change nothing.
+   */
+  traceparent?: string;
 }
+
+/** The subset of {@link RequestOptions} a fire-and-forget publish can carry. */
+export type PublishOptions = Pick<RequestOptions, 'traceparent'>;
 
 export type EnvelopeHandler = (env: Envelope) => void;
 export type RequestHandler = (payload: unknown, env: Envelope) => Promise<unknown> | unknown;
@@ -173,8 +183,14 @@ export class PlatformBus {
   }
 
   /** Fire-and-forget publish. Buffered (bounded) while reconnecting. */
-  publish(topic: string, payload: unknown): void {
-    const env = createEnvelope({ kind: MessageKind.Publish, topic, source: this.identity, payload });
+  publish(topic: string, payload: unknown, options?: PublishOptions): void {
+    const env = createEnvelope({
+      kind: MessageKind.Publish,
+      topic,
+      source: this.identity,
+      payload,
+      ...(options?.traceparent !== undefined ? { traceparent: options.traceparent } : {}),
+    });
     this.dispatchOrQueue(env);
   }
 
@@ -185,7 +201,13 @@ export class PlatformBus {
         retryable: true,
       });
     }
-    const env = createEnvelope({ kind: MessageKind.Request, topic, source: this.identity, payload });
+    const env = createEnvelope({
+      kind: MessageKind.Request,
+      topic,
+      source: this.identity,
+      payload,
+      ...(options?.traceparent !== undefined ? { traceparent: options.traceparent } : {}),
+    });
     const timeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
 
     const promise = new Promise<unknown>((resolve, reject) => {

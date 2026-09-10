@@ -1,6 +1,6 @@
 // Core surface
 export { connectInterop, DEFAULT_BUS_URL, type Interop, type InteropOptions, type NativeEvents } from './interop.js';
-export { PlatformBus, IGNORE_REQUEST, type BusState, type PlatformBusOptions, type RequestOptions } from './bus/bus.js';
+export { PlatformBus, IGNORE_REQUEST, type BusState, type PlatformBusOptions, type PublishOptions, type RequestOptions } from './bus/bus.js';
 export { IntentRouter, type IntentHandler, type RaiseIntentOptions } from './router/intents.js';
 export { ChannelClient, type ChannelDataListener, type ListenerCountListener, type SnapshotProvider } from './router/channels.js';
 export { BroadcastClient, type ContextListener } from './router/broadcast.js';
