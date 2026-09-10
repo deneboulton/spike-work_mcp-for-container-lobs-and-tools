@@ -13,6 +13,7 @@
     "@demo/fx-contracts": "*",
     "@platform/interop": "*",
     "@platform/platform": "*",
+    "@platform/telemetry-web": "^0.1.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "zod": "^4.4.3"

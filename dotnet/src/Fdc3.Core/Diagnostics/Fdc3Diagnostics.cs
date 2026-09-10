@@ -370,7 +370,18 @@ public sealed class Fdc3Diagnostics(BridgeDiagnostics platform)
         }
     }
 
-    /// <summary>Start a span on the bridge's shared source. Null when nothing is listening.</summary>
-    public Activity? StartActivity(string name, ActivityKind kind = ActivityKind.Internal) =>
-        _source.StartActivity(name, kind);
+    /// <summary>
+    /// Start a span on the bridge's shared source. Null when nothing is listening.
+    /// <paramref name="parent"/> is the container's context when a request arrived on the bus
+    /// carrying one (the envelope's <c>traceparent</c>) — so a container-origin raise or
+    /// discovery continues the desk's trace instead of starting a new one at the bridge's
+    /// door; default means "whatever is ambient", which is right for the socket-origin paths
+    /// whose spans nest under a span the bridge already opened. Same shape as its MCP
+    /// sibling, and BCL for the same reason: this assembly knows nothing about where the
+    /// context came from.
+    /// </summary>
+    public Activity? StartActivity(string name, ActivityKind kind = ActivityKind.Internal, ActivityContext parent = default) =>
+        parent == default
+            ? _source.StartActivity(name, kind)
+            : _source.StartActivity(name, kind, parent);
 }

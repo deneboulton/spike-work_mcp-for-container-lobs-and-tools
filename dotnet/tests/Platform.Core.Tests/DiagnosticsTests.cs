@@ -137,7 +137,7 @@ public class DiagnosticsTests
         var finished = new List<Activity>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == BridgeDiagnostics.ActivitySourceName,
+            ShouldListenTo = source => ReferenceEquals(source, diagnostics.ActivitySource),
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity => { lock (finished) finished.Add(activity); },
         };
@@ -156,6 +156,50 @@ public class DiagnosticsTests
         Assert.Equal("fx-sales", span.GetTagItem(DiagnosticTags.TargetAppId));
         Assert.Equal(DiagnosticOutcomes.Ok, span.GetTagItem(DiagnosticTags.Outcome));
         Assert.Equal(ActivityStatusCode.Ok, span.Status);
+    }
+
+    /// <summary>
+    /// The container leg joins the tree at the dispatch span: the envelope that leaves the bridge
+    /// names that span as its parent, so whatever the kernel, router or app record under it
+    /// slots in below <c>mcpbridge.dispatch</c> rather than starting a trace of its own. Both
+    /// dispatchers, because both hand their envelope to the same connection and the assertion
+    /// is that neither topology loses the context on the way to the bus.
+    /// </summary>
+    [Theory]
+    [InlineData("app-direct")]
+    [InlineData("kernel")]
+    public async Task The_envelope_that_leaves_the_bridge_is_parented_to_the_dispatch_span(string topology)
+    {
+        using var diagnostics = new BridgeDiagnostics();
+        var finished = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => ReferenceEquals(source, diagnostics.ActivitySource),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => { lock (finished) finished.Add(activity); },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var farSide = await ConnectAsync(hub, topology == "kernel" ? "platform-kernel" : "fx-sales");
+        Envelope? received = null;
+        farSide.HandleRequests(topology == "kernel" ? Topics.KernelIngress : Topics.Intent("CreateFxOrder"), (env, _) =>
+        {
+            received = env;
+            return ValueTask.FromResult<object?>(new { status = "QUOTED" });
+        });
+        IInvocationDispatcher dispatcher = topology == "kernel"
+            ? new KernelIngressDispatcher(bridgeBus, diagnostics)
+            : new DirectInvocationDispatcher(bridgeBus, diagnostics);
+
+        await dispatcher.DispatchAsync(Intent(), progress: null, CancellationToken.None);
+
+        var span = Assert.Single(finished, a => a.OperationName == BridgeDiagnostics.DispatchActivityName);
+        Assert.NotNull(received);
+        var carried = TraceContext.Of(received);
+        Assert.Equal(span.TraceId, carried.TraceId);
+        Assert.Equal(span.SpanId, carried.SpanId);
     }
 
     [Fact]

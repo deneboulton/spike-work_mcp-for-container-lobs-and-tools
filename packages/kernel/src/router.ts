@@ -5,6 +5,8 @@ import {
   PlatformError,
   ProgressReporter,
   RouterRouteSchema,
+  TraceAttributes,
+  annotateSpan,
   Topics,
   TypedEmitter,
   createLogger,
@@ -20,6 +22,7 @@ import {
   type PlatformBus,
   type Unsubscribe,
 } from '@platform/interop';
+import type { Context } from '@opentelemetry/api';
 import type { AppDirectory } from './appDirectory.js';
 import type { AppLauncher } from './launcher.js';
 
@@ -120,8 +123,8 @@ export class InteropRouterCore {
 
   start(): void {
     if (this.subscription) throw new PlatformError(ErrorCodes.Internal, 'router already started');
-    this.subscription = this.bus.handleRequests(KernelTopics.routerRoute, (payload, env) =>
-      this.handleRoute(payload, env),
+    this.subscription = this.bus.handleRequests(KernelTopics.routerRoute, (payload, env, ctx) =>
+      this.handleRoute(payload, env, ctx),
     );
   }
 
@@ -140,7 +143,7 @@ export class InteropRouterCore {
     this.activity('route', 'native fabric rebound — subsequent raises use the new interop broker');
   }
 
-  private async handleRoute(payload: unknown, env: Envelope): Promise<unknown> {
+  private async handleRoute(payload: unknown, env: Envelope, ctx: Context): Promise<unknown> {
     const parsed = RouterRouteSchema.safeParse(payload);
     if (!parsed.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed router.route payload', {
@@ -150,6 +153,14 @@ export class InteropRouterCore {
     const invocation = parsed.data.invocation;
     const what = invocation.type === 'intent' ? invocation.intent : invocation.topic;
     this.activity('route', `${invocation.type} ${what}${invocation.target ? ` → ${invocation.target.appId}` : ''} (from ${env.source.appId})`);
+    // The bus opened a SERVER span for this route request (parented to the kernel's request
+    // span); name the invocation on it so an operator reads the tree without opening payloads.
+    // `ctx` is then threaded explicitly through every hop below — the liveness query, the
+    // launch wait and the raise — because nothing ambient survives an `await` in a browser.
+    annotateSpan(ctx, {
+      [TraceAttributes.intent]: what,
+      ...(invocation.target ? { [TraceAttributes.targetAppId]: invocation.target.appId } : {}),
+    });
     // Narrate the stages back upstream along THIS request's correlation. The reporter
     // bounds/throttles the frames; reportProgress drops them if the bus is mid-blip.
     // Emission is unconditional — cheap and advisory — because the router cannot know
@@ -160,7 +171,7 @@ export class InteropRouterCore {
     });
     reporter.report(`received ${invocation.type} ${what}`);
     try {
-      return await this.route(invocation, reporter);
+      return await this.route(invocation, reporter, ctx);
     } catch (err) {
       const perr = PlatformError.from(err);
       this.activity('error', `${invocation.type} ${what} failed: ${perr.code} ${perr.message}`);
@@ -168,7 +179,7 @@ export class InteropRouterCore {
     }
   }
 
-  async route(invocation: Invocation, reporter?: ProgressReporter): Promise<unknown> {
+  async route(invocation: Invocation, reporter?: ProgressReporter, ctx?: Context): Promise<unknown> {
     // A silent reporter for direct callers that don't care about narration (the
     // ingress path always passes a real one). Progress is advisory: the router's
     // routing logic reads identically whether or not anyone is listening.
@@ -181,21 +192,22 @@ export class InteropRouterCore {
       progress.report(`dispatching request ${invocation.topic}`);
       return this.bus.request(invocation.topic, invocation.payload, {
         timeoutMs: this.remaining(deadline),
+        ...(ctx !== undefined ? { context: ctx } : {}),
       });
     }
 
-    const handlers = await this.queryHandlers(invocation.intent, deadline);
+    const handlers = await this.queryHandlers(invocation.intent, deadline, ctx);
 
     if (invocation.target) {
       const { appId, instanceId } = invocation.target;
       const live = handlers.find(
         (h) => h.appId === appId && (instanceId === undefined || h.instanceId === instanceId),
       );
-      if (live) return this.raise(invocation, live, deadline, progress);
-      return this.launchAndRaise(appId, invocation, deadline, progress);
+      if (live) return this.raise(invocation, live, deadline, progress, ctx);
+      return this.launchAndRaise(appId, invocation, deadline, progress, ctx);
     }
 
-    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline, progress);
+    if (handlers.length === 1) return this.raise(invocation, handlers[0]!, deadline, progress, ctx);
     if (handlers.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -204,7 +216,7 @@ export class InteropRouterCore {
     }
 
     const launchable = this.directory?.declaringIntent(invocation.intent) ?? [];
-    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline, progress);
+    if (launchable.length === 1) return this.launchAndRaise(launchable[0]!.appId, invocation, deadline, progress, ctx);
     if (launchable.length > 1) {
       throw new PlatformError(
         ErrorCodes.AmbiguousHandler,
@@ -222,6 +234,7 @@ export class InteropRouterCore {
     invocation: Extract<Invocation, { type: 'intent' }>,
     deadline: number,
     progress: ProgressReporter,
+    ctx?: Context,
   ): Promise<unknown> {
     const entry = this.directory?.lookup(appId);
     if (!entry || !entry.intents.includes(invocation.intent)) {
@@ -253,11 +266,11 @@ export class InteropRouterCore {
     progress.report(`waiting for ${appId} to register…`);
     let lastWaitingAt = Date.now();
     while (this.remaining(deadline) > this.hopMarginMs) {
-      const handlers = await this.queryHandlers(invocation.intent, deadline);
+      const handlers = await this.queryHandlers(invocation.intent, deadline, ctx);
       const live = handlers.find((h) => h.appId === appId);
       if (live) {
         this.activity('launch', `${appId} registered — delivering ${invocation.intent}`);
-        return this.raise(invocation, live, deadline, progress);
+        return this.raise(invocation, live, deadline, progress, ctx);
       }
       if (Date.now() - lastWaitingAt >= 1_000) {
         progress.report(`still waiting for ${appId} to register…`);
@@ -272,11 +285,18 @@ export class InteropRouterCore {
     );
   }
 
+  /**
+   * `ctx` is the route request's own SERVER span (see handleRoute), so the raise below becomes
+   * its child. It rides the bus raise only: the native plane goes through the container's own
+   * FDC3 API, which has no place for a trace context, so a natively delivered intent is the one
+   * container leg the trace cannot reach.
+   */
   private async raise(
     invocation: Extract<Invocation, { type: 'intent' }>,
     target: { appId: string; instanceId: string },
     deadline: number,
     progress: ProgressReporter,
+    ctx?: Context,
   ): Promise<unknown> {
     // Tool arguments become the FDC3-style context, stamped with the registered
     // context type (the router stamps because it is the last hop that knows the
@@ -306,6 +326,7 @@ export class InteropRouterCore {
     progress.report(`raising ${invocation.intent} → ${target.appId}`);
     return this.bus.request(Topics.intent(invocation.intent), raise, {
       timeoutMs: this.remaining(deadline),
+      ...(ctx !== undefined ? { context: ctx } : {}),
     });
   }
 
@@ -338,14 +359,20 @@ export class InteropRouterCore {
     }
   }
 
+  /**
+   * The liveness lookup is work the router does while serving a route, so it sits under the
+   * route's own span (`ctx`) — where "the kernel was slow to answer who is alive" becomes
+   * visible as its own leg instead of vanishing into the raise's duration.
+   */
   private async queryHandlers(
     intent: string,
     deadline: number,
+    ctx?: Context,
   ): Promise<Array<{ appId: string; instanceId: string }>> {
     const response = await this.bus.request(
       KernelTopics.kernelQuery,
       { type: 'kernel.query.handlers', intent },
-      { timeoutMs: Math.min(2_000, this.remaining(deadline)) },
+      { timeoutMs: Math.min(2_000, this.remaining(deadline)), ...(ctx !== undefined ? { context: ctx } : {}) },
     );
     return KernelQueryHandlersResponseSchema.parse(response).handlers;
   }

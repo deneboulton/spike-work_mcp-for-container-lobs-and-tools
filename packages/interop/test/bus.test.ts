@@ -3,6 +3,7 @@ import { PlatformBus, IGNORE_REQUEST } from '../src/bus/bus.js';
 import { MemoryHub, MemoryTransport } from '../src/transport/memory.js';
 import { ErrorCodes, PlatformError, isPlatformError } from '../src/errors.js';
 import { setLogLevel } from '../src/logger.js';
+import { contextFromTraceparent } from '../src/tracing.js';
 
 setLogLevel('error');
 
@@ -236,6 +237,42 @@ describe('PlatformBus', () => {
     // Progress is advisory, so a frame with no tracker neither throws nor interferes
     // with the request settling normally.
     await expect(a.request('t/x', {})).resolves.toBe('ok');
+  });
+
+  it('with no SDK registered, a given context rides the request and publish envelopes unchanged, and nowhere else', async () => {
+    const hub = new MemoryHub();
+    const { bus: a } = makeBus(hub, 'app-a');
+    const { bus: b } = makeBus(hub, 'app-b');
+    await a.start();
+    await b.start();
+    const traceparent = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
+
+    const seen: Array<{ kind: string; traceparent: string | undefined }> = [];
+    b.subscribe('t/x', (env) => seen.push({ kind: env.kind, traceparent: env.traceparent }));
+    b.handleRequests('t/work', (_payload, env) => {
+      seen.push({ kind: env.kind, traceparent: env.traceparent });
+      b.reportProgress(env, { stage: 1 });
+      return 'ok';
+    });
+
+    // No SDK is registered in this file, so the bus's spans are the API's no-ops — which still
+    // hand a valid parent through. That is the uninstrumented-hop rule: a page with nothing
+    // installed relays the bridge's span verbatim (bus.tracing.test.ts pins what changes once
+    // an SDK is registered).
+    const ctx = contextFromTraceparent(traceparent);
+    a.publish('t/x', { n: 1 }, { context: ctx });
+    await a.request('t/work', {}, { context: ctx });
+    await flush();
+
+    expect(seen).toEqual([
+      { kind: 'publish', traceparent },
+      { kind: 'request', traceparent },
+    ]);
+    // Without one, nothing is invented: the envelope has no key at all, not `undefined`.
+    seen.length = 0;
+    a.publish('t/x', { n: 2 });
+    await flush();
+    expect(seen).toEqual([{ kind: 'publish', traceparent: undefined }]);
   });
 
   it('rejects requests while disconnected instead of hanging', async () => {

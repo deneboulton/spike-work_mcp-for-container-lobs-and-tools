@@ -275,7 +275,7 @@ Verdicts are asserted in `dotnet/tests/Platform.Server.Tests/ReadinessTests.cs`.
 - **Production:** put `/readyz` behind the same boundary as the rest of the surface if the bridge is
   ever exposed beyond loopback, and wire the verdict to whatever supervises the process.
 
-### Observability: instrumented in-process, but the trace stops at the .NET boundary
+### Observability: instrumented in-process, and the trace reaches the container on our own bus
 
 **What exists.** One `Meter` and one `ActivitySource` (`OpenFin.McpBridge`, owned by
 `Platform.Core/Diagnostics/BridgeDiagnostics.cs`), instrumented with the BCL only — no
@@ -296,19 +296,31 @@ OpenTelemetry package appears below the composition root. Published today:
 Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
 `mcpbridge.fdc3.fanout`, `mcpbridge.fdc3.raise.forward`.
 
-- **The trace joins the caller's on the way in, and stops at the .NET boundary on the way
+- **The trace joins the caller's on the way in, and leaves on our own envelope on the way
   out.** An MCP client that sends a W3C `traceparent` in its call's `_meta` (SEP-414) gets the
   bridge's `mcpbridge.mcp.tool_call` span as a child of its own, so an agent's trace continues
-  through the bridge rather than restarting at its door. Spans then cover bridge → dispatcher →
-  bus send (and, on the FDC3 side, agent socket → bridge → dispatcher → bus send), and no
-  further (the resolver is counted, not spanned — it is a synchronous routing decision, not a
-  hop that can spend a budget). **Our bus envelopes and the FDC3 bridging
-  frames carry no `traceparent`,** so the container legs (kernel → router → app) are absent from
-  the span tree and are correlated only by invocation id in the logs. A raise that is slow
-  *inside the container* therefore shows up as one long `mcpbridge.dispatch` span with no
-  breakdown. This is a decision, not an oversight — see ARCHITECTURE.md, "Why the trace stops at
-  the .NET boundary"; bridging frames are spec-fixed and a non-standard field would break
-  conformance for every agent that validates them.
+  through the bridge rather than restarting at its door. Spans cover bridge → dispatcher → bus
+  send (and, on the FDC3 side, agent socket → bridge → dispatcher → bus send; the resolver is
+  counted, not spanned — a synchronous routing decision, not a hop that can spend a budget), and
+  the `mcpbridge.dispatch` span is stamped on the bus envelope as its `traceparent`
+  (`Envelope.Traceparent`, on every request and publish the bridge mints, both topologies; replies carry none — W3C has no response-side propagation) so the kernel, router and app receive
+  the bridge's span as the parent to record under. A container-origin FDC3 request carrying one
+  is honoured the same way in reverse. **The container legs record under it**: `PlatformBus`
+  opens a `SERVER` span per request served and a `CLIENT` span per request sent, so a slow raise
+  breaks down into kernel → router → desk beneath `mcpbridge.dispatch`; a page with no SDK
+  registered relays the context unchanged instead. **The FDC3 bridging frames carry no
+  `traceparent`**, and never will without a standards-track change: they are spec-fixed and a
+  non-standard field would break conformance for every agent that validates them — see
+  ARCHITECTURE.md, "Why the trace stops at the FDC3 boundary". Pinned end to end by
+  `TelemetryTests.A_callers_trace_reaches_the_desk_on_the_bus_envelope_as_a_child_of_the_dispatch_span`
+  (bridge → wire) and `packages/kernel/test/tracing.test.ts` (wire → spans, against a real in-memory SDK).
+- **Browser-side export is the bridge's posture, by name.** `@platform/telemetry-web` registers
+  the OpenTelemetry-JS SDK at a page's boot only when `VITE_CONSOLE_TRACES=true` (spans to the
+  page console) or `VITE_OTLP_TRACES_URL` (OTLP/HTTP to a collector) is set; with neither, it
+  registers nothing and the libraries' spans stay the API's no-ops. No zone-patching context
+  manager is installed: the libraries thread the trace context explicitly, so the ambient context
+  only has to survive synchronous code. **Production:** point `VITE_OTLP_TRACES_URL` at the same
+  collector as `Telemetry:Otlp`, and the two halves of a call land in one trace.
 - **Demo-grade — nothing is exported by default.** `Telemetry:Enabled` builds the OpenTelemetry
   pipeline but no exporter is on: `Telemetry:Otlp` is **off** because a developer machine has no
   collector and an exporter aimed at a closed port spends every interval failing for nothing, and
@@ -346,10 +358,15 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   `TelemetryControlsTests`, which drives six distinct tool names under a limit of two and
   asserts the fold, then asserts the default holds all six.
 - **Production:** run a collector and set `Telemetry:Otlp=true` (leave `OtlpEndpoint` unset to
-  honour the standard `OTEL_EXPORTER_OTLP_*` environment variables). The gap worth closing first
-  is **trace propagation onto the bus** — an additive trace-context field on our own envelope
-  would put the kernel and router legs in the same span tree; the FDC3 socket legs cannot follow
-  without a standards-track change.
+  honour the standard `OTEL_EXPORTER_OTLP_*` environment variables), and `VITE_OTLP_TRACES_URL`
+  on the browser side, so the bridge's span and the container's land in one trace. Two legs
+  cannot follow at all: an intent delivered natively (`InteropRouterCore.raiseNative`, the
+  container's own FDC3 API has no place for the field), and the FDC3 socket frames, which
+  cannot without a standards-track change. One honest gap inside the container: an app's own
+  intent handler (`@platform/platform`) does not receive the trace context, so a bus request the
+  app makes *from inside a handler* starts a fresh trace rather than nesting — the bus-level
+  spans still show the handler's duration, and the seam to close it is the app SDK's handler
+  signature, not the bus.
 - **Log correlation is wired** (2026-09-09): the rolling file sink stamps `[{TraceId}/{SpanId}]`
   on every line, so a bridge log line joins to the span that produced it — including the MCP
   SDK's own lines, which are logged inside our request's activity. The console sink deliberately

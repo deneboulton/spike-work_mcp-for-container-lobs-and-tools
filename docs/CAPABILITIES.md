@@ -92,10 +92,10 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 
 **Owns**
 
-- `Envelope` / `Participant` / `MessageKind` (`publish|request|response|error|progress`) — the platform bus wire envelope, `v: 1`
+- `Envelope` / `Participant` / `MessageKind` (`publish|request|response|error|progress`) — the platform bus wire envelope, `v: 1`, including the optional `traceparent` (W3C header string, legal on every kind, never validated on the way in)
 - `Topics` — `platform/control`, `platform/sampling`, `platform/kernel/bridge`, `platform/kernel/ingress`, and the `Intent()`/`Channel()`/`Broadcast()`/`Replies()` builders
 - `ErrorCodes` — the whole internal taxonomy: `TIMEOUT`, `VALIDATION_FAILED`, `NO_HANDLER`, `AMBIGUOUS_HANDLER`, `DISCONNECTED`, `HANDLER_ERROR`, `ABORTED`, `PROTOCOL_ERROR`, `UNAUTHORIZED`, `INTERNAL`; `PlatformBusException` is their carrier
-- `BusConnection` (`IBusConnection`) — the bridge's bus seat: infinite jittered reconnect, re-subscribe on reconnect, correlated request/response with deadlines, bounded outbound publish queue (`OutboundQueueLimit`, default 500, oldest-dropped), non-terminal `onProgress` delivery
+- `BusConnection` (`IBusConnection`) — the bridge's bus seat: infinite jittered reconnect, re-subscribe on reconnect, correlated request/response with deadlines, bounded outbound publish queue (`OutboundQueueLimit`, default 500, oldest-dropped), non-terminal `onProgress` delivery, and the ambient span stamped as `traceparent` on every request and publish it mints (`TraceContext.Current()`; replies, errors and progress deliberately unstamped)
 - `IBusTransport` / `BusHub` / `LocalHubTransport` — the dev in-process fabric and its routing by topic subscription, sender excluded
 - `IgnoreRequest.Instance` — the sentinel a request handler returns to decline without answering, so several handlers can share one topic
 - `CapabilityRegistry` (`ICapabilityRegistry`) — live registrations keyed by `instanceId`; per-item validation, idempotent upsert, `Changed`/`Lifecycle` events, TTL `Sweep`, `LiveByApp()` (newest instance per appId wins)
@@ -110,7 +110,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 - `ISamplingBroker` / `SamplingSessionSelector` / `NullSamplingBroker` — the neutral seam for "ask the connected client's LLM", plus the pure recency+capability selection rule
 - `IInteractionGate` / `NullInteractionGate` — the neutral seam for "ask a human" (`PickCandidateAsync`, `ConfirmAsync`) with `Unsupported` as the degradation contract, plus the protocol-free `InteractionRequest` (key, prompt, optional candidates) and `InteractionRequiredException` — the third outcome, "not without another round trip", which the front end catches at its own handler boundary and converts into whatever its wire calls an input-required result. Core owns it because it unwinds through `ToolCatalog`, which must stay SDK-free
 - `BridgeOptions` (section `Bridge`) — `Transport`, `Topology`, `KernelAppId`, `HeartbeatIntervalMs`, `AppTtlMs`, `SweepIntervalMs`, `HelloIntervalMs`, `DefaultToolTimeoutMs`, `SnapshotTimeoutMs`, `SamplingTimeoutMs`, `DefaultSamplingMaxTokens`, `HubMaxFrameBytes`, `WebSocketKeepAliveMs`, `TaskApprovalTimeoutMs`, `TaskRetentionMs`, `ProgressThrottleMs`, `McpLogLevel`, `OpenFin*`
-- `BridgeDiagnostics` — the single `Meter`/`ActivitySource` named `OpenFin.McpBridge`, `DiagnosticTags`, `DiagnosticOutcomes`, `ResolutionOutcomes`, and the neutral instruments `mcpbridge.resolution.count`, `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active`, span `mcpbridge.dispatch`
+- `BridgeDiagnostics` — the single `Meter`/`ActivitySource` named `OpenFin.McpBridge`, `DiagnosticTags`, `DiagnosticOutcomes`, `ResolutionOutcomes`, and the neutral instruments `mcpbridge.resolution.count`, `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active`, span `mcpbridge.dispatch`; `TraceContext` — the BCL-only render/parse of the W3C `traceparent` (`Current()`, `Parse()`, `Of(envelope)`; malformed = absent), shared by the MCP surface so the process has one parser
 - Wire records: `CapabilityRegistration`, `ToolDefinition`/`ToolBinding`/`ToolAnnotations`/`IconDefinition`, `ResourceDefinition`, `ResourceTemplateDefinition`, `RegistrationAck`, `ToolResultEnvelope` (`platform.toolResult`), `DeferredResultEnvelope` (`platform.deferredResult`), `InvocationProgress`, `KernelIngressMessage`, `KernelRegistryMessage`, `SamplingCreateMessage`/`SamplingResultMessage`, `WsFrame`
 
 **Refuses, and how it says so**
@@ -156,7 +156,7 @@ nor the MCP SDK, a boundary the project reference graph enforces rather than con
 
 - All state is in-process: a restart loses registrations, deferrals and cached channel data (apps re-register on the next hello)
 - `RecordResolution` tags `mcpbridge.capability` with the caller-supplied name **verbatim, including names that matched nothing** — unbounded cardinality from an untrusted source. The composition root states a per-stream budget (`Telemetry:MetricCardinalityLimit`), which bounds the damage; bounding the VALUE (recording `(unknown)` for a name that resolved to nothing) is still open and belongs here rather than at the root
-- The dispatch span is the last of the trace: no `traceparent` rides an `Envelope`, so kernel → router → app legs are correlated by invocation id only
+- The dispatch span reaches the container on the envelope's `traceparent` and the kernel, router and desk record their own spans beneath it (`@platform/interop` on `@opentelemetry/api`); a natively delivered intent (`raiseNative`) carries no context at all, and the FDC3 socket frames never do
 - Duplicate resource URIs across apps resolve last-writer-wins deterministically by appId, which is a silent shadowing rather than an error
 - `BusConnection._connectGate` and the hub's per-socket send semaphore are deliberately never disposed (documented in-place)
 - A registered instance that stops heartbeating survives up to `AppTtlMs` on the MCP surface; the container lifecycle path that beats it is TypeScript-side (kernel topology only)
@@ -272,7 +272,7 @@ from one handler set. Every surface that only one era can reach is labelled in t
 - The dynamic handler set — `WithListToolsHandler`, `WithCallToolHandler`, `WithListResourcesHandler`, `WithListResourceTemplatesHandler`, `WithReadResourceHandler`, `WithCompleteHandler`, `WithSubscribeToResourcesHandler`, `WithUnsubscribeFromResourcesHandler`, `WithSetLoggingLevelHandler`, `WithSubscriptionsListenHandler` — every one reads the live registry rather than attribute-discovered static tools; `WithSubscribeToResourcesHandler`/`WithUnsubscribeFromResourcesHandler`/`WithSetLoggingLevelHandler` are `[MCP 2025-11-25]` and `WithSubscriptionsListenHandler` is `[MCP 2026-07-28]`
 - `RunSessionHandler` — runs once per session for `initialize` clients and **once per request** for 2026-07-28 clients; a per-request run has no `SessionId` and returns early, so no phantom session enters `McpSessionRegistry`, `McpLogForwarder` or `IResourceCoordinator`
 - Declared server capabilities: `Tools { ListChanged = true }`, `Resources { Subscribe = true, ListChanged = true }`, `Completions`, `Logging`, plus the tasks extension (advertised by the SDK's `WithTasks(store)`)
-- `McpSurfaceMap` — the only mapping of our wire records onto SDK types (`IconDefinition` → `Icon` with the single size descriptor promoted to a one-element list; `ToolAnnotations` → SDK `ToolAnnotations`) **and the only place "which era is this client?" is answered**: `IsModern` (over `McpServer.NegotiatedProtocolVersion`), `ToStructuredContent` (objects only for a session, any JSON value from 2026-07-28 per SEP-2106), `DeclaresTasksExtension` (per-request `_meta` opt-in), `TraceContextOf` (W3C `traceparent`/`tracestate` from `_meta`, malformed = absent, parenting the tool-call span), `LiveSurfaceTtl` (`ttlMs: 0` on every cacheable result)
+- `McpSurfaceMap` — the only mapping of our wire records onto SDK types (`IconDefinition` → `Icon` with the single size descriptor promoted to a one-element list; `ToolAnnotations` → SDK `ToolAnnotations`) **and the only place "which era is this client?" is answered**: `IsModern` (over `McpServer.NegotiatedProtocolVersion`), `ToStructuredContent` (objects only for a session, any JSON value from 2026-07-28 per SEP-2106), `DeclaresTasksExtension` (per-request `_meta` opt-in), `TraceContextOf` (locates W3C `traceparent`/`tracestate` in `_meta` and parses them through `Platform.Core.Diagnostics.TraceContext`, malformed = absent, parenting the tool-call span), `LiveSurfaceTtl` (`ttlMs: 0` on every cacheable result)
 - `McpSessionRegistry` — live `McpServer`s with a monotonic connect sequence, so "most recently connected" is answerable
 - `McpListenStreams` / `McpListenStream` / `McpListenHandler` (`McpListenStreams.cs`) — `[MCP 2026-07-28]` the open `subscriptions/listen` streams and the one way to send on them. Per stream: a minted subscriber key (never the request id, which two clients may both use as `1`), the request's `RequestId` as the subscription id, the per-request `McpServer` that is the address, the **granted** filter, and an acknowledgement gate every other send awaits. The handler grants `toolsListChanged`/`resourcesListChanged` when asked plus the `resourceSubscriptions` a live app actually provides, subscribes those in `IResourceCoordinator` under the stream key, writes `notifications/subscriptions/acknowledged` first, holds the request open until the client closes it or the host stops, and on the way out removes the stream and calls `DropSubscriber`. Every frame — the ack, each notification, and the shutdown response — carries `_meta[io.modelcontextprotocol/subscriptionId]`. `WithSubscriptionsListenHandler` is a **full replacement** for the SDK's built-in, deliberately: the SDK's resource subscriptions are an unimplemented TODO in 2.2.0, its list-change routing is keyed to a per-request server instance only a custom handler reaches, and it drops the `listChanged` capability flags for modern clients
 - `McpSamplingBroker` (`ISamplingBroker`) — `[MCP 2025-11-25]`, file-scoped MCP9005 suppression: capability-gated session selection + `McpServer.SampleAsync`; the `maxTokens` fallback to `Bridge:DefaultSamplingMaxTokens`
@@ -362,13 +362,13 @@ nothing outside may depend on a bridging message shape.
 - `IntentRequestRouter` (`IIntentRequestRouter`) — the socket-origin wire face: quota admission, clone-then-background, destination routing (`meta.destination.desktopAgent` first, `payload.app.desktopAgent` as fallback; `RouteDiscovery` turns a destination into "the container alone", "one named peer alone" or a refusal), local raise vs. forward, `SocketRelay` writing both spec phases back down the origin socket, `SendCollated`/`SendRaw`/`SendError`
 - `PeerIntentBroker` (`IPeerIntentBroker`) + `PeerAsk` + `IRaiseRelay` + `IntentCollation` — one fan-out and one forwarded-raise implementation shared by both origins; `Stamp` (the bridge, not the peer, adds `desktopAgent`)
 - `RaiseLoopGuard` (`IRaiseLoopGuard`) — the in-process re-entrancy guard keyed on the **(agent, app) pair**, counted so concurrent raises of the same pair do not clear each other
-- `RemoteIntentGateway` (`IRemoteIntentGateway`) + `RemoteIntentCoordinator` (`IRemoteIntentCoordinator`) — the container-origin direction over `platform/fdc3/remote`; `CollectingRelay` accumulating both phases into one bus response
+- `RemoteIntentGateway` (`IRemoteIntentGateway`) + `RemoteIntentCoordinator` (`IRemoteIntentCoordinator`) — the container-origin direction over `platform/fdc3/remote`; `CollectingRelay` accumulating both phases into one bus response; the coordinator hands the gateway the envelope's trace context (`TraceContext.Of`) so the raise and fan-out spans continue the container's trace
 - `Fdc3RemoteTopics.Remote` and `.RemoteChannel`, `RemoteIntentMessageTypes` (`fdc3.remote.findIntent` / `…findIntentsByContext` / `…raiseIntent` / `…channelEvent`), `RemoteRaisePhase` (`resolution`/`result`), and the request/response records including `route`, `source`, `errorDetail` and `errorPhase`
 - `RemoteChannelEvents` (`addContextListener`/`unsubscribe`/`disconnect`), `RemoteChannelEventRequest` (the pair `channelId` + `desktopAgent`, plus a required-and-nullable `contextType`), `RemoteChannelEventAck` (`Ok`/`Refused`), `RemoteChannelInboundTypes` and `RemoteChannelBroadcastMessage` / `RemoteChannelClosedMessage` — the container-as-holder leg of a remote result channel. Three "Request only" spec exchanges collapsed into one message with an `event` member, **and answered**, because our own link has somewhere to put a refusal and the spec's frames do not
 - `ResultChannelRegistry` (`IResultChannelRegistry`) — the **`Channel` arm of `IntentResult`** and the state the spec requires for it (*"the `AppIdentifier` with `desktopAgent` field MUST be tracked against the private channel's id"*), which must be bridge-side because `Channel` is `{ id, type }` and `additionalProperties: false`. `MintForContainerApp` (one `pc-<guid>` per raise, so two consumers of one stream are private to each other), `RecordAgentCreated`, `BindHolder`, `BindContainerHolder`, `Route`, `RouteFromContainer`, `DropSession`. For a **container** creator it translates the PrivateChannel lifecycle into `channel.listeners` demand on the app's bus channel and repeats each `channel.data` out as one `PrivateChannel.broadcast` per listening holder, stamping the `X` of `channel<X>` on a datum that carries no `type`; for an **agent** creator it relays the frames, with `meta.source` stamped by the bridge. A **holder** is symmetrically either a socket or the container: the container's events arrive as `fdc3.remote.channelEvent` and are re-expanded into the spec's exchanges, and repeats to it are published on `platform/fdc3/remote/channel` instead of sent down a socket. A creating agent's broadcast is repeated OUTWARD to its listening holders (honouring `meta.destination` when the creator did the per-listener expansion itself); a holder's broadcast still goes inward to the creator. Disposable: it holds one bus subscription per app channel and a named `ICapabilityRegistry.Changed` handler, and its `Dispose` tells every holder the channel is over
 - `PrivateChannelMessageTypes` + `PrivateChannelBroadcastPayload` / `PrivateChannelListenerPayload` (whose `contextType` is required-and-nullable, hence `JsonIgnoreCondition.Never`) / `PrivateChannelDisconnectPayload`; `Fdc3Channel` (`private`/`app`/`user`) and `DisplayMetadata`
 - `ResultTypes.IsChannel` / `.ContextTypeOf` live in `Platform.Core` beside the registration wire that carries the string; what the string MEANS to a query — the widening rule — is `IntentCatalog.MatchesResultType`, here
-- `Fdc3Diagnostics` — `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections`, `.requests.active`, `.requests.rejected`, `.raise.duration`, `.fanout.duration`, `.peer.answer.duration`, `.peer.failures`, `.outbound.drops`; spans `mcpbridge.fdc3.raise`, `.fanout`, `.raise.forward`; and the vocabularies `IntentDirections`, `IntentOperations`, `ConnectionRejectReasons`, `RequestRejectReasons`, `PeerFailureReasons`
+- `Fdc3Diagnostics` — `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections`, `.requests.active`, `.requests.rejected`, `.raise.duration`, `.fanout.duration`, `.peer.answer.duration`, `.peer.failures`, `.outbound.drops`; spans `mcpbridge.fdc3.raise`, `.fanout`, `.raise.forward` (`StartActivity` takes an optional parent context for the container-origin paths); and the vocabularies `IntentDirections`, `IntentOperations`, `ConnectionRejectReasons`, `RequestRejectReasons`, `PeerFailureReasons`
 
 **Refuses, and how it says so**
 
@@ -547,8 +547,9 @@ references the OpenTelemetry SDK.
 
 **Owns**
 
-- `Envelope` / `EnvelopeSchema` / `createEnvelope` / `PROTOCOL_VERSION` (= 1) — the one frame every platform message is wrapped in. C# twin: `dotnet/src/Platform.Core/Protocol/Envelope.cs`.
+- `Envelope` / `EnvelopeSchema` / `createEnvelope` / `PROTOCOL_VERSION` (= 1) — the one frame every platform message is wrapped in, `traceparent` (optional W3C header string, declared so zod does not strip it; carried verbatim, never validated) included. C# twin: `dotnet/src/Platform.Core/Protocol/Envelope.cs`.
 - `MessageKind` — `publish` | `request` | `response` | `error` | `progress`. `progress` is the only non-terminal kind. C# twin: `MessageKind` in `Envelope.cs`.
+- `tracing.ts` — `contextFromTraceparent` / `traceparentOf` (the W3C string rendered and parsed by hand, so a page with no SDK — whose global propagator is a no-op — still relays it), `startClientSpan` / `startServerSpan` / `endSpan` / `annotateSpan` on the `@platform/interop` tracer, and `TraceAttributes` (`platform.topic`, `platform.kind`, `platform.source.app_id`, `platform.ignored`, `platform.intent`, `platform.target.app_id`). The only telemetry dependency in this package is `@opentelemetry/api`.
 - `AttestedIdentity` / `stripAttestation` — the container-stamped `(uuid, name)`. Deliberately **absent from `EnvelopeSchema`** and stripped by every transport's `send`; it is an in-process fact with no C# twin (the .NET bridge sits outside the container's attestation).
 - `Topics` — `platform/control`, `platform/sampling`, `platform/intents/<name>`, `platform/channels/<id>`, `platform/broadcast/<type>`, `platform/replies/<instanceId>`. C# twin: `Topics` in `Envelope.cs`.
 - `KernelTopics` — `platform/kernel/bridge`, `platform/kernel/ingress`, `platform/router/route`, `platform/kernel/query`. C# twin: constants on `Topics` in `Envelope.cs` (C# flattens them into one class; TS keeps a separate object).
@@ -589,7 +590,7 @@ references the OpenTelemetry SDK.
 - `Fdc3IntentResultSchema` models all three arms including `channel`, but the container end of a REMOTE agent's result channel is unimplemented — the id arrives and cannot be subscribed to (see the Fdc3.Core gaps).
 - `protocol/fdc3Remote.ts` duplicates FDC3 api types that also exist in `packages/fdc3-agent/src/wire.ts`. The duplication is deliberate (agent independence) and unguarded by a cross-package test — only the shared `errorLiteralParity` suites pin both to the vendored schema.
 
-**Proven by** — `packages/interop/test/protocol.test.ts`, `bus.test.ts`, `router.test.ts`, `retry.test.ts`, `progress.test.ts`, `attestation.test.ts`, `nativeFdc3.test.ts`, `fdc3Remote.test.ts`, `errorLiteralParity.test.ts` (re-derives the FDC3 union from the vendored `api.schema.json` at run time). All unit; no live tests in this package.
+**Proven by** — `packages/interop/test/protocol.test.ts`, `bus.test.ts`, `bus.tracing.test.ts` + `tracing.test.ts` (spans against a real in-memory SDK, and the no-SDK relay), `router.test.ts`, `retry.test.ts`, `progress.test.ts`, `attestation.test.ts`, `nativeFdc3.test.ts`, `fdc3Remote.test.ts`, `errorLiteralParity.test.ts` (re-derives the FDC3 union from the vendored `api.schema.json` at run time). All unit; no live tests in this package.
 
 ### PlatformBus
 
@@ -598,9 +599,9 @@ references the OpenTelemetry SDK.
 **Owns**
 
 - `subscribe(topic, handler)` — refcounted; the transport subscription is created on the first handler and torn down on the last.
-- `publish(topic, payload)` — fire-and-forget, buffered while reconnecting.
-- `request(topic, payload, { timeoutMs, signal, onProgress })` — correlated request/response with a hard deadline.
-- `handleRequests(topic, handler)` — serve requests; the return value becomes the response, a throw becomes an `error` envelope.
+- `publish(topic, payload, { context? })` — fire-and-forget, buffered while reconnecting; the given (or active) trace context rides the envelope as `traceparent`, with no span of its own.
+- `request(topic, payload, { timeoutMs, signal, onProgress, context? })` — correlated request/response with a hard deadline, inside a `bus.request` `CLIENT` span whose context becomes the envelope's `traceparent`. `context` is explicit because nothing ambient survives an `await` in a browser without a zone-patching context manager, which a library must not impose.
+- `handleRequests(topic, handler)` — serve requests inside a `bus.serve` `SERVER` span parented to the envelope's `traceparent`; the handler receives `(payload, env, ctx)` and passes `ctx` on to nest its own requests. The return value becomes the response, a throw becomes an `error` envelope (and an error status on the span); `IGNORE_REQUEST` ends the span marked `platform.ignored`.
 - `reportProgress(request, payload)` — interim `progress` envelopes on the requester's inbox.
 - `IGNORE_REQUEST` — the sentinel a handler returns to decline without answering.
 - The **reply inbox** convention: responses go to `platform/replies/<requester instanceId>`, never the shared topic.
@@ -798,7 +799,7 @@ references the OpenTelemetry SDK.
 
 - The app-facing contract on `Topics.control`: `bridge.hello` (its own `sessionId`, `heartbeatIntervalMs` default 5 000), `capabilities.register` → `RegistrationAck`, `heartbeat`, `capabilities.unregister`, `task.complete`, `bridge.resync`.
 - The kernel↔bridge link on `KernelTopics.kernelBridge`: forwarded registrations (delegated identity, payload untouched), heartbeat relay, `kernel.registry` launch-metadata push, and **replay of every registration on every bridge hello** (the healing path — no dirty flags, no retry queue).
-- Satellite ingress on `KernelTopics.kernelIngress` — the single choke point every invocation passes through, with a −250 ms hop margin (`Math.max(budget, 500)`) so the innermost timeout surfaces first, and progress relayed up the *same* correlation.
+- Satellite ingress on `KernelTopics.kernelIngress` — the single choke point every invocation passes through, with a −250 ms hop margin (`Math.max(budget, 500)`) so the innermost timeout surfaces first, and progress relayed up the *same* correlation. The ingress runs under the bus's `bus.serve` span (annotated with `platform.intent` / `platform.target.app_id`), and the router request is made with that context so the next hop nests beneath it; the sampling forward passes its context the same way.
 - Liveness queries on `KernelTopics.kernelQuery` (`kernel.query.handlers`).
 - Sampling forwarding on `Topics.sampling` — app → kernel → bridge, relayed back along both correlations. `samplingForwardTimeoutMs` default 65 000, an **outer** bound only.
 - `attestationVerdict` — the one helper both authority-bearing app→kernel messages run: registration and `task.complete` (and `capabilities.unregister`).
@@ -888,6 +889,7 @@ references the OpenTelemetry SDK.
 - The FDC3 context stamp: `{ ...payload, type: invocation.contextType }` — the router is the last hop that knows the binding.
 - Native delivery (`raiseNative`) when `options.native` is present: `fdc3.raiseIntent(intent, context, { appId })` → `getResult()` → `unwrapNativeResult`, raced against the remaining deadline.
 - `RouterActivity` kinds: `route`, `raise`, `launch`, `launch-blocked`, `error`; the `launchBlocked` event carrying `{ entry, error }`.
+- Trace context: the route runs under the bus's `bus.serve` span (annotated with `platform.intent` / `platform.target.app_id`), and that context is threaded explicitly through the liveness query, the launch wait and the raise, so each is a `bus.request` child of the route and the desk's own span nests under the raise.
 
 **Refuses, and how it says so**
 
@@ -914,6 +916,7 @@ references the OpenTelemetry SDK.
 **Gaps and deviations**
 
 - Native delivery targets by **appId only** — `invocation.target.instanceId` has no native mapping, so two windows of one app are indistinguishable on the native plane (the bus plane still honours `instanceId`).
+- Native delivery carries **no trace context** — `fdc3.raiseIntent` has no place for the envelope's `traceparent`, so a natively delivered intent is the one container leg the bridge's trace cannot reach (the bus raise relays it).
 - The "wait for registration" loop is a poll; a production kernel would offer an await-app-ready subscription.
 - One extra bus round trip per intent for the liveness query, by design.
 
@@ -1075,6 +1078,26 @@ references the OpenTelemetry SDK.
 
 **Proven by** — `packages/kernel/test/kernel.test.ts` (launch-on-intent via a fake `AppLauncher`) — unit. `AppDirectory.fetch`'s failure paths are not directly covered.
 
+### @platform/telemetry-web
+
+`packages/telemetry-web/src/index.ts` — the composition-root half of tracing on the TypeScript side: the mirror of the OpenTelemetry block in the bridge's `Program.cs`. The libraries never see it; a page calls it once at boot.
+
+**Owns**
+
+- `enableWebTracing({ serviceName, otlpUrl?, console? })` — a `WebTracerProvider` with the page's `service.name`, a `SimpleSpanProcessor(ConsoleSpanExporter)` when `console` is on and a `BatchSpanProcessor(OTLPTraceExporter)` when `otlpUrl` is set, registered globally. **Registers nothing when neither switch is on** — the bridge's "sane with nothing installed" rule — so the libraries' spans stay the API's no-ops and every hop relays the context it was handed.
+- `enableWebTracingFromEnv(serviceName, import.meta.env)` — the same, switched by `VITE_CONSOLE_TRACES=true` / `VITE_OTLP_TRACES_URL`, so each app boot is one line. Called by the kernel, the router, fx-trader, fx-sales and the gallery.
+- The choice of **no zone-patching context manager**: the libraries thread trace context explicitly, so the SDK's default `StackContextManager` (synchronous scope only) is enough.
+
+**Does not own**
+
+- Which spans exist, their names and attributes → `@platform/interop` (`tracing.ts`, `PlatformBus`).
+- The bridge's own export → `Platform.Server` (`Telemetry:*` options).
+
+**Gaps and deviations**
+
+- Console and OTLP are the only exporters; there is no sampler configuration, so a page that exports exports everything.
+- Typecheck only — no unit test of its own; the spans it would export are proven by the libraries' tests against an in-memory SDK.
+
 ### @platform/platform
 
 `packages/platform/src/client.ts` — the app-facing registration API: zod in, JSON Schema on the wire. It is a separate package from `interop` because it is the only place that calls `z.toJSONSchema()` on an *app-authored* schema, which is why `zod` is a `peerDependency: ^4` here and an ordinary dependency in `interop`/`kernel`.
@@ -1124,6 +1147,7 @@ references the OpenTelemetry SDK.
 - Which plane delivers → `Interop.native`'s presence, decided in `connectInterop`.
 
 **Gaps and deviations**
+- App handlers (`registerIntentTool`, `registerRequestTool`, template reads and completions) receive `(input, meta)` and **not the trace context** the bus served them under, so a bus request an app makes from inside a handler starts a fresh trace instead of nesting; the bus-level `bus.serve` span still covers the handler's duration. The seam to close it is this package's handler signature.
 
 - Only `handler`-carrying specs are **dual-wired**. A decoupled listener added via `addIntentListener` is **bus-only**, so an app choosing that form is unreachable on the native plane. Every in-repo app uses the `handler` form.
 - On the native plane `meta.raisedBy` falls back to the literal `'native'`, because OpenFin's FDC3 2.0 implementation delivers no `metadata.source.appId` to an intent listener. Stage 4C's attestation work does not close this — it attests the sender of a *bus* envelope, whereas this gap is inside the FDC3 fabric's own intent delivery.

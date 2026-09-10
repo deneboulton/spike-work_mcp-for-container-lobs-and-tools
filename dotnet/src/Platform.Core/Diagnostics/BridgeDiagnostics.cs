@@ -185,8 +185,11 @@ public sealed class BridgeDiagnostics : IDisposable
     /// why every call site is written as <c>using var _ = diagnostics?.StartDispatch(...)</c>.
     ///
     /// <see cref="ActivityKind.Client"/> because from the bridge's point of view the container
-    /// IS a remote service: we send a request out and wait. The span deliberately stops at the
-    /// .NET boundary — see ARCHITECTURE.md for why no traceparent rides our envelopes.
+    /// IS a remote service: we send a request out and wait — and, as with any client span, its
+    /// context leaves with the request: the bus connection stamps it as the envelope's
+    /// <c>traceparent</c> (<see cref="TraceContext.Current"/>), so the container's own spans
+    /// can sit beneath this one. The FDC3 socket is where propagation stops — see
+    /// ARCHITECTURE.md "Why the trace stops at the FDC3 boundary".
     /// </summary>
     public Activity? StartDispatch(string topology, string binding, string targetAppId)
     {

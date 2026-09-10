@@ -5,6 +5,8 @@ import {
   KernelTopics,
   PlatformError,
   RegisterCapabilitiesSchema,
+  TraceAttributes,
+  annotateSpan,
   SamplingCreateMessageSchema,
   Topics,
   TypedEmitter,
@@ -22,6 +24,7 @@ import {
   type Unsubscribe,
 } from '@platform/interop';
 import { z } from 'zod';
+import type { Context } from '@opentelemetry/api';
 import { AppDirectory } from './appDirectory.js';
 import { AllowAllIngressGate, type IngressGate } from './ingressGate.js';
 import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatcher.js';
@@ -198,12 +201,12 @@ export class KernelControlPlane {
       // Bridge-facing: the single aggregation link.
       this.bus.subscribe(KernelTopics.kernelBridge, (env) => this.handleBridgeLink(env)),
       // Satellite ingress and liveness queries.
-      this.bus.handleRequests(KernelTopics.kernelIngress, (payload, env) => this.handleIngress(payload, env)),
+      this.bus.handleRequests(KernelTopics.kernelIngress, (payload, env, ctx) => this.handleIngress(payload, env, ctx)),
       this.bus.handleRequests(KernelTopics.kernelQuery, (payload) => this.handleQuery(payload)),
       // The inverted arrow: an app asks the connected MCP client's LLM to complete some
       // messages. The bridge owns the LLM, so the kernel forwards the request to the bridge
       // link and relays the answer back along this same correlation (see handleSampling).
-      this.bus.handleRequests(Topics.sampling, (payload) => this.handleSampling(payload)),
+      this.bus.handleRequests(Topics.sampling, (payload, _env, ctx) => this.handleSampling(payload, ctx)),
     );
 
     // Container lifecycle beats heartbeats when it is available: an `evict` here is a fact the
@@ -553,7 +556,7 @@ export class KernelControlPlane {
 
   // ------------------------------------------------------------------- ingress
 
-  private async handleIngress(payload: unknown, env: Envelope): Promise<unknown> {
+  private async handleIngress(payload: unknown, env: Envelope, ctx: Context): Promise<unknown> {
     const parsed = KernelIngressSchema.safeParse(payload);
     if (!parsed.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed kernel.ingress payload', {
@@ -584,11 +587,22 @@ export class KernelControlPlane {
     // router's throttling/bounding. Progress is advisory: a call that emits none leaves
     // the relay idle, and the −250ms hop margin is unaffected (progress never extends a
     // deadline).
+    //
+    // Trace context: this handler runs under the SERVER span the bus opened for the ingress
+    // request (parented to the bridge's dispatch span), and hands that context to the router
+    // request so the next hop nests beneath it. With no SDK registered on this page the span is
+    // a no-op that still passes the bridge's context through unchanged — the uninstrumented-hop
+    // rule — and with one registered the value on the wire becomes the kernel's own span.
+    annotateSpan(ctx, {
+      [TraceAttributes.intent]: invocation.type === 'intent' ? invocation.intent : invocation.topic,
+      ...(invocation.target ? { [TraceAttributes.targetAppId]: invocation.target.appId } : {}),
+    });
     const routeRequest: RouterRoute = { type: 'router.route', invocation };
     const budget = (invocation.timeoutMs ?? 10_000) - 250;
     return this.bus.request(KernelTopics.routerRoute, routeRequest, {
       timeoutMs: Math.max(budget, 500),
       onProgress: (frame) => this.bus.reportProgress(env, frame),
+      context: ctx,
     });
   }
 
@@ -605,7 +619,7 @@ export class KernelControlPlane {
    * along both correlations with no new machinery. The kernel is a pure conduit — it forwards
    * the payload verbatim (it already carries the originating appId) and adds nothing.
    */
-  private async handleSampling(payload: unknown): Promise<unknown> {
+  private async handleSampling(payload: unknown, ctx: Context): Promise<unknown> {
     const parsed = SamplingCreateMessageSchema.safeParse(payload);
     if (!parsed.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed sampling.createMessage payload', {
@@ -617,6 +631,7 @@ export class KernelControlPlane {
     // is only the outer bound, so the bridge's more specific error surfaces first.
     return this.bus.request(KernelTopics.kernelBridge, parsed.data, {
       timeoutMs: this.samplingForwardTimeoutMs,
+      context: ctx,
     });
   }
 

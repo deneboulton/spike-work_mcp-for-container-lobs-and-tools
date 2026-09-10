@@ -159,4 +159,45 @@ public sealed class TelemetryTests
         Assert.NotNull(span);
         Assert.False(span.Recorded, "the upstream cleared the sampled flag, so this call should not have been recorded");
     }
+
+    /// <summary>
+    /// The whole chain, through the real host: the caller's <c>traceparent</c> in <c>_meta</c>
+    /// parents the tool-call span, the dispatch span sits under that, and the envelope the app
+    /// receives on the bus names the dispatch span as ITS parent — so a span the app started
+    /// from it would be the caller's great-grandchild, in one trace, with no id rewritten on the
+    /// way. Asserted on the envelope the fake desk actually received, because "the bridge
+    /// stamped something" and "the app can join the trace" are different claims.
+    /// </summary>
+    [Fact]
+    public async Task A_callers_trace_reaches_the_desk_on_the_bus_envelope_as_a_child_of_the_dispatch_span()
+    {
+        using var host = BridgeHost.Create(Settings());
+        var stopped = new List<Activity>();
+        using var observer = Observer(stopped);
+        ActivitySource.AddActivityListener(observer);
+
+        await using var app = await DeskAsync(host);
+        await using var client = await McpHarness.ConnectModernClientAsync(host);
+
+        const string traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        const string callerSpan = "00f067aa0ba902b7";
+        var result = await client.CallToolAsync(OrderCall($"00-{traceId}-{callerSpan}-01"));
+        Assert.NotEqual(true, result.IsError);
+
+        Activity toolCall, dispatch;
+        lock (stopped)
+        {
+            toolCall = Assert.Single(stopped, a => a.OperationName == McpDiagnostics.ToolCallActivityName && a.TraceId.ToHexString() == traceId);
+            dispatch = Assert.Single(stopped, a => a.OperationName == BridgeDiagnostics.DispatchActivityName && a.TraceId.ToHexString() == traceId);
+        }
+        Assert.Equal(callerSpan, toolCall.ParentSpanId.ToHexString());
+        Assert.Equal(toolCall.SpanId, dispatch.ParentSpanId);
+
+        var received = app.LastIntentRequest;
+        Assert.NotNull(received);
+        var carried = TraceContext.Of(received);
+        Assert.Equal(traceId, carried.TraceId.ToHexString());
+        Assert.Equal(dispatch.SpanId, carried.SpanId);
+        Assert.Equal(ActivityTraceFlags.Recorded, carried.TraceFlags);
+    }
 }

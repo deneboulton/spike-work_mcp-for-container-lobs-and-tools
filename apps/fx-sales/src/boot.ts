@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { connectPlatform, toolResult, type PlatformClient } from '@platform/platform';
+import { enableWebTracingFromEnv } from '@platform/telemetry-web';
 import { createLogger, isOpenFin, type Icon } from '@platform/interop';
 import { CREATE_FX_ORDER_RESULT_TYPE, CreateFxOrderResult } from '@demo/fx-contracts';
 import { appendRfq, getState, subscribe, update, type Rfq } from './store.js';
@@ -78,6 +79,8 @@ export function bootPlatform(): Promise<PlatformClient> {
 }
 
 async function boot(): Promise<PlatformClient> {
+  // Off unless the environment says otherwise (VITE_CONSOLE_TRACES / VITE_OTLP_TRACES_URL).
+  enableWebTracingFromEnv(APP_ID, import.meta.env);
   update({ busState: 'connecting' });
   const client = await connectPlatform({
     appId: APP_ID,

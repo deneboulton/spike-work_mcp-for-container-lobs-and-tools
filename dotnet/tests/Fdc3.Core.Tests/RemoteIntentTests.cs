@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fdc3.Core.Connection;
+using Fdc3.Core.Diagnostics;
 using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -523,6 +524,110 @@ public sealed class RemoteIntentTests
         await pending;
         Assert.Empty(h.Channels.Created);
         Assert.Empty(h.Channels.ContainerHolders);
+    }
+
+    // ---- trace context: the container's span is the parent, and the socket never sees it ----
+
+    private static Harness BuildTraced(Fdc3Diagnostics diagnostics)
+    {
+        var options = TestOptions.Default;
+        var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance, diagnostics);
+        var guard = new RaiseLoopGuard();
+        var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance, diagnostics);
+        var registry = new AgentSessionRegistry(options, new DevOpenAgentAuthenticator(options), TimeProvider.System, NullLogger<AgentSessionRegistry>.Instance, router, diagnostics);
+        var channels = new RecordingResultChannels();
+        var gateway = new RemoteIntentGateway(broker, registry, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<RemoteIntentGateway>.Instance, diagnostics, channels);
+        return new Harness(registry, gateway, guard, channels);
+    }
+
+    // Scoped to THIS harness's source instance, not to the source name: the name is one
+    // constant shared by every BridgeDiagnostics in the process, and this assembly runs its
+    // test classes in parallel — a name-keyed listener would collect another class's fan-out
+    // span and turn Assert.Single into a two-core-runner flake. Same per-instance isolation
+    // the MetricCollectors already rely on.
+    private static System.Diagnostics.ActivityListener Recording(Platform.Core.Diagnostics.BridgeDiagnostics platform, List<System.Diagnostics.Activity> stopped) => new()
+    {
+        ShouldListenTo = source => ReferenceEquals(source, platform.ActivitySource),
+        Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+            System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+        ActivityStopped = activity => { lock (stopped) stopped.Add(activity); },
+    };
+
+    private const string ContainerTraceId = "0af7651916cd43dd8448eb211c80319c";
+    private const string ContainerSpanId = "00f067aa0ba902b7";
+    private static readonly System.Diagnostics.ActivityContext ContainerTrace =
+        Platform.Core.Diagnostics.TraceContext.Parse($"00-{ContainerTraceId}-{ContainerSpanId}-01");
+
+    /// <summary>
+    /// A raise that arrived on the bus with a trace context continues that trace: the gateway's
+    /// server span is the container span's child, and the forward down the socket is that
+    /// span's child in turn — one tree from the desk to the peer's door. And the door is where
+    /// it stops: the bridging frame is spec-fixed, so the context that parented the span is
+    /// nowhere in the JSON the peer receives.
+    /// </summary>
+    [Fact]
+    public async Task A_container_origin_raise_joins_the_envelopes_trace_and_puts_nothing_on_the_socket()
+    {
+        using var platform = new Platform.Core.Diagnostics.BridgeDiagnostics();
+        var h = BuildTraced(new Fdc3Diagnostics(platform));
+        await using var registry = h.Registry;
+        var stopped = new List<System.Diagnostics.Activity>();
+        using var listener = Recording(platform, stopped);
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        var (target, targetCh) = await Frames.ConnectAsync(registry, "zenith", "req-b");
+
+        var pending = h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
+        {
+            Intent = "ViewChart",
+            Context = Context("fdc3.instrument"),
+            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
+            Source = new AppIdentifier { AppId = "fx-trader" },
+        }, CancellationToken.None, ContainerTrace);
+
+        var forwarded = await targetCh.WaitForFrameAsync(IntentMessageTypes.RaiseIntentRequest);
+        var uuid = RequestUuid(forwarded);
+        await registry.DeliverAsync(target, RaiseResolution(uuid, "blotter", "zenith"), CancellationToken.None);
+        await registry.DeliverAsync(target, RaiseResult(uuid), CancellationToken.None);
+        await pending;
+
+        System.Diagnostics.Activity raise, forward;
+        lock (stopped)
+        {
+            raise = Assert.Single(stopped, a => a.OperationName == Fdc3Diagnostics.RaiseActivityName);
+            forward = Assert.Single(stopped, a => a.OperationName == Fdc3Diagnostics.ForwardActivityName);
+        }
+        Assert.Equal(ContainerTraceId, raise.TraceId.ToHexString());
+        Assert.Equal(ContainerSpanId, raise.ParentSpanId.ToHexString());
+        Assert.Equal(raise.SpanId, forward.ParentSpanId);
+        Assert.DoesNotContain("traceparent", forwarded.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Discovery has no server span of its own at the gateway, so the fan-out span is the first
+    /// the bridge records for it — and it must still be the container's child, or a find that
+    /// arrived traced would start a second, unrelated trace at the bridge's door.
+    /// </summary>
+    [Fact]
+    public async Task A_container_origin_find_fans_out_under_the_envelopes_trace()
+    {
+        using var platform = new Platform.Core.Diagnostics.BridgeDiagnostics();
+        var h = BuildTraced(new Fdc3Diagnostics(platform));
+        await using var registry = h.Registry;
+        var stopped = new List<System.Diagnostics.Activity>();
+        using var listener = Recording(platform, stopped);
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        var (peer, peerCh) = await Frames.ConnectAsync(registry, "zenith", "req-a");
+
+        var pending = h.Gateway.FindIntentAsync(new RemoteFindIntentRequest { Intent = "ViewChart" }, CancellationToken.None, ContainerTrace);
+        var forwarded = await peerCh.WaitForFrameAsync(IntentMessageTypes.FindIntentRequest);
+        await registry.DeliverAsync(peer, FindIntentResp(RequestUuid(forwarded), "blotter", "zenith", "ViewChart"), CancellationToken.None);
+        await pending;
+
+        System.Diagnostics.Activity fanOut;
+        lock (stopped) fanOut = Assert.Single(stopped, a => a.OperationName == Fdc3Diagnostics.FanOutActivityName);
+        Assert.Equal(ContainerTraceId, fanOut.TraceId.ToHexString());
+        Assert.Equal(ContainerSpanId, fanOut.ParentSpanId.ToHexString());
+        Assert.DoesNotContain("traceparent", forwarded.GetRawText(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

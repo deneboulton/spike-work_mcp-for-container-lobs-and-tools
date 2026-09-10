@@ -1,4 +1,5 @@
 import { connectPlatform, deferredResult, type PlatformClient } from '@platform/platform';
+import { enableWebTracingFromEnv } from '@platform/telemetry-web';
 import { createLogger, ErrorCodes, isOpenFin, isPlatformError, setLogLevel, type Icon } from '@platform/interop';
 import {
   BLOTTER_CHANNEL,
@@ -59,6 +60,9 @@ export function bootPlatform(): Promise<PlatformClient> {
 }
 
 async function boot(): Promise<PlatformClient> {
+  // Off unless the environment says otherwise (VITE_CONSOLE_TRACES / VITE_OTLP_TRACES_URL): with
+  // nothing on, the bus's spans stay the API's no-ops and merely relay the bridge's context.
+  enableWebTracingFromEnv(APP_ID, import.meta.env);
   update({ busState: 'connecting' });
   const client = await connectPlatform({
     appId: APP_ID,

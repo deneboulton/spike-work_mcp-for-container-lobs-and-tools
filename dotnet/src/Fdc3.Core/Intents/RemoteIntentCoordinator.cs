@@ -1,6 +1,7 @@
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
 using Platform.Core.Bus;
+using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
 
 namespace Fdc3.Core.Intents;
@@ -52,12 +53,12 @@ public sealed class RemoteIntentCoordinator(
             {
                 var request = Bind<RemoteFindIntentRequest>(env, type);
                 log.LogDebug("fdc3 remote findIntent '{Intent}' from the container", request.Intent);
-                return await gateway.FindIntentAsync(request, ct).ConfigureAwait(false);
+                return await gateway.FindIntentAsync(request, ct, TraceContext.Of(env)).ConfigureAwait(false);
             }
             case RemoteIntentMessageTypes.FindIntentsByContext:
             {
                 var request = Bind<RemoteFindIntentsByContextRequest>(env, type);
-                return await gateway.FindIntentsByContextAsync(request, ct).ConfigureAwait(false);
+                return await gateway.FindIntentsByContextAsync(request, ct, TraceContext.Of(env)).ConfigureAwait(false);
             }
             case RemoteIntentMessageTypes.ChannelEvent:
             {
@@ -69,7 +70,7 @@ public sealed class RemoteIntentCoordinator(
                 var request = Bind<RemoteRaiseIntentRequest>(env, type);
                 log.LogInformation("fdc3 remote raise of '{Intent}' at {App}@{Agent} from {Source}",
                     request.Intent, request.App.AppId, request.App.DesktopAgent, request.Source?.AppId ?? "(unattributed)");
-                return await gateway.RaiseIntentAsync(request, ct).ConfigureAwait(false);
+                return await gateway.RaiseIntentAsync(request, ct, TraceContext.Of(env)).ConfigureAwait(false);
             }
         }
     }

@@ -5,6 +5,9 @@ import {
   ControlMessageSchema,
   DEFERRED_RESULT_TYPE,
   DeferredResultEnvelopeSchema,
+  EnvelopeSchema,
+  MessageKind,
+  createEnvelope,
   KernelRegistrySchema,
   TOOL_RESULT_TYPE,
   TaskCompleteSchema,
@@ -347,6 +350,57 @@ describe('launchable-app icons on the kernel.registry push', () => {
       apps: [{ appId: 'fx-trader', url: 'http://localhost:5173', intents: ['CreateFxOrder'], icons: [{ src: 'x' }] }],
     });
     expect(parsed.apps[0]?.icons?.[0]?.src).toBe('x');
+  });
+});
+
+/**
+ * The W3C trace context on our own envelope. Spelled exactly like the header it carries,
+ * lower-case, in both languages — `ProtocolJsonTests.Envelope_carries_the_trace_context_under_the_w3c_header_name`
+ * locks the C# half against the same golden shape. Optional, and absent is the normal case:
+ * every producer that has no span to speak of sends the envelope it always sent.
+ */
+describe('trace context on the envelope', () => {
+  const traceparent = '00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01';
+  const base = {
+    v: 1,
+    id: 'env-1',
+    kind: 'request',
+    topic: 'platform/router/route',
+    source: { appId: 'platform-kernel', instanceId: 'kernel-1' },
+    ts: 1760000000000,
+    payload: { type: 'router.route' },
+  };
+
+  it('accepts and keeps traceparent (zod strips undeclared keys, so it must be declared)', () => {
+    const parsed = EnvelopeSchema.parse({ ...base, traceparent });
+    expect(parsed.traceparent).toBe(traceparent);
+  });
+
+  it('parses an envelope as the C# bridge serializes it, with traceparent present', () => {
+    // Golden sample: Platform.Core `Envelope.Create(..., traceparent: …)` through PlatformJson.
+    const parsed = EnvelopeSchema.parse({
+      v: 1,
+      id: '5e0f7bb8-0f43-4b2f-9b9e-2f4f6a1c2d3e',
+      kind: 'request',
+      topic: 'platform/kernel/ingress',
+      source: { appId: 'mcp-bridge', instanceId: 'bridge-1' },
+      ts: 1760000000000,
+      traceparent,
+      payload: { type: 'kernel.ingress' },
+    });
+    expect(parsed.traceparent).toBe(traceparent);
+  });
+
+  it('keeps it optional (an envelope without one still validates, and reads as absent)', () => {
+    expect(EnvelopeSchema.parse(base).traceparent).toBeUndefined();
+  });
+
+  it('createEnvelope carries it only when given — no key at all otherwise', () => {
+    const source = { appId: 'a', instanceId: 'b' };
+    const with_ = createEnvelope({ kind: MessageKind.Publish, topic: 't', source, payload: {}, traceparent });
+    expect(with_.traceparent).toBe(traceparent);
+    const without = createEnvelope({ kind: MessageKind.Publish, topic: 't', source, payload: {} });
+    expect('traceparent' in without).toBe(false);
   });
 });
 

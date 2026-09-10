@@ -23,7 +23,8 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 > stream it holds open (SEP-2575; one demand count shared by both — see "Subscriptions
 > across two revisions"); and two session-only survivors — **sampling** and the **logging
 > channel**, both Deprecated by SEP-2577. A `traceparent` in `_meta` parents the bridge's
-> tool-call span on either era (SEP-414); the modern era's per-request log lens is
+> tool-call span on either era (SEP-414), and the dispatch span leaves on our own bus
+> envelope's `traceparent` (see "Why the trace stops at the FDC3 boundary"); the modern era's per-request log lens is
 > deliberately not built (see "Progress narration and the MCP logging channel"). Per-era feature table in the
 > README's "MCP spec status"; per-feature coverage and file pointers in
 > [docs/SPEC-COVERAGE.md](docs/SPEC-COVERAGE.md).
@@ -1557,39 +1558,86 @@ pay for is not a fact a protocol surface knows. The residual risk is honest and 
 the shared constants make name drift impossible, but nothing catches a new caller-tagged
 instrument that is simply omitted from the list.
 
-### Why the trace stops at the .NET boundary
+### Why the trace stops at the FDC3 boundary
 
 On the way **in**, the trace is the caller's: an MCP client that puts a W3C `traceparent` in
 its call's `_meta` — "the keys `traceparent`, `tracestate`, and `baggage` are reserved for
 OpenTelemetry trace context propagation" (`spec/mcp/2026-07-28` `basic/index.mdx`, SEP-414) —
 gets `mcpbridge.mcp.tool_call` as a child of its own span (`McpSurfaceMap.TraceContextOf`
-parses it; `ToolCatalog.CallAsync` starts the span under it), so an agent's trace continues
+locates it; `ToolCatalog.CallAsync` starts the span under it), so an agent's trace continues
 through the bridge instead of restarting at its door. The keys are read whenever they are
 sent, on either revision; a malformed value is treated as absent, because trace context is
 an operator's convenience riding on a caller's request and must never cost the caller its
-call. That closes the client half of the propagation gap.
+call.
 
-On the way **out**, spans cover bridge → dispatcher → **bus send** (and agent socket → bridge
-on the FDC3 side), and stop. Neither our bus envelopes nor the FDC3 bridging frames carry a
-`traceparent`, so the container legs (kernel → router → app) are not in the span tree; they
-stay correlated by invocation id, as they always were. Two reasons, and only one of them is
-about effort.
+On **our own bus**, the context keeps going. `Envelope` carries an optional `traceparent` —
+spelled exactly like the header, lower-case, in both languages, with golden-JSON parity tests
+both ways — and `BusConnection` stamps the ambient span on every request and publish it mints,
+the way an outgoing `HttpClient` request is stamped: the sender never passes a context, it runs
+its send inside its span. Replies, errors and progress are deliberately left unstamped: W3C
+defines no response-side propagation, and what is ambient on the bridge's *receive* path is not
+its to hand on — on the ASP.NET-hosted ws hub it is the peer's own socket request activity, a
+connection-lifetime span in an unrelated trace, unsampled, so stamping it would hand a container
+hop a parent nobody exports and a "do not trace" flag nobody decided. (The field itself is legal
+on every kind, which is what lets a relay carry it on anything.) So the `mcpbridge.dispatch` span leaves the bridge
+as the parent of whatever the container records beneath it, on either topology (pinned at the
+unit level by `DiagnosticsTests.The_envelope_that_leaves_the_bridge_is_parented_to_the_dispatch_span`
+and end to end by `TelemetryTests.A_callers_trace_reaches_the_desk_on_the_bus_envelope_as_a_child_of_the_dispatch_span`).
+The same field is honoured on the way back in: a container-origin FDC3 request that arrives on
+the bus carrying one parents the bridge's raise and fan-out spans (`RemoteIntentCoordinator`
+hands `TraceContext.Of(envelope)` to the gateway, the shape `IToolCatalog.CallAsync` already
+has). `TraceContext` is BCL only — `Activity.Id` in W3C format *is* the header value, and
+`ActivityContext.TryParse` is the parser every propagator ends in — so `Platform.Core` stays
+free of any OpenTelemetry package, and the MCP surface routes its `_meta` keys through the same
+parser so the process has one leniency rule rather than two. What does **not** travel is
+`tracestate`: vendor-routing state whose value means nothing without the vendor that wrote it,
+read by nothing here, so carrying it on every envelope would be cargo.
 
-The binding one is **conformance**: FDC3 Desktop Agent Bridging frames are spec-fixed, and a
-non-standard field on a conformant frame breaks every agent that validates it — the same argument
-that already keeps the remote-raise `route` off the socket and on our own bus message
-(`Fdc3BridgeOptions.MaxRemoteHops`). Trace context cannot cross that boundary without a
-standards-track change, so a trace that propagated on our bus but not to peer agents would be
-*partial in a way that reads as complete*: a chain through two agents would show as two unrelated
-traces, and the missing hop is exactly the one an operator is hunting.
+The TypeScript side mirrors the .NET posture exactly, and the mirror is the design. The
+libraries (`@platform/interop`, `@platform/kernel`) take only `@opentelemetry/api` — the
+analogue of the BCL's `ActivitySource`: a publication API that is a no-op until something
+subscribes — and never a package that records or exports. `PlatformBus` opens one `SERVER`
+span per request it serves (`bus.serve`, parented to the context the envelope carried) and one
+`CLIENT` span per request it sends (`bus.request`, whose context becomes the envelope's
+`traceparent`); a publish carries the context and opens no span, because a span per heartbeat
+would bury the trace. The kernel and router annotate the span they serve under with the
+invocation (`platform.intent`, `platform.target.app_id`). Whether any of it is *recorded* is
+decided once, at a composition root: `@platform/telemetry-web` wires the OpenTelemetry-JS SDK
+when a page boots with `VITE_CONSOLE_TRACES=true` or `VITE_OTLP_TRACES_URL` set, and registers
+nothing otherwise — the bridge's "sane with nothing installed" rule, by name and by switch.
 
-The second is that the metrics already answer the question the trace would have been reached for.
-"Which hop spent the budget" is answered by `mcpbridge.fdc3.peer.answer.duration`, tagged by agent
-name and recorded even for a peer that answered nothing — a per-hop attribution that does not need
-a propagated context because the bridge is the one holding every hop's clock. What is genuinely
-lost is intra-container breakdown: a slow app shows as one long `mcpbridge.dispatch` span. Closing
-that is an additive trace-context field on **our own** envelope, recorded as future work in
-`docs/PRODUCTION-READINESS.md` rather than smuggled in here.
+Two properties fall out of that, and both are pinned rather than assumed. **A page with nothing
+registered relays the context unchanged**: the API's no-op tracer hands a valid parent through
+to the child span verbatim, so the hop does what the W3C rules ask of an uninstrumented one and
+the bridge's dispatch span reaches the desk untouched (`kernel.test.ts`, the relay test). **A
+page with an SDK registered replaces it with its own span**: the same code, now recording,
+parents kernel → router → desk beneath the bridge's dispatch span in one trace and puts each
+hop's own span id on the wire (`bus.tracing.test.ts`, `tracing.test.ts` in the kernel package,
+both against a real in-memory SDK). The W3C string is rendered and parsed by hand
+(`tracing.ts`) rather than through the API's global propagator, which is itself a no-op until
+an SDK sets one and would strip the context at every hop on an unconfigured page.
+
+Context is threaded **explicitly**, not read ambiently, and that is the one place the two
+sides differ in mechanism while agreeing in shape. .NET's `Activity.Current` flows across
+`await` for free; a browser's does not without a zone-patching context manager, which a bus
+library must not impose on every page that imports it. So a served handler receives its context
+as an argument and passes it on (`{ context: ctx }`) — the same explicit `ActivityContext` at a
+seam that `IToolCatalog.CallAsync` and `IRemoteIntentGateway` use. A reply carries nothing,
+for the reason the .NET side's replies carry nothing. One leg cannot be reached at all: an
+intent delivered natively (`InteropRouterCore.raiseNative`) goes through the container's own
+FDC3 API, which has no place for the field.
+
+Where the trace **does** stop is the FDC3 socket, and the reason is **conformance**: Desktop
+Agent Bridging frames are spec-fixed, and a non-standard field on a conformant frame breaks every
+agent that validates it — the same argument that keeps the remote-raise `route` off the socket
+and on our own bus message (`Fdc3BridgeOptions.MaxRemoteHops`). Trace context cannot cross that
+boundary without a standards-track change, so the raise that continued the desk's trace through
+the bridge ends at the peer's door, and the peer's own work is a separate trace
+(`RemoteIntentTests.A_container_origin_raise_joins_the_envelopes_trace_and_puts_nothing_on_the_socket`
+pins both halves of that sentence). The metrics cover the part the trace cannot: "which hop
+spent the budget" across agents is `mcpbridge.fdc3.peer.answer.duration`, tagged by agent name
+and recorded even for a peer that answered nothing — a per-hop attribution that needs no
+propagated context because the bridge holds every hop's clock.
 
 Export follows the same "sane with nothing installed" rule as the rest of the dev posture: the
 pipeline is built by default but **no exporter is on**, because an OTLP exporter aimed at a

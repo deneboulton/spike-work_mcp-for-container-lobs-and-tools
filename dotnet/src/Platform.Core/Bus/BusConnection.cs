@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
 
 namespace Platform.Core.Bus;
@@ -28,6 +29,20 @@ public sealed class IgnoreRequest
 /// infinite reconnect with jittered backoff, re-subscription after reconnect,
 /// correlation-id request/response with deadlines, pending requests failed fast on
 /// disconnect, bounded buffering of fire-and-forget publishes.
+///
+/// <para>A request or a publish minted here carries the ambient span as its
+/// <c>traceparent</c> (<see cref="TraceContext.Current"/>). The caller never passes a
+/// context; it runs its send inside its span, the way an outgoing <c>HttpClient</c> request
+/// is stamped — so a dispatch made under the <c>mcpbridge.dispatch</c> span hands the
+/// container that span to parent its own under. Those are the two kinds that START work at
+/// the receiver, and they are the only ones stamped. A reply, an error or a progress frame
+/// travels back along a correlation the receiver already holds the context for, and W3C
+/// defines no response-side propagation; more to the point, what is ambient on the RECEIVE
+/// path is not ours to hand on: on an ASP.NET-hosted transport it is the peer's own socket
+/// request activity — a connection-lifetime span in a trace of its own, unsampled — and
+/// stamping that would tell the peer to parent under a span nobody exports and to obey a
+/// "do not trace" flag nobody decided. The field stays legal on every kind (a relay may set
+/// it on anything); the bridge simply has nothing truthful to put there on the way back.</para>
 /// </summary>
 public sealed class BusConnection : IBusConnection
 {
@@ -147,7 +162,7 @@ public sealed class BusConnection : IBusConnection
     /// <summary>Fire-and-forget publish; buffered (bounded) while reconnecting.</summary>
     public void Publish(string topic, object? payload)
     {
-        var env = Envelope.Create(MessageKind.Publish, topic, Identity, payload);
+        var env = Envelope.Create(MessageKind.Publish, topic, Identity, payload, traceparent: TraceContext.Current());
         if (_connected)
         {
             _ = SendOrQueueAsync(env);
@@ -177,7 +192,7 @@ public sealed class BusConnection : IBusConnection
         {
             throw new PlatformBusException(ErrorCodes.Disconnected, "bus is not connected", retryable: true);
         }
-        var env = Envelope.Create(MessageKind.Request, topic, Identity, payload);
+        var env = Envelope.Create(MessageKind.Request, topic, Identity, payload, traceparent: TraceContext.Current());
         var tcs = new TaskCompletionSource<Envelope>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[env.Id] = new PendingRequest(tcs, onProgress);
 

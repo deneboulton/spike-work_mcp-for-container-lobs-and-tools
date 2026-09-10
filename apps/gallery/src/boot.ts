@@ -1,4 +1,5 @@
 import { connectPlatform, type PlatformClient } from '@platform/platform';
+import { enableWebTracingFromEnv } from '@platform/telemetry-web';
 import { createLogger, isOpenFin } from '@platform/interop';
 import { pushActivity, update } from './store.js';
 import { registerAllRungs } from './rungs/index.js';
@@ -26,6 +27,8 @@ export function bootPlatform(): Promise<PlatformClient> {
 }
 
 async function boot(): Promise<PlatformClient> {
+  // Off unless the environment says otherwise (VITE_CONSOLE_TRACES / VITE_OTLP_TRACES_URL).
+  enableWebTracingFromEnv(APP_ID, import.meta.env);
   update({ busState: 'connecting' });
   const client = await connectPlatform({
     appId: APP_ID,

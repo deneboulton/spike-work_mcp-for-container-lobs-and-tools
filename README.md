@@ -757,8 +757,35 @@ per fan-out drowns the log. With a real collector, `--Telemetry:Otlp=true` expor
 `Telemetry:OtlpEndpoint` unset to honour the standard `OTEL_EXPORTER_OTLP_*` environment
 variables.
 
-The span tree ends at the .NET boundary: the container legs (kernel → router → app) are not in
-it, deliberately — see ARCHITECTURE.md, *"Why the trace stops at the .NET boundary"*.
+The span tree does not end at the bridge. The `mcpbridge.dispatch` span leaves on the bus
+envelope itself, as a `traceparent` spelled exactly like the HTTP header — so the request the
+kernel, router and desk receive names the bridge's span as its parent:
+
+```json
+{
+  "v": 1, "id": "…", "kind": "request", "topic": "platform/kernel/ingress",
+  "source": { "appId": "mcp-bridge", "instanceId": "…" }, "ts": 1760000000000,
+  "traceparent": "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
+  "payload": { "type": "kernel.ingress", "invocation": { … } }
+}
+```
+
+With `--Telemetry:ConsoleTraces=true` on, the `Activity.TraceId`/`SpanId` printed for the
+dispatch span are the two ids in that string. The container legs are the same two switches,
+spelled for Vite — set them in the environment the dev servers start with:
+
+```bash
+VITE_CONSOLE_TRACES=true npm run dev:apps
+```
+
+Each page (kernel, router, desk) then prints its `bus.serve` and `bus.request` spans to its own
+console, every one carrying the trace id the MCP client sent and parented to the hop before it
+(a caller whose `traceparent` ends in `-00` has asked not to be traced, and the pages obey it
+exactly as the bridge does).
+`VITE_OTLP_TRACES_URL=http://localhost:4318/v1/traces` exports them to a collector instead,
+alongside the bridge's. With neither set, a page records nothing and relays the context through
+unchanged. The FDC3 socket frames never carry it at all, on purpose — see ARCHITECTURE.md,
+*"Why the trace stops at the FDC3 boundary"*.
 
 Two more switches exist for a deployment rather than a demo. `--Telemetry:MetricCardinalityLimit`
 states how many distinct tag combinations each caller-tagged stream may hold before the rest fold

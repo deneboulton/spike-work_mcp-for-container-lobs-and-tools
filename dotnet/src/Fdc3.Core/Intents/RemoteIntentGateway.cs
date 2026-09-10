@@ -25,9 +25,14 @@ namespace Fdc3.Core.Intents;
 /// <summary>Answers the container's remote-intent requests. Free of bus/topic vocabulary — that is the coordinator's job.</summary>
 public interface IRemoteIntentGateway
 {
-    Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct);
-    Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct);
-    Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct);
+    // `trace` on each of the three: the container's context when the request's bus envelope
+    // carried a `traceparent`, so the spans these produce (a fan-out, a raise and its forward)
+    // continue the desk's trace rather than beginning one at the bridge. The same shape as
+    // `IToolCatalog.CallAsync` on the MCP side, and default for the same reason — a request
+    // without context is the ordinary case, and it must read exactly as it did before.
+    Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct, ActivityContext trace = default);
+    Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct, ActivityContext trace = default);
+    Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct, ActivityContext trace = default);
 
     /// <summary>
     /// A container holder driving a result channel a remote agent created. Synchronous because the
@@ -60,7 +65,7 @@ public sealed class RemoteIntentGateway(
     }
 
 
-    public async Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct)
+    public async Task<RemoteFindIntentResponse> FindIntentAsync(RemoteFindIntentRequest request, CancellationToken ct, ActivityContext trace = default)
     {
         using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.FindIntent);
         var apps = new List<AppMetadata>();
@@ -81,7 +86,7 @@ public sealed class RemoteIntentGateway(
             // single-agent target — a container app narrows its discovery by asking the kernel, which
             // merges this fan-out with its own registry. The socket-origin path is where a caller can
             // name one agent, because that is where the spec's `meta.destination` exists.
-        }, destination: null, ct).ConfigureAwait(false);
+        }, destination: null, ct, trace).ConfigureAwait(false);
 
         return new RemoteFindIntentResponse
         {
@@ -92,7 +97,7 @@ public sealed class RemoteIntentGateway(
         };
     }
 
-    public async Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct)
+    public async Task<RemoteFindIntentsByContextResponse> FindIntentsByContextAsync(RemoteFindIntentsByContextRequest request, CancellationToken ct, ActivityContext trace = default)
     {
         using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.FindIntentsByContext);
         // Merge each peer's AppIntents by intent name, exactly as the agent-origin path does —
@@ -110,7 +115,7 @@ public sealed class RemoteIntentGateway(
                 list.AddRange(PeerIntentBroker.Stamp(ai.Apps, agent));
             }
             return true;
-        }, destination: null, ct).ConfigureAwait(false);
+        }, destination: null, ct, trace).ConfigureAwait(false);
 
         return new RemoteFindIntentsByContextResponse
         {
@@ -129,10 +134,10 @@ public sealed class RemoteIntentGateway(
     /// only counted the ones that reached a socket would look implausibly healthy under exactly
     /// the runaway conditions those guards exist for.
     /// </summary>
-    public async Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct)
+    public async Task<RemoteRaiseIntentResponse> RaiseIntentAsync(RemoteRaiseIntentRequest request, CancellationToken ct, ActivityContext trace = default)
     {
         using var inFlight = diagnostics?.TrackRequest(IntentDirections.Container, IntentOperations.RaiseIntent);
-        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.RaiseActivityName, ActivityKind.Server);
+        using var activity = diagnostics?.StartActivity(Fdc3Diagnostics.RaiseActivityName, ActivityKind.Server, trace);
         activity?.SetTag(DiagnosticTags.Direction, IntentDirections.Container);
         activity?.SetTag(DiagnosticTags.Agent, request.App.DesktopAgent ?? options.ContainerAgentName);
         var agent = request.App.DesktopAgent ?? options.ContainerAgentName;

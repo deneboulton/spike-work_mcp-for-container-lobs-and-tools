@@ -26,6 +26,7 @@ import {
   createKernelInteropOverride,
   type RemoteChannelLink,
 } from '@platform/kernel';
+import { enableWebTracingFromEnv } from '@platform/telemetry-web';
 
 /**
  * Boots the kernel window: one bus seat (`platform-kernel`), one control plane.
@@ -189,6 +190,10 @@ const containerApp = (app: {
 });
 
 async function boot(): Promise<KernelBoot> {
+  // Tracing first, before any span could be started: off unless the environment says otherwise
+  // (VITE_CONSOLE_TRACES / VITE_OTLP_TRACES_URL), in which case the kernel's ingress and router
+  // legs of every invocation are recorded under the bridge's dispatch span.
+  enableWebTracingFromEnv('platform-kernel', import.meta.env);
   // The broker is installed before the control plane and the bus seat exist (it must be in place
   // before any app raises an intent), yet its lookups need the LIVE registry and its remote calls
   // need the bus. Bridge the two with holders the closures read at call time — well after boot,

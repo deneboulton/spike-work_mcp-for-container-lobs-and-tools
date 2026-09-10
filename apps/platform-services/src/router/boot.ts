@@ -6,6 +6,7 @@ import {
   createDefaultLauncher,
   type AppLauncher,
 } from '@platform/kernel';
+import { enableWebTracingFromEnv } from '@platform/telemetry-web';
 
 /** The kernel window's uuid — the interop broker the router raises native intents through. */
 const KERNEL_BROKER_UUID = 'platform-kernel';
@@ -38,6 +39,9 @@ export function bootRouter(): Promise<RouterBoot> {
 }
 
 async function boot(): Promise<RouterBoot> {
+  // Tracing first, before any span could be started: off unless the environment says otherwise
+  // (VITE_CONSOLE_TRACES / VITE_OTLP_TRACES_URL).
+  enableWebTracingFromEnv('interop-router', import.meta.env);
   // Under the container, attach to the kernel's native FDC3 fabric so the router delivers
   // intents over a real fdc3.raiseIntent. Opportunistic and non-fatal: in dev the option is
   // omitted and `interop.native` stays undefined, so the router uses the bus plane unchanged.
