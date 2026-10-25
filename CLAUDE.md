@@ -153,12 +153,15 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   the ranges with `npx npm-check-updates -u --workspaces --root` and then `npm install`. When a
   claim in a doc or comment names an SDK version ("SDK 2.3.0 does not…"), re-check it against
   the new version's source before relabelling it. Don't just change the number.
-- **OpenTelemetry JS is held on its 2.x line, deliberately.** OTel JS 3.0 shipped
-  `@opentelemetry/core`/`resources` 3.0 (peer `@opentelemetry/api >=1.10 <1.11`) while
-  `@opentelemetry/sdk-trace-web` is still 2.12 (peer `api <1.10`), so the two cannot share one
-  `api`. Keep `api` ^1.9, `resources`/`sdk-trace-*` ^2.12 and `exporter-trace-otlp-http` ^0.223
-  until `sdk-trace-web` has a 3.x. `npm-check-updates` will propose the 3.0 jump every time;
-  `npm install` then fails with `ERESOLVE`.
+- **OpenTelemetry JS 3.0 consolidated the trace SDK into `@opentelemetry/sdk-trace`.**
+  `sdk-trace-base` and `sdk-trace-web` 2.12 are deprecated ("Use @opentelemetry/sdk-trace
+  package") and will get no 3.x. The new package has a plain `TracerProvider` and no
+  `register()`, so `@platform/telemetry-web` installs its `StackContextManager` and global
+  provider explicitly. The 3.0 line moves together: `api` ^1.10 (its peer range is
+  `>=1.10 <1.11`), `core`/`resources`/`sdk-trace` ^3, `exporter-trace-otlp-http` ^0.300. Expect
+  the next `api` minor to need the whole set bumped at once, or `npm install` fails with `ERESOLVE`.
+- `openfin-cli` 4.0.0 (the latest) still depends on the deprecated `openfin-adapter`, which
+  `npm ci` warns about on every run. Nothing to upgrade on our side.
 
 - `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
 - **After changing anything on the FDC3 wire, run `npm run capture:wire -- --check`** (needs the

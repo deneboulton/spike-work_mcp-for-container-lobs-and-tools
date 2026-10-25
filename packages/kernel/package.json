@@ -11,12 +11,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/api": "^1.10.0",
     "@platform/interop": "*",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@demo/fdc3-agent": "*",
-    "@opentelemetry/sdk-trace-base": "^2.12.0"
+    "@opentelemetry/sdk-trace": "^3.0.0"
   }
 }

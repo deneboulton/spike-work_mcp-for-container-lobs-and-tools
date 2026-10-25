@@ -1,3 +1,4 @@
+import { context, trace } from '@opentelemetry/api';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
@@ -5,9 +6,10 @@ import {
   BatchSpanProcessor,
   ConsoleSpanExporter,
   SimpleSpanProcessor,
-  WebTracerProvider,
+  StackContextManager,
+  TracerProvider,
   type SpanProcessor,
-} from '@opentelemetry/sdk-trace-web';
+} from '@opentelemetry/sdk-trace';
 
 /**
  * The composition-root half of tracing on the TypeScript side — the mirror of the OpenTelemetry
@@ -24,8 +26,15 @@ import {
  * No zone-patching context manager is installed, on purpose. The libraries thread the trace
  * context explicitly (a handler is handed its context and passes it on), exactly as the .NET
  * side threads an `ActivityContext` at its seams, so the ambient context only has to survive
- * synchronous code — which the SDK's default `StackContextManager` does — and `zone.js` never
- * has to patch every async primitive on the page.
+ * synchronous code. The SDK's `StackContextManager` does that, and `zone.js` never has to patch
+ * every async primitive on the page.
+ *
+ * No global propagator is installed either. The libraries render and parse `traceparent`
+ * themselves (`@platform/interop`'s `tracing.ts` says why), so nothing on the page reads one.
+ * This is also why the composition is three explicit calls rather than one `register()`:
+ * OpenTelemetry JS 3.0 folded `sdk-trace-base` and `sdk-trace-web` into `@opentelemetry/sdk-trace`,
+ * whose `TracerProvider` deliberately does none of that wiring, so a root states exactly what it
+ * installs.
  */
 export interface WebTracingOptions {
   /** `service.name` on every span — the page's role: `platform-kernel`, `interop-router`, `fx-trader`… */
@@ -43,20 +52,21 @@ export function enableWebTracing(options: WebTracingOptions): WebTracingHandle {
   const spanProcessors: SpanProcessor[] = [];
   if (options.console) {
     // Simple, not batched: a console reader wants the span the moment it ends.
-    spanProcessors.push(new SimpleSpanProcessor(new ConsoleSpanExporter()));
+    spanProcessors.push(new SimpleSpanProcessor({ exporter: new ConsoleSpanExporter() }));
   }
   if (options.otlpUrl) {
-    spanProcessors.push(new BatchSpanProcessor(new OTLPTraceExporter({ url: options.otlpUrl })));
+    spanProcessors.push(new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: options.otlpUrl }) }));
   }
   if (spanProcessors.length === 0) {
     return { enabled: false, shutdown: () => Promise.resolve() };
   }
 
-  const provider = new WebTracerProvider({
+  const provider = new TracerProvider({
     resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: options.serviceName }),
     spanProcessors,
   });
-  provider.register();
+  context.setGlobalContextManager(new StackContextManager().enable());
+  trace.setGlobalTracerProvider(provider);
   return { enabled: true, shutdown: () => provider.shutdown() };
 }
 

@@ -2178,12 +2178,16 @@ that is still open. Both suites green, zero warnings.
   1.20.1, `JsonSchema.Net` 9.5, Microsoft.Extensions 10.0.14 / 10.11, and on the test side
   `Microsoft.NET.Test.Sdk` 18, `xunit.runner.visualstudio` 4, `coverlet.collector` 10. npm: zod
   4.6, vite 8.3, vitest 5, `@vitejs/plugin-react` 6, React 19.3, concurrently 10,
-  `@modelcontextprotocol/client` 2.4. No code changes were needed. Three SDK-behaviour claims the
+  `@modelcontextprotocol/client` 2.4. Three SDK-behaviour claims the
   docs made of 2.2.0 were re-checked in the 2.3.0 source before being relabelled, and all three
   still hold: the resource-subscription TODO (`McpServerImpl.cs`), the MRTR-and-tasks refusal
-  (`McpTasksBuilderExtensions.cs`), and no client API for `subscriptions/listen`. The one thing
-  held back is **OpenTelemetry JS 3.0**, which cannot be installed while `sdk-trace-web` is still
-  on 2.x (CLAUDE.md, *Build / test / run gotchas*). Verified with both suites, typecheck, all
+  (`McpTasksBuilderExtensions.cs`), and no client API for `subscriptions/listen`. OpenTelemetry JS
+  moved to its 3.0 line, which folded `sdk-trace-base`/`sdk-trace-web` (both deprecated) into
+  `@opentelemetry/sdk-trace`: `@platform/telemetry-web` now installs its context manager and
+  provider explicitly instead of calling `register()`, and the two tracing suites build a
+  `TracerProvider` (CLAUDE.md, *Build / test / run gotchas*). Review also found that CI's live
+  step piped `npm test` into `tee` without `pipefail`, so a failing live suite read as green.
+  It now states `shell: bash`. `engines` matches vitest 5's Node range. Verified with both suites, typecheck, all
   four app builds, the fdc3-agent and kernel live suites against a running bridge, and an MCP
   handshake plus `tools/call` from the 2.4 TS client.
 

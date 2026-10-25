@@ -584,8 +584,8 @@ const acts = [
     title: 'Durable approval as a task',
     // Tasks are the io.modelcontextprotocol/tasks extension, declared per request in _meta.
     // Neither Client instance above can carry this through (see the file header comment for
-    // the two independent ways that was verified against @modelcontextprotocol/client@2.0.0
-    // — the only published 2.x release), so this act speaks the wire directly via
+    // the two independent ways that was verified against @modelcontextprotocol/client, on
+    // 2.0.0 and re-checked in 2.4.0), so this act speaks the wire directly via
     // rawMcpRequest(). Staged on create-fx-order (not gallery confirm-action) because the
     // desk's true FILLED/REJECTED is the repo headline and Approve ▸ Fill is the same
     // gesture the audience just learned.
@@ -621,9 +621,10 @@ const acts = [
           async () => {
             // `Mcp-Name`: the vendored spec's Standard Request Headers table (streamable-http.mdx)
             // lists it as required only for `tools/call`, `resources/read`, `prompts/get` — NOT
-            // `tasks/get`. The C# SDK 2.2.0 server requires it anyway (a live run without it got
+            // `tasks/get`. The C# SDK server requires it anyway: a live run on 2.2.0 without it got
             // back `{"error":{"code":-32020,"message":"Missing required Mcp-Name header."}}` on
-            // every poll), so it's sent here as a server-specific accommodation, not a spec
+            // every poll, and 2.3.0 still registers `tasks/get` with `RoutingNameParameter =
+            // "taskId"`. So it's sent here as a server-specific accommodation, not a spec
             // requirement — `taskId` is the only per-request name this call has to offer.
             const t = await rawMcpRequest('tasks/get', { taskId }, { mcpName: taskId });
             const status = t.status;

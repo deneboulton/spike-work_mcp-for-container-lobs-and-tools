@@ -70,6 +70,10 @@ jobs:
           curl -sf http://localhost:7346/readyz | grep -q '"transport":"wshub"' \
             || { echo 'the bridge did not come up on the ws hub'; cat bridge.log; exit 1; }
       - name: Run the reference agent's suites, live ones included
+        # Stated, not defaulted: an explicit `shell: bash` is what turns on `-o pipefail`. Under the
+        # default shell the `| tee` below reports tee's exit status, so a live suite that FAILED
+        # (rather than skipped) would leave this step green.
+        shell: bash
         run: |
           npm test -w packages/fdc3-agent 2>&1 | tee live.log
           # Both live files skip silently without a bridge; a skip here means the setup above lied.
