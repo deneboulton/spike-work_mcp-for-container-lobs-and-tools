@@ -283,7 +283,7 @@ OpenTelemetry package appears below the composition root. Published today:
 
 | Instrument | Answers |
 |---|---|
-| `mcpbridge.resolution.count` | which capability is unroutable, and why (ambiguous / not found / schema) |
+| `mcpbridge.resolution.count` | which capability is ambiguous, mistargeted or schema-rejected; how often a name matched nothing (as `(unknown)` — the name itself is on the tool-call span and in the warning) |
 | `mcpbridge.dispatch.duration`, `mcpbridge.dispatch.active` | how long the container takes, by topology / binding / target app / outcome |
 | `mcpbridge.fdc3.agents.connected`, `.connections`, `.disconnections` | who is attached, and why a socket was refused (by reason) |
 | `mcpbridge.fdc3.requests.active` | in-flight intent work, per direction (socket-origin vs container-origin) |

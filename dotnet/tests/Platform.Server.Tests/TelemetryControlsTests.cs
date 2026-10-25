@@ -80,8 +80,8 @@ public sealed class TelemetryControlsTests
     ///
     /// <para>Six REGISTERED tools, and that is the point rather than a convenience. A name that
     /// resolves to nothing is recorded as one bucket however many there are, so unknown names
-    /// can no longer mint series at all — the bound on `mcpbridge.mcp.tool` is now what apps
-    /// registered. The budget is still the backstop for that: a deployment with more desks and
+    /// mint a single series between them — the bound on `mcpbridge.mcp.tool` is what apps
+    /// registered, plus that one bucket. The budget is still the backstop for that: a deployment with more desks and
     /// tools than its collector can afford is a real shape, and it is the only one left that
     /// can reach the limit.</para>
     /// </summary>

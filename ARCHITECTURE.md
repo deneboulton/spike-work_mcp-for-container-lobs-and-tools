@@ -1563,7 +1563,13 @@ as an internal flag on `ToolCallOutcome`. Asking the registry for membership aft
 the cheaper-looking option and was rejected: it races an app closing mid-call and buckets a
 genuine tool. Calling `Resolve` again would count the resolution twice. With the flag, both
 streams bucket exactly the calls the resolver called not-found, including the rare re-resolve
-after an ambiguity pick whose chosen desk closed in between.
+after an ambiguity pick whose every live provider closed in between.
+
+Two edges of that design are deliberate. The flag defaults to *known*, so a future exit added
+ahead of the not-found return would record its name verbatim; the safe-by-default inversion would
+have to be set at every other exit, which is the eight-site change the flag exists to avoid. And
+the warning is one line per unknown call, unthrottled and uncapped in length — the same posture as
+the FDC3 rejection log, with log volume as the price of keeping the name.
 
 One coupling was chosen rather than overlooked. The list of budgeted streams is enumerated at the
 composition root, so a third protocol surface with a caller-tagged instrument would need an edit

@@ -71,9 +71,9 @@ public sealed record TelemetryOptions
     ///
     /// <para>The default is the SDK's own, so this option changes nothing until someone sets it —
     /// deliberately: the shipped behaviour should not move because a knob appeared. What the
-    /// knob buys is that the budget is now per-stream and adjustable for the streams that need
-    /// it, without touching the bounded ones. Which streams are affected, and why each carries
-    /// an unbounded tag, is documented at each name constant in the core.</para>
+    /// knob buys is a budget that is per-stream and adjustable for the streams that need it,
+    /// without touching the bounded ones. Which streams are affected, and what bounds each one's
+    /// tag, is documented at each name constant in the core.</para>
     ///
     /// <para>Note what this is NOT: the thing that bounds the values. The core does that for the
     /// tool and capability names — a name that resolved to nothing is recorded as

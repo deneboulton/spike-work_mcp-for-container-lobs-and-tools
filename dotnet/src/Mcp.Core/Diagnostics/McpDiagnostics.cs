@@ -5,13 +5,13 @@ using Platform.Core.Diagnostics;
 namespace Mcp.Core.Diagnostics;
 
 // ============================================================================
-// McpDiagnostics â the MCP surface's instruments, on the bridge's ONE meter.
+// McpDiagnostics — the MCP surface's instruments, on the bridge's ONE meter.
 //
 // Deliberately smaller than its FDC3 sibling, and that asymmetry is the honest one: MCP
 // terminates at this process, so there is no multi-hop deadline chain to attribute and no
 // peer whose latency has to be told apart from ours. What an operator needs here is the
-// pair that makes the two front ends legible SIDE BY SIDE â how many clients are attached,
-// and how tool calls are going â sliced by the same tag keys the FDC3 instruments use, so
+// pair that makes the two front ends legible SIDE BY SIDE — how many clients are attached,
+// and how tool calls are going — sliced by the same tag keys the FDC3 instruments use, so
 // "the bridge is slow" can be answered with "for which surface?".
 // ============================================================================
 
@@ -54,7 +54,7 @@ public sealed class McpDiagnostics(BridgeDiagnostics platform)
         description: "tools/call invocations, tagged by tool and outcome.");
 
     /// <summary>
-    /// Wall time for a whole <c>tools/call</c> â which, unlike <c>mcpbridge.dispatch.duration</c>,
+    /// Wall time for a whole <c>tools/call</c> — which, unlike <c>mcpbridge.dispatch.duration</c>,
     /// INCLUDES elicitation think-time and any task-approval window. The two are meant to be read
     /// together: a wide gap between them is a human deciding, not a slow app.
     /// </summary>
@@ -86,8 +86,8 @@ public sealed class McpDiagnostics(BridgeDiagnostics platform)
 
     /// <summary>
     /// Start a span on the bridge's shared source. Null when nothing is listening.
-    /// <paramref name="parent"/> is the caller's own context when the request carried one â
-    /// a W3C <c>traceparent</c> in MCP's <c>_meta</c> â so the bridge's span continues the
+    /// <paramref name="parent"/> is the caller's own context when the request carried one —
+    /// a W3C <c>traceparent</c> in MCP's <c>_meta</c> — so the bridge's span continues the
     /// agent's trace instead of starting a new one at the bridge's door; default means
     /// "whatever is ambient", which is the ordinary case for a request without one.
     /// <see cref="ActivityContext"/> is a BCL type, so taking it here keeps this assembly

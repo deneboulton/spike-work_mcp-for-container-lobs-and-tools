@@ -98,7 +98,7 @@ public static class DiagnosticBuckets
 {
     /// <summary>
     /// A capability or tool name that resolved to nothing. Parenthesised so it cannot collide
-    /// with a real registration: the registry admits only <c>^[a-zA-Z0-9][a-zA-Z0-9_-]*$</c>.
+    /// with a real registration: the registry admits only <c>^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$</c>.
     /// </summary>
     public const string Unknown = "(unknown)";
 }

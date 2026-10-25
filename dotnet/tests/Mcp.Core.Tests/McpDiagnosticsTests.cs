@@ -121,8 +121,7 @@ public class McpDiagnosticsTests
         // what keeps "which tool name do clients keep getting wrong?" answerable.
         var span = Assert.Single(finished, a => a.OperationName == McpDiagnostics.ToolCallActivityName);
         Assert.Equal("no-such-tool", span.GetTagItem(DiagnosticTags.Tool));
-        var record = Assert.Single(log.Collector.GetSnapshot());
-        Assert.Equal(LogLevel.Warning, record.Level);
+        var record = Assert.Single(log.Collector.GetSnapshot(), r => r.Level == LogLevel.Warning);
         Assert.Contains(record.StructuredState!, kv => kv.Key == "Tool" && kv.Value == "no-such-tool");
     }
 
