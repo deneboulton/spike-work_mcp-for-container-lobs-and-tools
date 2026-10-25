@@ -146,7 +146,7 @@ public sealed record ToolDefinition
 
     /// <summary>
     /// WHO may call this tool: <see cref="ToolVisibility.Model"/> (the agent) and/or
-    /// <see cref="ToolVisibility.App"/> (a view this app rendered). Null means both, which is the
+    /// <see cref="ToolVisibility.App"/> (an MCP Apps view). Null means both, which is the
     /// MCP Apps default: "<c>visibility</c> defaults to <c>["model", "app"]</c> if omitted"
     /// (spec/mcp-apps/v2.0.3/specification/2026-01-26/apps.mdx, <i>Visibility</i>).
     ///
@@ -155,6 +155,13 @@ public sealed record ToolDefinition
     /// <c>visibility: ["app"]</c>. That tool needs no presentation of its own, because whichever
     /// view rendered the button is the caller. So a tool may be app-only with no view, and a
     /// presented tool may still be called by the model.</para>
+    ///
+    /// <para><b>"App" means any view from the same server, not this app's own.</b> The spec scopes
+    /// it as ""app": Tool is callable by the app from the same server connection only" (same
+    /// section), and the bridge is ONE server for every desk. So fx-sales's view may call
+    /// fx-trader's app-only tool, a host will allow it, and nothing on the wire says which iframe
+    /// made the call. The registration cannot narrow this. A desk that must accept only its own
+    /// view's calls has to check in its handler.</para>
     ///
     /// <para><b>Who enforces it.</b> In MCP the HOST does: "Host MUST NOT include tools in the
     /// agent's tool list when their visibility does not include "model"" and "Host MUST reject
@@ -243,7 +250,7 @@ public sealed record ResourceTemplateDefinition
 // from a topic, under a stated content-security policy, is a fact about the APP. Any front end
 // that renders UI would want it. What is MCP's is the ADDRESSING, i.e. the `ui://` scheme, the
 // `_meta.ui` key and the `text/html;profile=mcp-app` profile. So this record carries none of
-// those. Mcp.Core mints `ui://{appId}/{name}` and McpSurfaceMap writes `_meta.ui`. IconDefinition
+// those. Mcp.Core mints `ui://mcp-bridge/{appId}/{name}` and McpSurfaceMap writes `_meta.ui`. IconDefinition
 // is the precedent: an MCP-motivated field rides the neutral wire when the registration carries
 // it, while its MCP spelling is applied in the projection.
 //
@@ -277,7 +284,7 @@ public sealed record ViewDefinition
 {
     /// <summary>
     /// Unique within the registration, and a path segment of the URI a front end mints for it
-    /// (MCP: <c>ui://{appId}/{name}</c>). That is why it obeys the tool-name pattern
+    /// (MCP: <c>ui://mcp-bridge/{appId}/{name}</c>). That is why it obeys the tool-name pattern
     /// <c>^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$</c>: no character can escape the segment or need
     /// escaping inside it.
     /// </summary>

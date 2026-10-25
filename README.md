@@ -546,9 +546,9 @@ What a client then sees depends on what it declared, in either era:
 1. A host that declares `capabilities.extensions["io.modelcontextprotocol/ui"] =
    { "mimeTypes": ["text/html;profile=mcp-app"] }`, in `initialize` for a session or in `_meta`
    for a 2026-07-28 request, gets three things:
-   - `create-fx-order` with `"_meta": { "ui": { "resourceUri": "ui://fx-trader/ticket" } }`.
+   - `create-fx-order` with `"_meta": { "ui": { "resourceUri": "ui://mcp-bridge/fx-trader/ticket" } }`.
    - `approve-order` with `"visibility": ["app"]`. The host keeps it from its model.
-   - `ui://fx-trader/ticket` in `resources/list`. `resources/read` returns the desk's HTML as
+   - `ui://mcp-bridge/fx-trader/ticket` in `resources/list`. `resources/read` returns the desk's HTML as
      `text`, with `mimeType` `text/html;profile=mcp-app` and `_meta.ui.csp` /
      `permissions: { "clipboardWrite": {} }` / `prefersBorder` beside it.
 2. The view's Approve button reaches the bridge as an ordinary `tools/call approve-order`
@@ -556,8 +556,9 @@ What a client then sees depends on what it declared, in either era:
 3. A client that does not declare it sees a plain bridge.
    `create-fx-order` has no `_meta.ui`, no `ui://` resource is listed, and `approve-order` is
    absent. Calling it by name anyway is refused, and the desk is never asked.
-4. While any view is live, `tools/list` and `resources/list` carry `cacheScope: "private"`,
-   because they now differ by caller.
+4. `tools/list` carries `cacheScope: "private"` while any live tool has a view link or a declared
+   visibility, and `resources/list` does while any view is live, because each then differs by
+   caller. Otherwise both stay `"public"`.
 
 The demo desks do not register a view yet, and the bridge has not been driven against a
 rendering host. Claude Code is not one (it is absent from the client matrix in

@@ -804,6 +804,22 @@ describe('PlatformClient registration', () => {
     await expect(bridge.bus.request(viewReadTopic('fx-trader', 'ticket'), { name: 'ticket' }, { timeoutMs: 100 })).rejects.toBeDefined();
   });
 
+  it('wires nothing for a view it refuses, so a corrected retry under the same name starts clean', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    expect(() => client.registerView({ name: 'ticket', permissions: ['telepathy' as never], html: () => '<!DOCTYPE html><html>first</html>' })).toThrow();
+    client.registerView({ name: 'ticket', html: () => '<!DOCTYPE html><html>second</html>' });
+    await client.whenRegistered();
+
+    // Exactly one handler answers the read, and it is the corrected one.
+    expect(await bridge.bus.request(viewReadTopic('fx-trader', 'ticket'), { name: 'ticket' })).toEqual({
+      html: '<!DOCTYPE html><html>second</html>',
+    });
+  });
+
   it('refuses a second view under one name, since one name is one ui:// address', async () => {
     const hub = new MemoryHub();
     const client = await makeClient(hub);

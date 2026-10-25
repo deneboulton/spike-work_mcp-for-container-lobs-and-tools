@@ -2285,14 +2285,20 @@ What follows are the choices the spec left to us, and why each went the way it d
   inside an iframe. A desk answering the wrong shape must surface as an error, not as a blank
   "document".
 
-- **`ui://{appId}/{viewName}` (decision).** The spec constrains only the scheme. Its examples
-  (`ui://weather-server/dashboard-template`) put a server-ish name first. Using the app id as the
-  authority does two jobs: the URI alone says which desk a read goes to, and two desks may both
-  call a view "ticket" without colliding. The app id is escaped, because it is an app-chosen
-  string with no pattern of its own. The view name needs no escaping, because the registry holds
-  it to the tool-name pattern, which cannot leave a path segment. A malformed `ui://` URI is
-  refused rather than guessed at, since a read routed to the wrong app would hand one desk's
-  HTML to another's request.
+- **`ui://mcp-bridge/{appId}/{viewName}` (decision).** The spec constrains only the scheme. Its
+  examples (`ui://weather-server/dashboard-template`) put the server's name in the authority and
+  the view in the path, and this follows that shape, with the desk as a path segment.
+  - The path says which desk a read goes to, and two desks may both call a view "ticket" without
+    colliding.
+  - **The app id is kept out of the authority.** That is the obvious alternative, and it fails.
+    An authority is case-insensitive and must parse as a host, so `System.Uri` lowercases
+    `ui://FX-Trader/…` and throws on any escaped id. A host or proxy on such a parser would read
+    a different URI from the one listed, or none.
+  - In the path, an escaped id survives any conforming parser, and `ViewCatalogTests` round-trips
+    one through `System.Uri` to pin that.
+  - The view name needs no escaping, because the registry holds it to the tool-name pattern.
+  - A malformed `ui://` URI, or one with another authority, is refused rather than guessed at,
+    since a read routed to the wrong app would hand one desk's HTML to another's request.
 
 - **`visibility` is the tool's, independent of its view (decision).** The spec's canonical
   app-only tool (`refresh_dashboard`, `visibility: ["app"]`) is a button *inside* a view, so it
@@ -2323,11 +2329,14 @@ What follows are the choices the spec left to us, and why each went the way it d
   `McpAppsTests` pins that.
 
 - **Caller-dependent lists are `private` (decision).** "`public`" fits "lists of tools…
-  when they are identical for all users". While a view is live, a UI host's `tools/list`
-  carries links and app-only tools that a plain client's must not. A shared cache serving one
-  to the other would hand an iframe-only action to a model, so `McpSurfaceMap.ScopeFor` sends
-  those lists `private`. When nothing presents a view, every caller gets the same list again,
-  and it is `public`.
+  when they are identical for all users". A UI host's `tools/list` can carry links and app-only
+  tools that a plain client's must not, and a shared cache serving one to the other would hand
+  an iframe-only action to a model. So `tools/list` goes out `private` while any live tool has a
+  view link or a declared visibility (`McpSurfaceMap.Presents`), and `resources/list` goes out
+  `private` while any view is live. Otherwise every caller gets the same lists and they are
+  `public`. A UI client's scope is computed from its own list. Only a plain client's needs a
+  second projection, so a race with a registration can only mark the harmless plain list, never
+  a UI list.
 
 - **No `ModelContextProtocol.Extensions.Apps` (decision, with evidence).** The SDK's Apps
   package serializes a resource's CSP base-URI list as `baseUris` and its permissions as
@@ -2339,12 +2348,21 @@ What follows are the choices the spec left to us, and why each went the way it d
   package's DLL for `baseUriDomains`.
 
 Deliberate edges:
+- **"App" visibility is per server, and the bridge is one server.** The spec scopes it as
+  ""app": Tool is callable by the app from the same server connection only". Every desk shares
+  this bridge, so fx-sales's view may call fx-trader's app-only tool, a host will allow it, and
+  nothing on the call says which iframe sent it. Neither the registration nor the bridge can
+  narrow it. A desk that must accept only its own view's calls checks in its handler, which is
+  what APP-TEAMS tells app teams.
 - **A merged tool presents through its primary's view**, as it already advertises the primary's
   schema and annotations. Same-named tools across desks should present through views that show
   the same contract.
-- **Visibility is judged on the resolved provider's declaration, not the listed primary's.** A
-  listing and a call can disagree only if two desks declare one tool name with different
-  visibility, which is a registration bug the merge cannot repair.
+- **Visibility is judged twice for a client that cannot render views.** Before resolution, a
+  tool that no live provider lets the model call is refused outright, so an ambiguity is never
+  put to a user or a model about a tool they were not shown. After resolution, the RESOLVED
+  provider's declaration is judged again. That catches a mixed group, where two desks declare
+  one tool name with different visibility: the listing shows the primary's, and a call is
+  judged by the desk that would answer it.
 - **Reads are not capability-gated.** Only the listing is, because a `ui://` URI is learned from
   a listing or a tool link, and the document is harmless to a client that cannot render it.
 - **The FDC3 surface ignores views and visibility entirely.** An app-only tool is still

@@ -28,7 +28,7 @@ namespace Platform.Server.Tests;
 public sealed class McpAppsTests
 {
     private const string Html = "<!DOCTYPE html><html><body>FX order ticket</body></html>";
-    private const string TicketUri = "ui://fx-trader/ticket";
+    private const string TicketUri = "ui://mcp-bridge/fx-trader/ticket";
     private const string ApproveTool = "approve-order";
 
     private static string ReadTopic(FakeApp app) => $"platform/views/{app.AppId}/ticket/read";
@@ -116,6 +116,33 @@ public sealed class McpAppsTests
         // docs/extensions/overview.mdx). A session client reads the same field from initialize.
         Assert.NotNull(client.ServerCapabilities.Extensions);
         Assert.True(client.ServerCapabilities.Extensions.ContainsKey(McpAppsProtocol.ExtensionId));
+        // Beside the tasks extension, not instead of it: both write into one map, and a
+        // composition that replaced the map would silently un-advertise whichever came first.
+        Assert.True(client.ServerCapabilities.Extensions.ContainsKey(ModelContextProtocol.Extensions.Tasks.TasksProtocol.ExtensionId));
+    }
+
+    [Theory]
+    [InlineData(false, "true")]
+    [InlineData(true, "true")]
+    [InlineData(false, "[]")]
+    [InlineData(true, "\"text/html;profile=mcp-app\"")]
+    public async Task A_malformed_ui_capability_reads_as_cannot_render_rather_than_failing_the_request(bool modern, string settings)
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var app = await PresentingDeskAsync(host);
+        var capabilities = new ClientCapabilities
+        {
+            Extensions = new Dictionary<string, object> { [McpAppsProtocol.ExtensionId] = JsonNode.Parse(settings)! },
+        };
+        await using var client = await ConnectAsync(host, modern, capabilities);
+
+        // The settings object is the client's to get wrong, and a wrong one must cost that client
+        // its views, not every list and call it makes.
+        var tools = await client.ListToolsAsync();
+        var resources = await client.ListResourcesAsync();
+
+        Assert.Equal(Registrations.CreateOrderTool, Assert.Single(tools).Name);
+        Assert.DoesNotContain(resources, r => r.Uri.StartsWith("ui://", StringComparison.Ordinal));
     }
 
     [Theory]

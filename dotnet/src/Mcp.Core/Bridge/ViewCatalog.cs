@@ -21,19 +21,22 @@ namespace Mcp.Core.Bridge;
 // that must include the profile above.
 //
 // WHAT THIS FILE OWNS. The parts that are MCP's but SDK-free, so they can be unit-tested
-// without a server: the addressing (`ui://{appId}/{viewName}`), the live listing, and the read,
+// without a server: the addressing (`ui://mcp-bridge/{appId}/{viewName}`), the live listing, and the read,
 // which is dispatched to the app exactly like a resource-template read (the app answers on its
 // own topic, through IInvocationDispatcher, so both topologies behave the same and the bridge
 // never holds app content). The JSON that a host sees, i.e. the `_meta.ui` objects and the
 // capability advertisement, is McpSurfaceMap's, and only that file names SDK types.
 //
-// WHY `ui://{appId}/{viewName}`. The spec only constrains the scheme. Its examples
-// (`ui://weather-server/dashboard-template`) put a server-ish name first and the view second,
-// and that shape is useful here for two reasons. First, the authority says WHICH desk a read
-// goes to, so a read needs no lookup beyond the registry. Second, two desks can both declare a
-// "ticket" without colliding. The app id is escaped because it is an app-chosen string with no
-// pattern of its own. The view name is not, because the registry already holds it to the
-// tool-name pattern, which cannot leave a path segment.
+// WHY `ui://mcp-bridge/{appId}/{viewName}`. The spec only constrains the scheme. Its examples
+// (`ui://weather-server/dashboard-template`) put the server's name in the authority and the view
+// in the path, and this follows that shape, with the desk as a path segment. The path says WHICH
+// desk a read goes to, so a read needs no lookup beyond the registry, and two desks can both
+// declare a "ticket" without colliding. The app id stays OUT of the authority on purpose. An
+// authority is case-insensitive and must be a valid host, so a standard parser such as
+// System.Uri lowercases `ui://FX-Trader/…` and rejects an escaped id outright. A host or proxy
+// built on such a parser would then read a different URI from the one we listed, or none at all.
+// In the path, an escaped id survives any conforming parser. The view name needs no escaping,
+// because the registry holds it to the tool-name pattern, which cannot leave a segment.
 // ============================================================================
 
 /// <summary>The MCP Apps constants and addressing, quoted from the vendored Stable spec.</summary>
@@ -52,23 +55,37 @@ public static class McpAppsProtocol
 
     private const string SchemePrefix = "ui://";
 
+    /// <summary>
+    /// The authority every view URI carries: a fixed name for this bridge, in the place the
+    /// spec's examples put a server's name. Lowercase, so a parser that normalises an authority
+    /// changes nothing.
+    /// </summary>
+    public const string ViewAuthority = "mcp-bridge";
+
     /// <summary>The URI a view is listed and read under. See the file header for why this shape.</summary>
     public static string ViewUri(string appId, string viewName) =>
-        $"{SchemePrefix}{Uri.EscapeDataString(appId)}/{viewName}";
+        $"{SchemePrefix}{ViewAuthority}/{Uri.EscapeDataString(appId)}/{viewName}";
 
     /// <summary>
-    /// The inverse of <see cref="ViewUri"/>: exactly two non-empty segments after the scheme.
-    /// Anything else is refused rather than guessed at, because a read routed to the wrong app
-    /// would hand one desk's HTML to a request meant for another.
+    /// The inverse of <see cref="ViewUri"/>: this bridge's authority, then exactly two non-empty
+    /// path segments. The authority is compared case-insensitively, as an authority is, so a URI a
+    /// host normalised still parses. Anything else is refused rather than guessed at, because a
+    /// read routed to the wrong app would hand one desk's HTML to a request meant for another.
     /// </summary>
     public static bool TryParseViewUri(string uri, out string appId, out string viewName)
     {
         appId = viewName = string.Empty;
-        if (!uri.StartsWith(SchemePrefix, StringComparison.Ordinal)) return false;
+        if (!uri.StartsWith(SchemePrefix, StringComparison.OrdinalIgnoreCase)) return false;
         var parts = uri[SchemePrefix.Length..].Split('/');
-        if (parts.Length != 2 || parts[0].Length == 0 || parts[1].Length == 0) return false;
-        appId = Uri.UnescapeDataString(parts[0]);
-        viewName = parts[1];
+        if (parts.Length != 3
+            || !string.Equals(parts[0], ViewAuthority, StringComparison.OrdinalIgnoreCase)
+            || parts[1].Length == 0
+            || parts[2].Length == 0)
+        {
+            return false;
+        }
+        appId = Uri.UnescapeDataString(parts[1]);
+        viewName = parts[2];
         return true;
     }
 }
@@ -80,7 +97,7 @@ public sealed record CatalogView(string Uri, string AppId, ViewDefinition View);
 public sealed record ViewReadResult(string Uri, string Html, ViewDefinition View);
 
 /// <summary>
-/// Live views, projected as <c>ui://</c> resources. Views are registration METADATA, so listing
+/// Live views, projected as <c>ui://mcp-bridge/{appId}/{viewName}</c> resources. Views are registration METADATA, so listing
 /// reads the registry. A read is an INVOCATION and reaches the live app. An app that has gone
 /// is simply absent from the registry, so a read of its view fails fast instead of hanging.
 /// </summary>

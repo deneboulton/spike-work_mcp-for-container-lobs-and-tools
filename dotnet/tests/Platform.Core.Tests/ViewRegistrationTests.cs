@@ -182,6 +182,8 @@ public class ViewRegistrationTests
         { TicketView() with { ReadTopic = " " }, "no read topic" },
         { TicketView() with { Permissions = ["camera", "telepathy"] }, "a permission the spec does not define" },
         { TicketView() with { Permissions = ["camera", "camera"] }, "a repeated permission" },
+        { TicketView() with { Permissions = [null!] }, "a null permission, which a non-TS app can send" },
+        { TicketView() with { Permissions = [] }, "an empty permissions list (omit it to request none)" },
         { TicketView() with { Csp = new ViewCsp { ConnectDomains = [""] } }, "a blank CSP origin" },
     };
 
@@ -204,6 +206,22 @@ public class ViewRegistrationTests
     }
 
     [Fact]
+    public void A_view_whose_name_arrives_as_json_null_is_stripped_rather_than_crashing_the_registration()
+    {
+        // `required` stops a C# caller omitting the name, not a peer sending `"name": null`, and
+        // the registry is the boundary that has to survive whatever the wire carries.
+        const string wire = """
+            { "appId": "fx-trader", "instanceId": "inst-1", "tools": [], "resources": [],
+              "views": [{ "name": null, "readTopic": "platform/views/fx-trader/x/read" }] }
+            """;
+        var registration = JsonSerializer.Deserialize<CapabilityRegistration>(wire, PlatformJson.Options)!;
+
+        var ack = NewRegistry().Register(registration, "s1");
+
+        Assert.False(ack.Accepted);
+    }
+
+    [Fact]
     public void A_second_view_with_the_same_name_is_stripped_and_the_first_kept()
     {
         var registry = NewRegistry();
@@ -214,7 +232,7 @@ public class ViewRegistrationTests
 
         var ack = registry.Register(registration, "s1");
 
-        // One name, one URI: the MCP projection mints `ui://{appId}/{name}`, so two views under one
+        // One name, one URI: the MCP projection mints `ui://mcp-bridge/{appId}/{name}`, so two views under one
         // name would be one resource answered by whichever won a race.
         Assert.False(ack.Accepted);
         var kept = Assert.Single(Assert.Single(registry.LiveByApp()).Views);
@@ -226,6 +244,7 @@ public class ViewRegistrationTests
         { [], "an empty list, which would be a tool nobody may call" },
         { ["model", "user"], "a member the spec does not define" },
         { ["app", "app"], "a repeated member" },
+        { [null!], "a null member, which would otherwise read as app-only" },
     };
 
     [Theory]

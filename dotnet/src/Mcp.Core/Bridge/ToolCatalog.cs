@@ -314,6 +314,21 @@ public sealed class ToolCatalog(
             }
         }
 
+        // An app-only tool is decided BEFORE resolution for a client that cannot render views.
+        // Resolution can stop at an ambiguity, and handling that asks the user which desk should
+        // answer, or tells the model to retry with targetAppId. For a tool this client was never
+        // shown, either one reveals it and asks a question whose only right answer is "neither".
+        // The rule here is the group's: refuse when no live provider lets the model call it. A
+        // group where only SOME providers are app-only gets past this check, and the resolved
+        // provider is judged after resolution below. A refused call never reaches the resolver, so
+        // it records no resolution verdict, which is correct: nothing was asked to resolve.
+        if (!clientRendersViews
+            && _resolver.Groups().FirstOrDefault(g => g.Name == name) is { } group
+            && !group.Providers.Any(p => ModelMayCall(p.Tool)))
+        {
+            return AppOnlyRefusal(name, answeredBy: null);
+        }
+
         var resolution = _resolver.Resolve(name, args, targetAppId);
 
         // (a) Ambiguity resolution — the resolver's one deliberate non-answer. Several apps
@@ -363,16 +378,13 @@ public sealed class ToolCatalog(
             };
         }
 
-        // Visibility is judged on the RESOLVED provider's declaration, not the listed primary's:
-        // the desk that would run the call is the one whose rule applies. It is checked after
-        // resolution and before any consent dialog or dispatch, so a refused call costs the user
-        // nothing and the desk never sees it.
+        // Visibility is judged again on the RESOLVED provider's declaration, not the listed
+        // primary's: the desk that would run the call is the one whose rule applies. This catches
+        // the mixed group the pre-resolution check lets through. It runs before any launch-consent
+        // dialog or dispatch, so a refused call costs the user nothing and the desk never sees it.
         if (!clientRendersViews && !ModelMayCall(resolved.Tool))
         {
-            return Error(
-                $"'{name}' is callable only from an app's own view (visibility: app), and this client " +
-                $"did not declare that it renders views ({McpAppsProtocol.ExtensionId}).")
-                with { AnsweredBy = resolved.Invocation.TargetAppId };
+            return AppOnlyRefusal(name, answeredBy: resolved.Invocation.TargetAppId);
         }
 
         var invocation = resolved.Invocation;
@@ -603,6 +615,13 @@ public sealed class ToolCatalog(
         log.LogWarning("tools/call named {Tool}, which no app registers", name);
         return Error($"unknown tool '{name}' — it may have been unregistered (app closed?)") with { UnknownTool = true };
     }
+
+    /// <summary>One wording for both places an app-only tool is refused, so the two cannot drift.</summary>
+    private static ToolCallOutcome AppOnlyRefusal(string name, string? answeredBy) =>
+        Error(
+            $"'{name}' is callable only from an MCP Apps view (visibility: app), and this client " +
+            $"did not declare that it renders views ({McpAppsProtocol.ExtensionId}).")
+            with { AnsweredBy = answeredBy };
 
     private static ToolCallOutcome Error(string message) => new()
     {

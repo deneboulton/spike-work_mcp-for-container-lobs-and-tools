@@ -305,12 +305,20 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
     /// </summary>
     private static string? ValidateView(ViewDefinition view)
     {
-        if (!ToolNamePattern().IsMatch(view.Name)) return "view name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
+        // Null is checked explicitly throughout. `required` stops a C# caller omitting a member,
+        // not a peer sending JSON `null` for one, and this registry is the boundary that must
+        // survive whatever the wire carries.
+        if (view.Name is null || !ToolNamePattern().IsMatch(view.Name)) return "view name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
         if (string.IsNullOrWhiteSpace(view.ReadTopic)) return "readTopic is required";
         if (view.Permissions is { } permissions)
         {
-            if (permissions.FirstOrDefault(p => !ViewPermissions.All.Contains(p)) is { } unknown)
-                return $"unknown permission '{unknown}' (expected one of {string.Join(", ", ViewPermissions.All)})";
+            // Empty is refused for the same reason as an empty visibility, and to match the TS
+            // schema: the way to ask for nothing is to leave the field out.
+            if (permissions.Count == 0) return "permissions must not be empty (omit it to request none)";
+            // Any(), not FirstOrDefault() is { }: a null member is exactly the one FirstOrDefault
+            // would hand back as "nothing found".
+            if (permissions.Any(p => p is null || !ViewPermissions.All.Contains(p)))
+                return $"unknown permission '{permissions.First(p => p is null || !ViewPermissions.All.Contains(p)) ?? "null"}' (expected one of {string.Join(", ", ViewPermissions.All)})";
             if (permissions.Distinct(StringComparer.Ordinal).Count() != permissions.Count) return "permissions must not repeat";
         }
         if (view.Csp is { } csp
@@ -334,8 +342,10 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         if (tool.Visibility is { } visibility)
         {
             if (visibility.Count == 0) return "visibility must not be empty (omit it to mean model and app)";
-            if (visibility.FirstOrDefault(v => !ToolVisibility.All.Contains(v)) is { } unknown)
-                return $"unknown visibility '{unknown}' (expected model and/or app)";
+            // A null member would otherwise pass and then read as "not model", silently making the
+            // tool app-only.
+            if (visibility.Any(v => v is null || !ToolVisibility.All.Contains(v)))
+                return $"unknown visibility '{visibility.First(v => v is null || !ToolVisibility.All.Contains(v)) ?? "null"}' (expected model and/or app)";
             if (visibility.Distinct(StringComparer.Ordinal).Count() != visibility.Count) return "visibility must not repeat";
         }
         return null;

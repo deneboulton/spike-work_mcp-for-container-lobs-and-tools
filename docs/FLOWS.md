@@ -676,10 +676,10 @@ sequenceDiagram
     Note over H,B: the host declares extensions["io.modelcontextprotocol/ui"] = { mimeTypes: ["text/html#59;profile=mcp-app"] }
     H->>B: tools/list
     Note over B: RendersViews(request-scoped capabilities) = true
-    B-->>H: create-fx-order _meta.ui.resourceUri = ui://fx-trader/ticket<br/>approve-order _meta.ui.visibility = ["app"]<br/>(cacheScope: private, since the list depends on the caller)
+    B-->>H: create-fx-order _meta.ui.resourceUri = ui://mcp-bridge/fx-trader/ticket<br/>approve-order _meta.ui.visibility = ["app"]<br/>(cacheScope: private, since the list depends on the caller)
     Note over H: the host keeps approve-order from its model ("app" only)
 
-    H->>B: resources/read ui://fx-trader/ticket
+    H->>B: resources/read ui://mcp-bridge/fx-trader/ticket
     B->>K: kernel.ingress {request → platform/views/fx-trader/ticket/read, {name:"ticket"}}
     K->>R: router.route (validated)
     R->>App: request views/ticket/read
@@ -708,14 +708,16 @@ sequenceDiagram
     H->>B: tools/list
     B-->>H: create-fx-order only: no _meta.ui, no approve-order, no ui:// in resources/list
     H->>B: tools/call approve-order (guessed by name)
-    B-->>H: isError: "callable only from an app's own view…" (the desk is never asked)
+    B-->>H: isError: "callable only from an MCP Apps view…" (the desk is never asked)
 ```
 
 In **app-direct** topology the kernel and router hops collapse into one request on the desk's
 topic, and nothing else changes, because both the read and the call go through
-`IInvocationDispatcher`. Only half of this diagram is demonstrated. The host half (iframe,
-CSP, relaying the click) is the host's, and it has not yet been driven against a real
-rendering host (ARCHITECTURE "MCP Apps: views on the neutral wire").
+`IInvocationDispatcher`. None of this diagram has been driven against a real rendering host. The
+host half (iframe, CSP, relaying the click) is the host's. The bridge half is pinned in
+app-direct topology by `McpAppsTests`, in both eras. The kernel legs drawn here are the same
+dispatcher path a template read takes, and are not separately tested for views (ARCHITECTURE
+"MCP Apps: views on the neutral wire").
 
 ## Sampling: the reverse flow (app → client LLM)
 

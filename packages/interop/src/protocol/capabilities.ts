@@ -191,7 +191,7 @@ export const ToolDefinitionSchema = z.object({
   /**
    * The `name` of a view in the SAME registration through which a front end that can render one
    * presents this tool's results. A name, not a URI, because the address is the serving
-   * protocol's: MCP mints `ui://{appId}/{name}` in its projection, and an app never writes one.
+   * protocol's: MCP mints `ui://mcp-bridge/{appId}/{name}` in its projection, and an app never writes one.
    * The bridge refuses a tool whose view is not declared beside it.
    */
   view: z.string().regex(TOOL_NAME_PATTERN).optional(),
@@ -282,15 +282,18 @@ export type ViewPermission = (typeof VIEW_PERMISSIONS)[number];
  * (`McpUiResourceCsp`): they are CSP concepts, not MCP ones. Omitting the whole object means
  * none, and the host then applies the spec's restrictive default (`connect-src 'none'`).
  */
+/** A CSP origin: any string with a non-blank character. Blank is refused, as the C# registry refuses it. */
+const CspOrigin = z.string().regex(/\S/, 'a CSP origin must not be blank');
+
 export const ViewCspSchema = z.object({
   /** fetch/XHR/WebSocket → `connect-src`. */
-  connectDomains: z.array(z.string().min(1)).optional(),
+  connectDomains: z.array(CspOrigin).optional(),
   /** scripts, images, styles, fonts, media; wildcard subdomains allowed. */
-  resourceDomains: z.array(z.string().min(1)).optional(),
+  resourceDomains: z.array(CspOrigin).optional(),
   /** nested iframes → `frame-src` (absent = `'none'`). */
-  frameDomains: z.array(z.string().min(1)).optional(),
+  frameDomains: z.array(CspOrigin).optional(),
   /** document base URIs → `base-uri` (absent = `'self'`). */
-  baseUriDomains: z.array(z.string().min(1)).optional(),
+  baseUriDomains: z.array(CspOrigin).optional(),
 });
 export type ViewCsp = z.infer<typeof ViewCspSchema>;
 

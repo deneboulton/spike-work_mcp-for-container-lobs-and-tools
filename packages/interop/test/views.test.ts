@@ -73,17 +73,24 @@ describe('views on the registration wire', () => {
   });
 
   it('requires a URI-safe name and a read topic', () => {
-    // The name becomes a path segment of the minted `ui://{appId}/{name}`, so it obeys the same
+    // The name becomes a path segment of the minted `ui://mcp-bridge/{appId}/{name}`, so it obeys the same
     // pattern a tool name does — nothing that could leave its segment.
     expect(() => ViewDefinitionSchema.parse({ ...baseView, name: '../escape' })).toThrow();
     expect(() => ViewDefinitionSchema.parse({ ...baseView, name: 'has space' })).toThrow();
     expect(() => ViewDefinitionSchema.parse({ name: 'ticket' })).toThrow();
   });
 
+  it('refuses a blank CSP origin, exactly where the C# registry strips the view for one', () => {
+    expect(() => ViewDefinitionSchema.parse({ ...baseView, csp: { connectDomains: [' '] } })).toThrow();
+    expect(() => ViewDefinitionSchema.parse({ ...baseView, csp: { connectDomains: [''] } })).toThrow();
+  });
+
   it('admits exactly the four permissions the spec defines, each once', () => {
     expect(VIEW_PERMISSIONS).toEqual(['camera', 'microphone', 'geolocation', 'clipboardWrite']);
     expect(() => ViewDefinitionSchema.parse({ ...baseView, permissions: ['telepathy'] })).toThrow();
     expect(() => ViewDefinitionSchema.parse({ ...baseView, permissions: ['camera', 'camera'] })).toThrow();
+    // Empty is refused on both sides: the way to ask for nothing is to omit the field.
+    expect(() => ViewDefinitionSchema.parse({ ...baseView, permissions: [] })).toThrow();
   });
 
   it('admits exactly the two visibility members, each once, and never an empty list', () => {

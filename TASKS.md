@@ -4,7 +4,7 @@ Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[
 
 ## Start here — picking up this repo cold (2026-10-25)
 
-**Everything committed is green**: 615 xunit + 288 vitest (+22 skipped without a live
+**Everything committed is green**: 629 xunit + 290 vitest (+22 skipped without a live
 bridge), zero warnings, `main` clean. Nothing is half-finished, so nothing below is a rescue job —
 each item is a fresh piece of work.
 
@@ -2014,7 +2014,7 @@ zero warnings.
   (`ViewDefinition`/`ViewCsp`/`ViewPermissions`/`ViewReadRequest`/`ViewContent`, `ToolDefinition.View`
   and `.Visibility`, zod twins and golden parity both ways). Registry validation (a bad view is
   stripped and takes its tools with it; a dangling `view` or a bad `visibility` is refused per
-  tool). `Mcp.Core`: `ViewCatalog` (`ui://{appId}/{name}`, reads as invocations, reply
+  tool). `Mcp.Core`: `ViewCatalog` (`ui://mcp-bridge/{appId}/{name}`, reads as invocations, reply
   checked), and `ToolCatalog` per client, i.e. links and app-only tools only for a client that
   renders views, with app-only tools refused to one that does not. `Mcp.Server`: `McpSurfaceMap`
   writes `_meta.ui` in the spec's shape, gates on the spec's own `mimeTypes` check over the
@@ -2023,9 +2023,35 @@ zero warnings.
   `view`/`visibility` on tool specs. A view's call passes the same schema gate as any call,
   pinned in both eras. Docs: ARCHITECTURE "MCP Apps: views on the neutral wire", FLOWS "MCP Apps
   view", README worked example, SPEC-COVERAGE rows, CAPABILITIES, APP-TEAMS rung 10,
-  USING-WITH-CLAUDE. While checking the new diagram, 12 of FLOWS.md's 25 existing diagrams turned
-  out not to parse (a `;` in message text, or chained arrows). All 26 now render, verified with
-  mermaid-cli (the recipe is in CLAUDE.md).
+  USING-WITH-CLAUDE. While checking the new diagram, 11 of FLOWS.md's 25 existing diagrams turned
+  out not to parse (10 had a `;` in message text, 1 a chained arrow). All 26 now render, verified
+  with mermaid-cli (the recipe is in CLAUDE.md).
+- [x] **Review fixes before the PR** (opus review of `df51f3b`):
+  - **Two crashes.** A UI capability whose settings were not an object threw on every list and
+    call. A `null` permission or visibility member was admitted, and then broke
+    `resources/list` for every UI client.
+  - **An app-only tool hidden from a client was still put to it as an ambiguity** before being
+    refused. It is now refused before resolution.
+  - **`"app"` visibility is per server, not per app** (the spec's "same server connection"), so
+    the docs now say so and tell desks to check in the handler.
+  - **The app id moved from the URI authority into the path** (`ui://mcp-bridge/{appId}/{name}`),
+    because `System.Uri` lowercases an authority and rejects an escaped one.
+  - **`registerView` validates before it wires a handler**, and `close()` disposes views.
+  - **TS/C# parity:** a blank CSP origin and an empty permissions list are refused on both sides.
+  - **Cache scope** is computed from the UI client's own list, so the second read cannot race.
+  - Plus a misquoted spec source and stale counts. Codex's P2 on PR #71 is fixed here too: the
+    "Done when" no longer asks for a `[MCP 2026-07-28]` label.
+- [x] **Wire check against a running bridge** (orchestrator). A real `@platform/platform` client
+  registered a view, a presented tool and an app-only tool on the dev hub. The TS reference MCP
+  client (`@modelcontextprotocol/client` 2.4) then connected over streamable HTTP twice:
+  - **Declaring the UI extension**, it got `_meta.ui.resourceUri`, `_meta.ui.visibility`, the
+    `ui://mcp-bridge/fx-probe/ticket` listing, and the read with `baseUriDomains` and
+    `permissions: { camera: {} }` exactly as the spec spells them. A bad app call was refused by
+    the schema and a good one answered.
+  - **Declaring nothing**, it saw only the presented tool and was refused the app-only one by
+    name.
+
+  This proves the wire, not a rendering host.
 - [ ] **The orchestrator's half: drive a real rendering host** (Claude Desktop, claude.ai or
   MCPJam; Claude Code is not one). Until then the feature is implemented, not demonstrated, and
   the docs say so.
@@ -2118,7 +2144,7 @@ in front of every call — but that is a claim to *pin with a test*, not to assu
 naming source, tag, date and blob SHAs; an app can declare a view on the neutral registration wire
 and the MCP projection turns it into a `ui://` resource plus `_meta.ui` on the tool, pinned by the
 assembled-host suite; a call originating from the app is shown to pass the same input/output
-validation as any other; the surface is labelled `[MCP 2026-07-28]` with a row in
+validation as any other; the surface reaches both eras, with a "both" row in
 `docs/SPEC-COVERAGE.md`'s Era column; `docs/CAPABILITIES.md` and `docs/USING-WITH-CLAUDE.md`
 describe it in the same commit. Both suites green, zero warnings.
 

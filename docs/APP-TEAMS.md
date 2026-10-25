@@ -656,7 +656,7 @@ host reads, and leaving all of it out for clients that cannot render views.
 
 ```ts
 client.registerView({
-  name: 'ticket',                                 // unique per app; becomes ui://<appId>/ticket
+  name: 'ticket',                                 // unique per app; becomes ui://mcp-bridge/<appId>/ticket
   title: 'FX order ticket',
   csp: { connectDomains: ['https://api.example.com'] },  // origins the page may reach; omit for none
   permissions: ['clipboardWrite'],                 // camera | microphone | geolocation | clipboardWrite
@@ -670,7 +670,7 @@ client.registerRequestTool({
   name: 'approve-order',
   description: 'Approve a pending order',
   input: z.object({ orderId: z.string() }),
-  visibility: ['app'],                             // only your view may call it, never the model
+  visibility: ['app'],                             // a view may call it, the model never may
   handler: ({ orderId }) => approve(orderId),
 });
 ```
@@ -683,8 +683,12 @@ What to know:
 - **`visibility: ['app']` is for buttons inside a view.** Such a tool needs no view of its own.
   Hosts keep it away from their model, and the bridge hides it entirely from clients that cannot
   render views and refuses it if they call it by name. Its input is still validated against
-  your schema like any other call. A call from your own view is not trusted more than the
-  model's.
+  your schema like any other call. A call from a view is not trusted more than the model's.
+- **"App" means any view on the bridge, not only yours.** The spec scopes `app` visibility to
+  "the same server connection", and every desk shares one bridge. So another desk's view may
+  call your app-only tool, the host will allow it, and nothing on the call says which view sent
+  it. If only your own view's calls should count, check that in the handler, for example
+  against an id your view was rendered with.
 - **Ask for as little as you can.** With no `csp` the host applies a policy that allows no
   network access at all, which is the safest page there is. Permissions are requests a host
   may refuse, so feature-detect them in the page.

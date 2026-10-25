@@ -89,10 +89,12 @@ interface ToolSpecBase<In extends z.ZodType> {
    */
   view?: string;
   /**
-   * Who may call the tool: `'model'` (the agent) and/or `'app'` (one of this app's own views).
-   * Omitted means both, which is MCP Apps' default. `['app']` makes an iframe-only action, for
-   * example the approve button inside a ticket view. A host keeps such a tool from its model,
-   * and the bridge withholds it entirely from clients that cannot render views. Any view's
+   * Who may call the tool: `'model'` (the agent) and/or `'app'` (an MCP Apps view). Omitted means
+   * both, which is MCP Apps' default. `['app']` makes an iframe-only action, for example the
+   * approve button inside a ticket view. A host keeps such a tool from its model, and the bridge
+   * withholds it entirely from clients that cannot render views. Note what "app" does NOT mean:
+   * the spec scopes it to "the same server connection", and the bridge is one server for every
+   * desk, so another desk's view could call it too. If that matters, check in the handler. Every
    * call still passes the same input validation as everyone else's.
    */
   visibility?: ToolVisibility[];
@@ -101,7 +103,7 @@ interface ToolSpecBase<In extends z.ZodType> {
 /**
  * A renderable HTML view (MCP Apps, SEP-1865): one complete HTML5 document this app serves on
  * request, which a UI-capable front end shows in place of a tool's plain result. Register it once
- * and point tools at it with `view: name`. The bridge mints its address (`ui://{appId}/{name}` for
+ * and point tools at it with `view: name`. The bridge mints its address (`ui://mcp-bridge/{appId}/{name}` for
  * MCP) and reads the HTML from this app live on every read. Nothing is cached bridge-side, so the
  * document can reflect current state.
  */
@@ -898,16 +900,12 @@ class PlatformClientImpl implements PlatformClient {
     if (this.views.has(spec.name)) {
       throw new PlatformError(ErrorCodes.ValidationFailed, `view already registered: ${spec.name}`);
     }
-    // Served exactly like a template read: a request handler the bridge dispatches to through the
-    // ordinary invocation path, so it works in both topologies and the bridge never holds the HTML.
     const readTopic = viewReadTopic(this.appId, spec.name);
-    this.viewDisposers.set(
-      spec.name,
-      this.interop.bus.handleRequests(readTopic, async (): Promise<ViewContent> => ({ html: await spec.html() })),
-    );
     // Parse rather than assemble: the wire schema is the single statement of what a view may say
     // (the name pattern, the four permissions, no repeats), so a bad spec fails HERE with a
-    // field-level message instead of reaching the bridge and coming back as a refused tool.
+    // field-level message instead of reaching the bridge and coming back as a refused tool. It
+    // is parsed BEFORE anything is wired, so a refused spec leaves no handler behind and a
+    // corrected retry under the same name starts clean.
     const def = ViewDefinitionSchema.parse({
       name: spec.name,
       ...(spec.title !== undefined ? { title: spec.title } : {}),
@@ -918,6 +916,12 @@ class PlatformClientImpl implements PlatformClient {
       ...(spec.permissions !== undefined ? { permissions: spec.permissions } : {}),
       ...(spec.prefersBorder !== undefined ? { prefersBorder: spec.prefersBorder } : {}),
     });
+    // Served exactly like a template read: a request handler the bridge dispatches to through the
+    // ordinary invocation path, so it works in both topologies and the bridge never holds the HTML.
+    this.viewDisposers.set(
+      spec.name,
+      this.interop.bus.handleRequests(readTopic, async (): Promise<ViewContent> => ({ html: await spec.html() })),
+    );
     this.views.set(spec.name, def);
     this.markDirty();
   }
@@ -1056,6 +1060,8 @@ class PlatformClientImpl implements PlatformClient {
     this.resourcePlanes.clear();
     for (const off of this.toolDisposers.values()) off();
     this.toolDisposers.clear();
+    for (const off of this.viewDisposers.values()) off();
+    this.viewDisposers.clear();
     this.nativeIntentWirings.clear();
     for (const off of this.disposers.splice(0)) off();
     // Polite best-effort goodbye so the bridge drops us before the TTL sweep.

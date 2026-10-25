@@ -63,33 +63,41 @@ public class ViewCatalogTests
     // --- addressing ----------------------------------------------------------------------------
 
     [Fact]
-    public void A_view_is_addressed_as_ui_scheme_app_then_name()
+    public void A_view_is_addressed_under_the_bridge_then_app_then_name()
     {
-        // The app id is the authority and the view name the path, so two desks may both declare a
-        // "ticket" without colliding, and the URI alone says which desk a read goes to.
-        Assert.Equal("ui://fx-trader/ticket", McpAppsProtocol.ViewUri("fx-trader", "ticket"));
+        // The spec's examples put a server name first (`ui://weather-server/dashboard-template`),
+        // so the authority is the bridge's own name and the path says which desk and which view.
+        // Two desks may both declare a "ticket" without colliding.
+        Assert.Equal("ui://mcp-bridge/fx-trader/ticket", McpAppsProtocol.ViewUri("fx-trader", "ticket"));
     }
 
-    [Fact]
-    public void An_app_id_that_is_not_a_clean_authority_is_escaped_rather_than_trusted()
+    [Theory]
+    [InlineData("fx-trader")]
+    [InlineData("FX-Trader")]
+    [InlineData("desk/7@x")]
+    [InlineData("café")]
+    public void A_view_uri_survives_a_standard_uri_parser_and_still_names_its_app(string appId)
     {
-        // App ids are app-chosen strings with no pattern of their own. Escaping keeps a "/" or "@"
-        // in one from changing which part of the URI is the authority, which would let one app's
-        // id masquerade as another's path.
-        var uri = McpAppsProtocol.ViewUri("desk/7@x", "ticket");
+        // App ids are app-chosen strings with no pattern of their own. Kept in the AUTHORITY, an id
+        // like "FX-Trader" is lowercased by System.Uri and "desk%2F7%40x" makes it throw, so a
+        // host or proxy on .NET would read a different (or no) URI than the one we listed. In the
+        // path, escaped, both survive. This pins the round trip through the parser a host would
+        // use, not just through our own.
+        var minted = McpAppsProtocol.ViewUri(appId, "ticket");
+        var reparsed = new Uri(minted).AbsoluteUri;
 
-        Assert.Equal("ui://desk%2F7%40x/ticket", uri);
-        Assert.True(McpAppsProtocol.TryParseViewUri(uri, out var appId, out var name));
-        Assert.Equal("desk/7@x", appId);
-        Assert.Equal("ticket", name);
+        Assert.True(McpAppsProtocol.TryParseViewUri(reparsed, out var parsedApp, out var parsedName));
+        Assert.Equal(appId, parsedApp);
+        Assert.Equal("ticket", parsedName);
     }
 
     [Theory]
     [InlineData("fx://blotter")]
-    [InlineData("ui://fx-trader")]
-    [InlineData("ui://fx-trader/ticket/extra")]
-    [InlineData("ui:///ticket")]
-    public void Only_a_well_formed_view_uri_parses(string uri)
+    [InlineData("ui://mcp-bridge/fx-trader")]
+    [InlineData("ui://mcp-bridge/fx-trader/ticket/extra")]
+    [InlineData("ui://mcp-bridge//ticket")]
+    [InlineData("ui://another-server/fx-trader/ticket")]
+    public void Only_a_well_formed_view_uri_of_this_bridge_parses(string uri)
     {
         Assert.False(McpAppsProtocol.TryParseViewUri(uri, out _, out _));
     }
@@ -103,10 +111,10 @@ public class ViewCatalogTests
 
         var views = catalog.List();
 
-        Assert.Equal(["ui://fx-sales/ticket", "ui://fx-trader/ticket"], views.Select(v => v.Uri));
+        Assert.Equal(["ui://mcp-bridge/fx-sales/ticket", "ui://mcp-bridge/fx-trader/ticket"], views.Select(v => v.Uri));
         Assert.Equal("FX order ticket", views[0].View.Title);
-        Assert.True(catalog.Handles("ui://fx-trader/ticket"));
-        Assert.False(catalog.Handles("ui://fx-trader/nonexistent"));
+        Assert.True(catalog.Handles("ui://mcp-bridge/fx-trader/ticket"));
+        Assert.False(catalog.Handles("ui://mcp-bridge/fx-trader/nonexistent"));
         Assert.False(catalog.Handles("fx://blotter"));
     }
 
@@ -123,9 +131,9 @@ public class ViewCatalogTests
             return ValueTask.FromResult<object?>(new ViewContent { Html = "<!DOCTYPE html><html><body>ticket</body></html>" });
         });
 
-        var read = await ViewsFor(RegistryWith(Presented()), bridgeBus).ReadAsync("ui://fx-trader/ticket", CancellationToken.None);
+        var read = await ViewsFor(RegistryWith(Presented()), bridgeBus).ReadAsync("ui://mcp-bridge/fx-trader/ticket", CancellationToken.None);
 
-        Assert.Equal("ui://fx-trader/ticket", read.Uri);
+        Assert.Equal("ui://mcp-bridge/fx-trader/ticket", read.Uri);
         Assert.Equal("<!DOCTYPE html><html><body>ticket</body></html>", read.Html);
         // The declaration rides along so the surface can stamp `_meta.ui` on the CONTENT, which is
         // where a host looks for the CSP at render time.
@@ -138,7 +146,7 @@ public class ViewCatalogTests
     public async Task A_read_of_a_view_no_live_app_declares_fails_fast()
     {
         var error = await Assert.ThrowsAsync<PlatformBusException>(() =>
-            ViewsFor(RegistryWith(Presented())).ReadAsync("ui://fx-trader/nonexistent", CancellationToken.None));
+            ViewsFor(RegistryWith(Presented())).ReadAsync("ui://mcp-bridge/fx-trader/nonexistent", CancellationToken.None));
 
         Assert.Equal(ErrorCodes.NoHandler, error.Code);
     }
@@ -154,7 +162,7 @@ public class ViewCatalogTests
         // A host renders whatever `text` it is given inside an iframe, so a malformed answer must
         // stop here as an error rather than reach a host as an empty or JSON-shaped "document".
         var error = await Assert.ThrowsAsync<PlatformBusException>(() =>
-            ViewsFor(RegistryWith(Presented()), bridgeBus).ReadAsync("ui://fx-trader/ticket", CancellationToken.None));
+            ViewsFor(RegistryWith(Presented()), bridgeBus).ReadAsync("ui://mcp-bridge/fx-trader/ticket", CancellationToken.None));
 
         Assert.Equal(ErrorCodes.HandlerError, error.Code);
         Assert.Contains("html", error.Message);
@@ -168,7 +176,7 @@ public class ViewCatalogTests
         var tools = ToolsFor(RegistryWith(Presented())).List(clientRendersViews: true);
 
         var order = tools.Single(t => t.Name == "create-fx-order");
-        Assert.Equal("ui://fx-trader/ticket", order.ViewUri);
+        Assert.Equal("ui://mcp-bridge/fx-trader/ticket", order.ViewUri);
         Assert.Null(order.Visibility);
         var approve = tools.Single(t => t.Name == "approve-order");
         Assert.Null(approve.ViewUri);
@@ -212,6 +220,71 @@ public class ViewCatalogTests
         Assert.True(outcome.IsError);
         Assert.Contains("app", outcome.Text);
         Assert.Equal(0, Volatile.Read(ref invoked));
+    }
+
+    /// <summary>Records whether the catalog ever tried to ask a human.</summary>
+    private sealed class RecordingGate : IInteractionGate
+    {
+        public int Asked;
+
+        public Task<CandidatePick> PickCandidateAsync(string prompt, IReadOnlyList<InteractionCandidate> candidates, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Asked);
+            return Task.FromResult(CandidatePick.Pick(candidates[0].Id));
+        }
+
+        public Task<ConfirmResult> ConfirmAsync(string prompt, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Asked);
+            return Task.FromResult(ConfirmResult.Confirmed);
+        }
+    }
+
+    [Fact]
+    public async Task A_hidden_app_only_tool_is_refused_before_any_ambiguity_is_put_to_anyone()
+    {
+        // Two desks share an app-only approve button, so the name is ambiguous. For a client that
+        // cannot render views the tool is hidden. Asking that client's user which desk should
+        // approve, or telling its model to retry with targetAppId, would reveal the tool and ask a
+        // question whose only right answer is "neither".
+        var gate = new RecordingGate();
+        var tools = ToolsFor(RegistryWith(Presented(), Presented("fx-sales", "inst-2")));
+
+        var outcome = await tools.CallAsync(
+            "approve-order", Args("""{ "orderId": "ORD-1" }"""), progress: null, gate,
+            CancellationToken.None, clientRendersViews: false);
+
+        Assert.True(outcome.IsError);
+        Assert.Contains("visibility: app", outcome.Text);
+        Assert.DoesNotContain("targetAppId", outcome.Text);
+        Assert.Equal(0, gate.Asked);
+    }
+
+    [Fact]
+    public async Task Visibility_is_judged_on_the_provider_that_would_answer_not_the_one_that_was_listed()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var salesBus = await ConnectAsync(hub, "fx-sales");
+        salesBus.HandleRequests("platform/tools/fx-sales/approve-order", (_, _) => ValueTask.FromResult<object?>(new { approved = "sales" }));
+        // fx-sales sorts first, so it is the listed primary, and it lets the model call the tool.
+        // fx-trader declares the same name app-only. A plain client sees the tool (through its
+        // primary), may call fx-sales's, and must still be refused fx-trader's.
+        var sales = Presented("fx-sales", "inst-2");
+        sales = sales with { Tools = [.. sales.Tools.Select(t => t.Name == "approve-order" ? t with { Visibility = null } : t)] };
+        var tools = ToolsFor(RegistryWith(Presented(), sales), bridgeBus);
+
+        Assert.Contains(tools.List(clientRendersViews: false), t => t.Name == "approve-order");
+        var allowed = await tools.CallAsync(
+            "approve-order", Args("""{ "orderId": "ORD-1", "targetAppId": "fx-sales" }"""), progress: null,
+            NullInteractionGate.Instance, CancellationToken.None, clientRendersViews: false);
+        var refused = await tools.CallAsync(
+            "approve-order", Args("""{ "orderId": "ORD-1", "targetAppId": "fx-trader" }"""), progress: null,
+            NullInteractionGate.Instance, CancellationToken.None, clientRendersViews: false);
+
+        Assert.False(allowed.IsError, allowed.Text);
+        Assert.True(refused.IsError);
+        Assert.Contains("visibility: app", refused.Text);
     }
 
     [Fact]

@@ -236,11 +236,15 @@ public static class McpSurfaceExtensions
                         Meta = McpSurfaceMap.ToToolUiMeta(t),
                     }).ToList(),
                     TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
-                    // Ask the catalog what the OTHER kind of client would see, rather than inferring
-                    // it from this listing: an app-only tool is absent from a plain client's list, so
-                    // this client's list alone cannot say whether the two differ.
-                    CacheScope = McpSurfaceMap.ScopeFor(
-                        varies: catalog.List(clientRendersViews: true).Any(t => t.ViewUri is not null || t.Visibility is not null)),
+                    // Does this list differ from what the other kind of client would get? A UI
+                    // client's own list answers that: it carries every presentation field there
+                    // is. A plain client's list cannot, because app-only tools are absent from it,
+                    // so it asks for the UI projection. That second read can race a registration,
+                    // but only in the safe direction. The list it marks is the plain one, which
+                    // holds nothing a UI client must not see. The dangerous direction would be a
+                    // UI list marked public, and that one is never computed from a second read.
+                    CacheScope = McpSurfaceMap.ScopeFor(varies: McpSurfaceMap.Presents(
+                        rendersViews ? tools : catalog.List(clientRendersViews: true))),
                 });
             })
             .WithCallToolHandler(async (ctx, ct) =>
@@ -725,9 +729,9 @@ internal static class McpSurfaceMap
     /// <c>capabilities.extensions</c> in <c>initialize</c>, and a 2026-07-28 client declares the
     /// same object per request under <c>_meta["io.modelcontextprotocol/clientCapabilities"]</c>.
     /// The SDK resolves both onto the REQUEST-scoped <c>ctx.Server.ClientCapabilities</c>, so
-    /// reading it here is right for a modern client's every request too. The rule in that mode,
-    /// in the SDK's words, is that the server "MUST NOT infer them from previous requests", and
-    /// the request-scoped object is what makes that hold.</para>
+    /// reading it here is right for a modern client's every request too. The spec's rule for that
+    /// mode is "Servers MUST NOT infer capabilities from prior requests" (spec/mcp/2026-07-28
+    /// schema.ts), and reading the request-scoped object is what keeps it.</para>
     ///
     /// <para>The settings value arrives as whatever the deserializer produced (a JsonElement off
     /// the wire, or a JsonNode when set in-process), so both are read.</para>
@@ -745,7 +749,12 @@ internal static class McpSurfaceMap
             JsonElement e => System.Text.Json.Nodes.JsonNode.Parse(e.GetRawText()),
             _ => null,
         };
-        return node?["mimeTypes"] is System.Text.Json.Nodes.JsonArray mimeTypes
+        // The settings are the client's to get wrong, so anything but an object reads as "cannot
+        // render" rather than as an error. Indexing a JsonValue throws, and an exception here
+        // would fail every list and call this client makes, which is a far bigger loss than
+        // its views.
+        return node is System.Text.Json.Nodes.JsonObject settingsObject
+               && settingsObject["mimeTypes"] is System.Text.Json.Nodes.JsonArray mimeTypes
                && mimeTypes.Any(m => m?.GetValueKind() == JsonValueKind.String
                                      && m.GetValue<string>() == McpAppsProtocol.HtmlMimeType);
     }
@@ -807,10 +816,20 @@ internal static class McpSurfaceMap
     /// "private" "for filtered list results that vary per user" (spec/mcp/2026-07-28
     /// server/utilities/caching.mdx). A listing shaped by the caller's declared capabilities is
     /// the second case. It must not reach a shared cache that could serve a UI host's list,
-    /// app-only tools included, to a client whose model must never see them. When nothing live
-    /// presents a view, every caller gets the same list and it stays public.
+    /// app-only tools included, to a client whose model must never see them. The rule per list:
+    /// <c>tools/list</c> is private while any live tool has a view link or a declared visibility
+    /// (<see cref="Presents"/>), and <c>resources/list</c> is private while any view is live.
+    /// Otherwise every caller gets the same list and it stays public.
     /// </summary>
     public static CacheScope ScopeFor(bool varies) => varies ? CacheScope.Private : CacheScope.Public;
+
+    /// <summary>
+    /// Whether a UI client's tool list carries anything a plain client's does not: a view link, or
+    /// a declared visibility. A declared visibility counts even with no view, and even when it
+    /// says both, because it appears as <c>_meta.ui.visibility</c> only for the UI client.
+    /// </summary>
+    public static bool Presents(IReadOnlyList<CatalogTool> uiTools) =>
+        uiTools.Any(t => t.ViewUri is not null || t.Visibility is not null);
 
     public static List<Icon>? ToIcons(IReadOnlyList<Platform.Core.Protocol.IconDefinition> icons) =>
         icons.Count == 0
