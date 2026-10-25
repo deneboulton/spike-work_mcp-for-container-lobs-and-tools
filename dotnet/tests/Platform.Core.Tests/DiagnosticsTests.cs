@@ -227,7 +227,36 @@ public class DiagnosticsTests
         Assert.Equal(1, byOutcome[ResolutionOutcomes.TargetNotFound]);
         Assert.Equal(1, byOutcome[ResolutionOutcomes.ValidationFailed]);
         Assert.Equal(1, byOutcome[ResolutionOutcomes.NotFound]);
-        // The capability tag is what makes "which tool is unroutable?" answerable at all.
-        Assert.Contains(verdicts.GetMeasurementSnapshot(), m => Tag(m, DiagnosticTags.Capability) == "no_such_tool");
+        // Every verdict that MATCHED a registered name keeps that name: ambiguous, target-not-found
+        // and validation-failed are bounded by what apps registered, and "which tool is
+        // ambiguous?" is exactly the question the tag exists to answer.
+        Assert.All(
+            verdicts.GetMeasurementSnapshot().Where(m => Tag(m, DiagnosticTags.Outcome) != ResolutionOutcomes.NotFound),
+            m => Assert.Equal("create-fx-order", Tag(m, DiagnosticTags.Capability)));
+    }
+
+    [Fact]
+    public void A_name_that_resolved_to_nothing_is_counted_under_one_bucket_rather_than_as_itself()
+    {
+        using var diagnostics = new BridgeDiagnostics();
+        using var verdicts = new MetricCollector<long>(diagnostics.ResolutionCount);
+        var resolver = new ProviderResolver(
+            new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance), new LaunchDirectory(), new BridgeOptions(), diagnostics);
+
+        // Three distinct names a typo loop or a scanner might send. Recorded verbatim, each
+        // would mint its own series and spend the stream's cardinality budget on the caller's
+        // inventiveness — and past the budget, the genuine series fold into overflow with them.
+        foreach (var name in new[] { "no_such_tool", "creat-fx-order", "../../etc/passwd" })
+        {
+            resolver.Resolve(name, [], targetAppId: null);
+        }
+
+        var measurements = verdicts.GetMeasurementSnapshot();
+        Assert.Equal(3, measurements.Count);
+        Assert.All(measurements, m =>
+        {
+            Assert.Equal(ResolutionOutcomes.NotFound, Tag(m, DiagnosticTags.Outcome));
+            Assert.Equal(DiagnosticBuckets.Unknown, Tag(m, DiagnosticTags.Capability));
+        });
     }
 }

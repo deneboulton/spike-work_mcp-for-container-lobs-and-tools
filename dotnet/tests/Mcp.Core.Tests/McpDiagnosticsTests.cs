@@ -3,7 +3,9 @@ using System.Text.Json;
 using Mcp.Core.Bridge;
 using Mcp.Core.Diagnostics;
 using Microsoft.Extensions.Diagnostics.Metrics.Testing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging.Testing;
 using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Diagnostics;
@@ -82,6 +84,69 @@ public class McpDiagnosticsTests
         // nothing about it. If this counter did not fire, an agent hammering a tool that does not
         // exist would be invisible in every metric the bridge publishes.
         var call = Assert.Single(calls.GetMeasurementSnapshot());
+        Assert.Equal(DiagnosticOutcomes.Error, Tag(call, DiagnosticTags.Outcome));
+    }
+
+    [Fact]
+    public async Task An_unknown_tool_is_counted_under_one_bucket_while_its_span_and_its_log_keep_the_name()
+    {
+        using var platform = new BridgeDiagnostics();
+        var diagnostics = new McpDiagnostics(platform);
+        using var calls = new MetricCollector<long>(diagnostics.ToolCalls);
+        using var durations = new MetricCollector<double>(diagnostics.ToolCallDuration);
+        var finished = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => ReferenceEquals(source, platform.ActivitySource),
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity => { lock (finished) finished.Add(activity); },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var log = new FakeLogger<ToolCatalog>();
+
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        var catalog = new ToolCatalog(
+            new ProviderResolver(new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance), new LaunchDirectory(), Options),
+            new DirectInvocationDispatcher(bridgeBus), Options, log, deferrals: null, diagnostics);
+
+        await catalog.CallAsync("no-such-tool", Args("{}"), progress: null, NullInteractionGate.Instance, CancellationToken.None);
+
+        // Both metric streams fold the name into the bucket: one series however many names a
+        // caller invents, so a scanner cannot spend the budget the genuine tools need.
+        Assert.Equal(DiagnosticBuckets.Unknown, Tag(Assert.Single(calls.GetMeasurementSnapshot()), DiagnosticTags.Tool));
+        Assert.Equal(DiagnosticBuckets.Unknown, Tag(Assert.Single(durations.GetMeasurementSnapshot()), DiagnosticTags.Tool));
+
+        // ...and the two places where an unbounded string costs nothing still carry it, which is
+        // what keeps "which tool name do clients keep getting wrong?" answerable.
+        var span = Assert.Single(finished, a => a.OperationName == McpDiagnostics.ToolCallActivityName);
+        Assert.Equal("no-such-tool", span.GetTagItem(DiagnosticTags.Tool));
+        var record = Assert.Single(log.Collector.GetSnapshot(), r => r.Level == LogLevel.Warning);
+        Assert.Contains(record.StructuredState!, kv => kv.Key == "Tool" && kv.Value == "no-such-tool");
+    }
+
+    [Fact]
+    public async Task A_registered_tool_that_fails_before_dispatch_keeps_its_own_name_on_the_metric()
+    {
+        using var platform = new BridgeDiagnostics();
+        var diagnostics = new McpDiagnostics(platform);
+        using var calls = new MetricCollector<long>(diagnostics.ToolCalls);
+
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        registry.Register(FxTraderRegistration(), "s1");
+
+        // A schema rejection is an error outcome that never dispatches — the same shape, as far
+        // as the error tag can tell, as an unknown tool. The name matched something registered,
+        // so it is bounded by what apps registered and must not be bucketed: "which tool keeps
+        // being called with bad arguments?" is a question this tag is meant to answer.
+        var outcome = await CatalogFor(bridgeBus, registry, diagnostics).CallAsync(
+            "create-fx-order", Args("""{ "side": "LONG" }"""), progress: null, NullInteractionGate.Instance, CancellationToken.None);
+
+        Assert.True(outcome.IsError);
+        var call = Assert.Single(calls.GetMeasurementSnapshot());
+        Assert.Equal("create-fx-order", Tag(call, DiagnosticTags.Tool));
         Assert.Equal(DiagnosticOutcomes.Error, Tag(call, DiagnosticTags.Outcome));
     }
 

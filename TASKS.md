@@ -2,9 +2,9 @@
 
 Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[x]` done.
 
-## Start here — picking up this repo cold (2026-09-11)
+## Start here — picking up this repo cold (2026-10-25)
 
-**Everything committed is merged and green**: 563 xunit + 275 vitest (+22 skipped without a live
+**Everything committed is green**: 566 xunit + 275 vitest (+22 skipped without a live
 bridge), zero warnings, `main` clean. Nothing is half-finished, so nothing below is a rescue job —
 each item is a fresh piece of work.
 
@@ -21,17 +21,17 @@ Read in this order:
    need updating when you change a boundary.
 
 **The work that is ready to be picked up** is in
-[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): two
-self-contained briefs still open, in recommended order — **Brief 3, bounding the metric tag
-value** (library work, small, fully specified) and then **Brief 2, MCP Apps (`ui://`)**, whose
-step 0 is vendoring the extension's spec. The first brief, trace context on our own envelope,
-is done in full — both phases merged in PR #68 on 2026-09-10 (`97f3c43`), live-verified — and
-its entry is now the record of the decisions plus two small follow-ons listed under
-[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11). Each brief names its own blockers,
-its non-negotiable constraints, and what "done" looks like. The architecture decisions in them
-are already settled; they are written to be implemented, not re-litigated.
+[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): one
+self-contained brief still open — **Brief 2, MCP Apps (`ui://`)**, whose step 0 is vendoring the
+extension's spec. The other two are done and their entries are now the record of the decisions:
+Brief 1, trace context on our own envelope (both phases merged in PR #68 on 2026-09-10,
+`97f3c43`, live-verified, with two small follow-ons under
+[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11)), and Brief 3, bounding the metric
+tag value (2026-10-25, unit-verified; nothing client-visible moved, so there is no live half). The
+open brief names its own blockers, its non-negotiable constraints, and what "done" looks like. Its
+architecture decisions are already settled; it is written to be implemented, not re-litigated.
 
-After those, what remains is not ready to brief: Stage 6 Phase 3 (stateless-only) waits on the
+After that, what remains is not ready to brief: Stage 6 Phase 3 (stateless-only) waits on the
 client population, the Stage 4+ candidates and the ARCHITECTURE design-feedback queue wait on a
 decision.
 
@@ -1870,14 +1870,11 @@ policy rather than bridge behaviour. Written test-first against the assembled ho
   bridge makes no outbound HTTP calls of its own, so the package would instrument only whatever
   the OpenFin adapter does internally. PRODUCTION-READINESS and CAPABILITIES now say so rather
   than carrying it as an open item.
-- [ ] **Bound the tag VALUE, not just the budget** — the other half, and it is a change to what
-  the bridge *records*, so it belongs in the core rather than behind a collector knob: record
-  `(unknown)` for a tool/capability name that resolved to nothing, keeping the verbatim name on
-  the span and in the log. That is where the existing precedent points —
-  `mcpbridge.fdc3.requests.rejected` already carries no agent tag for exactly this reason, sending
-  its offender to the log instead. The design is settled — see **Brief 3** below — but the
-  implementation touches two production libraries and rewrites a test that landed with the budget,
-  so it is handed over rather than squeezed in.
+- [x] **Bound the tag VALUE, not just the budget** (2026-10-25, Brief 3) — a tool/capability
+  name that resolved to nothing records `(unknown)` (`DiagnosticBuckets.Unknown`) on
+  `mcpbridge.capability` and on both `mcpbridge.tool` streams; the verbatim name stays on the
+  tool-call span and in `ToolCatalog`'s warning, the split `mcpbridge.fdc3.requests.rejected`
+  already made. Details under **Brief 3** below.
 
 ## Ready to hand to a Fable agent (written 2026-09-09)
 
@@ -2073,7 +2070,26 @@ describe it in the same commit. Both suites green, zero warnings.
 outside the Claude Code family has actually rendered the view. Until that happens the feature is
 implemented, not demonstrated, and the docs should say which.
 
-### Brief 3 — bound the metric tag VALUE, not just the budget (smallest of the three)
+### Brief 3 — bound the metric tag VALUE, not just the budget — DELIVERED (2026-10-25)
+
+- [x] **Done, by the main session rather than a Fable agent** (Dene's go-ahead, 2026-10-25).
+  `BridgeDiagnostics.RecordResolution` buckets on the `not_found` verdict;
+  `McpDiagnostics.ToolCallSettled` takes an explicit `unknownTool` flag. **One deviation from the
+  brief's recommended starting point, recorded here so it is not re-litigated:** option (1),
+  asking `_resolver.Groups()` for membership in `CallAsync`, was not taken — it races an app
+  closing mid-call and would bucket a genuine tool. Instead the verdict leaves `CallCoreAsync`
+  as an *internal* `ToolCallOutcome.UnknownTool`, set at its single not-found exit — option (2)'s
+  exactness at one touched site rather than eight, with no seam change. That exit also gained
+  the WARNING that keeps the verbatim name (`tools/call named {Tool}, which no app registers`),
+  because before this no operator log carried an unknown tool name at all. Pinned by
+  `DiagnosticsTests.A_name_that_resolved_to_nothing_is_counted_under_one_bucket_rather_than_as_itself`,
+  `McpDiagnosticsTests.An_unknown_tool_is_counted_under_one_bucket_while_its_span_and_its_log_keep_the_name`
+  and `...A_registered_tool_that_fails_before_dispatch_keeps_its_own_name_on_the_metric`; the
+  cardinality test is rebuilt on six registered request-bound tools, and was shown both to fail on
+  its old unknown-name shape and to fail with the views removed. No live e2e: nothing on the
+  wire or in a client-visible surface moved.
+
+*The brief as written, kept as the record of the decision:*
 
 **Why it is worth doing at all**, given the budget landed in September 2026: a budget bounds the
 damage, it does not stop unbounded series being minted. Past the limit, the series that fold into

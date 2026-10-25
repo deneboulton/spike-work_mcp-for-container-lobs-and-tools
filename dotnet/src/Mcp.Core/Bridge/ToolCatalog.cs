@@ -35,6 +35,14 @@ public sealed record ToolCallOutcome
     /// it is NOT part of the MCP result surface.
     /// </summary>
     public string? AnsweredBy { get; init; }
+
+    /// <summary>
+    /// The resolver found no app registering this name. Internal and set at exactly one exit, so
+    /// the metric can be told "unknown" from "registered but failed" by the verdict itself —
+    /// asking the registry again afterwards would race an app closing mid-call and bucket a
+    /// genuine tool, and calling <c>Resolve</c> again would count the resolution twice.
+    /// </summary>
+    internal bool UnknownTool { get; init; }
 }
 
 /// <summary>
@@ -197,10 +205,12 @@ public sealed class ToolCatalog(
         activity?.SetTag(DiagnosticTags.Tool, name);
         var started = Stopwatch.GetTimestamp();
         var outcome = DiagnosticOutcomes.Error;
+        var unknownTool = false;
         try
         {
             var result = await CallCoreAsync(name, arguments, progress, gate, ct, taskAugmented).ConfigureAwait(false);
             outcome = result.IsError ? DiagnosticOutcomes.Error : DiagnosticOutcomes.Ok;
+            unknownTool = result.UnknownTool;
             activity?.SetTag(DiagnosticTags.TargetAppId, result.AnsweredBy);
             return result;
         }
@@ -221,7 +231,7 @@ public sealed class ToolCatalog(
                 DiagnosticOutcomes.Cancelled => ActivityStatusCode.Unset,
                 _ => ActivityStatusCode.Error,
             });
-            diagnostics?.ToolCallSettled(name, outcome, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            diagnostics?.ToolCallSettled(name, outcome, Stopwatch.GetElapsedTime(started).TotalMilliseconds, unknownTool);
         }
     }
 
@@ -290,7 +300,7 @@ public sealed class ToolCatalog(
                     $"candidates: {DescribeCandidates(t.Group)}"),
                 ProviderResolution.ValidationFailed v => Error(
                     $"arguments failed the tool's registered schema: {v.Detail}"),
-                _ => Error($"unknown tool '{name}' — it may have been unregistered (app closed?)"),
+                _ => UnknownToolError(name),
             };
         }
 
@@ -509,6 +519,18 @@ public sealed class ToolCatalog(
             ["description"] = "Which app should handle this call (required when several apps provide the tool).",
         };
         return JsonSerializer.SerializeToElement(node, PlatformJson.Options);
+    }
+
+    /// <summary>
+    /// The one exit whose name the metrics will not record (they take
+    /// <see cref="DiagnosticBuckets.Unknown"/> instead), so it is the one exit that logs: the
+    /// warning keeps the verbatim name where an unbounded string is free, the same split
+    /// <c>mcpbridge.fdc3.requests.rejected</c> makes with its offender.
+    /// </summary>
+    private ToolCallOutcome UnknownToolError(string name)
+    {
+        log.LogWarning("tools/call named {Tool}, which no app registers", name);
+        return Error($"unknown tool '{name}' — it may have been unregistered (app closed?)") with { UnknownTool = true };
     }
 
     private static ToolCallOutcome Error(string message) => new()

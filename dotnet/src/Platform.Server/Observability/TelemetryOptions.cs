@@ -58,28 +58,29 @@ public sealed record TelemetryOptions
     public bool ConsoleTraces { get; init; }
 
     /// <summary>
-    /// The maximum number of distinct tag combinations the SDK will keep for each stream whose
-    /// tags carry a CALLER-SUPPLIED value — the tool name, the capability name, the agent name.
-    /// Beyond it, every further combination folds into one point tagged
-    /// <c>otel.metric.overflow</c>.
+    /// The maximum number of distinct tag combinations the SDK will keep for each stream tagged
+    /// by a name — the tool name, the capability name, the agent name. Beyond it, every further
+    /// combination folds into one point tagged <c>otel.metric.overflow</c>.
     ///
     /// <para><b>Why this is stated rather than left to the SDK.</b> The default applies to every
     /// stream equally and silently, so the first sign of trouble is an instrument that has
-    /// stopped answering its question: once a typo loop or a port scanner has minted enough
-    /// series, GENUINE ones fold into the overflow bucket too, and a p99 that has quietly become
-    /// a p99 of whatever fitted looks exactly like a healthy p99. Naming the budget makes it a
-    /// number an operator chose and can raise, and makes the fold a thing they can see coming.</para>
+    /// stopped answering its question: once enough series have been minted, GENUINE ones fold
+    /// into the overflow bucket too, and a p99 that has quietly become a p99 of whatever fitted
+    /// looks exactly like a healthy p99. Naming the budget makes it a number an operator chose
+    /// and can raise, and makes the fold a thing they can see coming.</para>
     ///
     /// <para>The default is the SDK's own, so this option changes nothing until someone sets it —
     /// deliberately: the shipped behaviour should not move because a knob appeared. What the
-    /// knob buys is that the budget is now per-stream and adjustable for the streams that need
-    /// it, without touching the bounded ones. Which streams are affected, and why each carries
-    /// an unbounded tag, is documented at each name constant in the core.</para>
+    /// knob buys is a budget that is per-stream and adjustable for the streams that need it,
+    /// without touching the bounded ones. Which streams are affected, and what bounds each one's
+    /// tag, is documented at each name constant in the core.</para>
     ///
-    /// <para>Note what this is NOT: a fix for the unbounded tag itself. Bounding the VALUE — a
-    /// tool name that resolved to nothing recorded as <c>(unknown)</c>, with the verbatim name
-    /// kept on the span and in the log — is the other half, and it is a change to what the
-    /// bridge records rather than to how this deployment collects it. See
+    /// <para>Note what this is NOT: the thing that bounds the values. The core does that for the
+    /// tool and capability names — a name that resolved to nothing is recorded as
+    /// <c>(unknown)</c>, so a typo loop or a scanner mints one series, not one per attempt — and
+    /// that is a change to what the bridge records rather than to how this deployment collects
+    /// it. What is left for this budget is what no bucket can touch: more registrations than the
+    /// collector affords, and the agent name, whose value set nothing bounds. See
     /// docs/PRODUCTION-READINESS.md.</para>
     /// </summary>
     [Range(1, 1_000_000)]

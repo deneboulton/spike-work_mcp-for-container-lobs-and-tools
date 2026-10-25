@@ -88,10 +88,10 @@ builder.Services.AddOptions<TelemetryOptions>()
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<TelemetryOptions>>().Value);
 builder.Services.AddSingleton<BridgeDiagnostics>();
 
-// The streams whose tag set carries a value the CALLER chose, and therefore the ones a
+// The streams tagged by a name rather than by a vocabulary constant, and therefore the ones a
 // cardinality budget is about. Each name is a constant on the type that owns the instrument —
-// this list is the deployment's view of them, and the XML docs at each constant say which tag
-// is unbounded and why it is recorded verbatim anyway.
+// this list is the deployment's view of them, and the XML docs at each constant say what bounds
+// the tag (registrations, for the tool and capability names; nothing, for the agent name).
 string[] callerTaggedMetrics =
 [
     BridgeDiagnostics.ResolutionCountMetricName,
@@ -124,8 +124,8 @@ if (telemetry.Enabled)
         .WithMetrics(metrics =>
         {
             metrics.AddMeter(BridgeDiagnostics.MeterName);
-            // An explicit cardinality budget on exactly the streams whose tags carry a value the
-            // CALLER chose — a tool name, a capability name, an agent name — and on no others.
+            // An explicit cardinality budget on exactly the streams tagged by a name — a tool name,
+            // a capability name, an agent name — and on no others.
             // The bounded streams (outcomes, reasons, topologies) are bounded by the vocabulary
             // constants beside them, so giving them a budget would only be ceremony.
             //

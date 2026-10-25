@@ -1527,11 +1527,11 @@ call can be sliced by the same tag keys. Every instrumented class takes its diag
 change, and the FDC3 core still stands up — and still tests — with no telemetry at all.
 
 **Where a cardinality budget belongs, and why it is not beside the instrument.** Seven of the
-bridge's streams carry a tag whose value the *caller* chose: the tool name and the capability
-name are recorded verbatim including one that matched nothing, and four FDC3 streams are tagged
-by an agent name whose charset is bounded but whose value set is not. Unbounded tag values are a
-real operational hazard — past the SDK's per-stream limit, *genuine* series fold into
-`otel.metric.overflow` and the instrument stops answering its question — so the budget is now
+bridge's streams carry a tag whose value set grows with something outside the bridge's
+vocabulary: three are tagged by a tool or capability name, and four FDC3 streams by an agent
+name whose charset is bounded but whose value set is not. Unbounded tag values are a real
+operational hazard — past the SDK's per-stream limit, *genuine* series fold into
+`otel.metric.overflow` and the instrument stops answering its question — so the budget is
 stated rather than defaulted (`Telemetry:MetricCardinalityLimit`, applied as a
 `MetricStreamConfiguration` view per named stream).
 
@@ -1542,12 +1542,34 @@ differently. What the core contributes is only the **names**, promoted to consta
 instrument for exactly the reason the meter name already was: the SDK subscribes by name, and the
 host never sees the type.
 
-Note what this does *not* fix, because the distinction is the interesting part. A budget bounds
-the damage; it does not stop unbounded series being minted. Bounding the **value** — recording
-`(unknown)` for a name that resolved to nothing, while keeping the verbatim name on the span and
-in the log — would, and that is a change to what the bridge records, so it belongs in the core
-and is tracked as open work rather than smuggled in behind a collector knob. The two halves sit
-on opposite sides of this boundary, which is why only one of them landed here.
+**Bounding the value is the core's half, and the two halves sit on opposite sides of that
+boundary.** A budget bounds the damage; it does not stop unbounded series being minted. What does
+is recording a name that resolved to nothing as `DiagnosticBuckets.Unknown` — `(unknown)`, which
+the registry's tool-name pattern can never produce — while the verbatim name stays on the
+`mcpbridge.mcp.tool_call` span and in `ToolCatalog`'s warning, where an unbounded string costs
+nothing and "which tool name do clients keep getting wrong?" is still answerable. That is a
+change to what the bridge *records*, so it lives in the core rather than behind a collector knob,
+and it is the same split `mcpbridge.fdc3.requests.rejected` makes with its offender. Every other
+verdict keeps the real name: ambiguous, target-not-found and validation-failed all matched a
+registration, so their values are bounded by what apps registered. With the tool and capability
+values bounded, the budget's remaining job on those three streams is the case no bucket can
+touch — a deployment with more registrations than its collector affords.
+
+The two streams decide "unknown" differently, because they can see different things.
+`RecordResolution` already receives the resolver's verdict, so it buckets on `not_found`. The
+tool-call pair records `ok`/`error`/`cancelled`, which cannot tell an unknown tool from a
+registered one that failed, so `ToolCatalog` carries the verdict out of its single not-found exit
+as an internal flag on `ToolCallOutcome`. Asking the registry for membership after the call was
+the cheaper-looking option and was rejected: it races an app closing mid-call and buckets a
+genuine tool. Calling `Resolve` again would count the resolution twice. With the flag, both
+streams bucket exactly the calls the resolver called not-found, including the rare re-resolve
+after an ambiguity pick whose every live provider closed in between.
+
+Two edges of that design are deliberate. The flag defaults to *known*, so a future exit added
+ahead of the not-found return would record its name verbatim; the safe-by-default inversion would
+have to be set at every other exit, which is the eight-site change the flag exists to avoid. And
+the warning is one line per unknown call, unthrottled and uncapped in length — the same posture as
+the FDC3 rejection log, with log volume as the price of keeping the name.
 
 One coupling was chosen rather than overlooked. The list of budgeted streams is enumerated at the
 composition root, so a third protocol surface with a caller-tagged instrument would need an edit
