@@ -202,6 +202,13 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   full-build the solution before restarting the bridge.
 - Old Vite dev servers survive session restarts on :5173–:5175; they serve live
   from this working tree, so reusing them is fine.
+- **Mermaid: a `;` inside a message or note ends the statement, and arrows cannot be chained.**
+  Write `#59;` for a semicolon (a mime type like `text/html;profile=mcp-app` is the usual
+  culprit), and split `A-->>B-->>C: x` into two messages. GitHub shows a parse error in place
+  of the diagram, so check before committing. Install `@mermaid-js/mermaid-cli` in the
+  scratchpad, give it the preinstalled Chromium through a puppeteer config
+  (`{ "executablePath": "/opt/pw-browsers/chromium-*/chrome-linux64/chrome", "args": ["--no-sandbox"] }`),
+  and run `mmdc -p <config> -i block.mmd -o block.svg` per block.
 - Dev-browser caveat: a launch-on-intent `window.open` can navigate the Interop
   Router's own tab (killing the router seat → invocations time out). Reopen
   `router.html` to recover.

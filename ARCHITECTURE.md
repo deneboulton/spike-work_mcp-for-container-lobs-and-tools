@@ -2232,12 +2232,129 @@ considered immediately stale." It sits happily beside our `listChanged` notifica
 which the spec explicitly allows ("A server **MAY** advertise `listChanged: true` **and**
 provide `ttlMs`"). `cacheScope` is `public` for the lists and **`private`** for
 `resources/read`, because a read is answered live by one desk on one person's machine —
-their blotter, their orders. **Ordering:** "Servers **SHOULD** return tools from
+their blotter, their orders. The one list exception is MCP Apps, below: a list that differs
+by what the caller declared it can render goes out `private`. **Ordering:** "Servers **SHOULD** return tools from
 `tools/list` in a deterministic order to enable client-side caching and improve LLM prompt
 cache hit rates", and that order is produced once, by `ProviderResolver.Groups` sorting
 with `StringComparer.Ordinal`, rather than re-sorted at the handler — two sorts with two
 comparers is how an order stops being deterministic, and a culture-aware collation would
 let a process started under a different locale reorder a client's cached tool list.
+
+## MCP Apps: views on the neutral wire
+
+MCP Apps (SEP-1865, vendored at `spec/mcp-apps/v2.0.3/`, Stable revision `2026-01-26`) lets a
+server hand a host an interactive HTML view to render in place of a tool's plain result. The
+protocol is small enough to state in full:
+- A UI is an ordinary MCP resource. "URI MUST start with `ui://` scheme", and the content is
+  one HTML5 document whose "`mimeType` MUST be `text/html;profile=mcp-app`".
+- A tool points at it through `_meta.ui.resourceUri`, and "Host MUST use `resources/read` to
+  fetch the referenced resource URI".
+- The host renders it in a sandboxed iframe under the CSP the resource declares.
+- The iframe talks to the host over MCP's own JSON-RPC. When it wants the server to act, the
+  host relays an ordinary `tools/call`.
+- Support is negotiated as `io.modelcontextprotocol/ui` in the client's `extensions`
+  capability, with a `mimeTypes` list that must include the profile.
+
+What follows are the choices the spec left to us, and why each went the way it did.
+
+- **A view is neutral, and its address is MCP's (decision).** The placement test (*would a
+  non-MCP front end still need this?*) splits the feature cleanly.
+  - **Neutral:** that a capability has a renderable presentation, served from a topic, under a
+    stated content policy. Any UI-rendering front end wants that. So `ViewDefinition` (name,
+    `ReadTopic`, CSP origins, permissions, `PrefersBorder`) sits on the registration wire in
+    `Platform.Core`, and a tool links to one by `View` name.
+  - **MCP's:** the *addressing*, i.e. the `ui://` scheme, the `_meta.ui` key and the
+    `text/html;profile=mcp-app` profile. `Mcp.Core`'s `ViewCatalog` mints the URI, and
+    `McpSurfaceMap` writes the meta. `IconDefinition` was the precedent: an MCP-motivated field
+    rides the neutral wire, and its MCP spelling is applied in the projection.
+
+  Three things were left off the wire on purpose:
+  - **No mime type.** The Stable revision admits exactly one, so a field with one legal value
+    is a field an app can only get wrong.
+  - **No `domain`.** Its "format and validation rules… are determined by each host", and one
+    bridge serves many hosts at once, so no single value can be right.
+  - **Permissions are a list of names, not the spec's object of empty objects.** The projection
+    converts them, so a host still sees the spec's shape.
+
+- **A read is an invocation, exactly like a template read (decision).** The app answers a
+  `ViewReadRequest { name }` on its `ReadTopic` with `ViewContent { html }`, through
+  `IInvocationDispatcher`, so a view works in both topologies with no kernel or router change,
+  and the bridge never holds app content. The request names the view by its neutral name and
+  never by its `ui://` URI: an app keyed on the URI would be coupled to one front end. The
+  reply is checked rather than passed through, because a host renders whatever `text` it gets
+  inside an iframe. A desk answering the wrong shape must surface as an error, not as a blank
+  "document".
+
+- **`ui://{appId}/{viewName}` (decision).** The spec constrains only the scheme. Its examples
+  (`ui://weather-server/dashboard-template`) put a server-ish name first. Using the app id as the
+  authority does two jobs: the URI alone says which desk a read goes to, and two desks may both
+  call a view "ticket" without colliding. The app id is escaped, because it is an app-chosen
+  string with no pattern of its own. The view name needs no escaping, because the registry holds
+  it to the tool-name pattern, which cannot leave a path segment. A malformed `ui://` URI is
+  refused rather than guessed at, since a read routed to the wrong app would hand one desk's
+  HTML to another's request.
+
+- **`visibility` is the tool's, independent of its view (decision).** The spec's canonical
+  app-only tool (`refresh_dashboard`, `visibility: ["app"]`) is a button *inside* a view, so it
+  needs no view of its own. Who enforces it is split. The host is the only party that can tell
+  the model from the iframe: "Host MUST NOT include tools in the agent's tool list when their
+  visibility does not include `"model"`", and the same section requires the host to reject app
+  calls to tools without `"app"`. The bridge owns the case no host covers, which is a client
+  that never declared it can render views.
+
+- **The gate is per client and the same in both eras (decision).** The bridge applies the
+  spec's own server check, "`uiCap?.mimeTypes?.includes(RESOURCE_MIME_TYPE)`", to the
+  *request-scoped* client capabilities.
+  - A 2026-07-28 client declares the object per request in `_meta`.
+  - A session declares it in `initialize`, which is exactly the Stable spec's own example.
+    That holds even though 2025-11-25's schema has no `extensions` member: 2026-07-28's
+    changelog is where "Add `extensions` field to `ClientCapabilities` and
+    `ServerCapabilities`" lands. The extension specified the shape before the core schema
+    caught up, and SDK 2.3.0 carries it in both eras.
+
+  So MCP Apps is **not** one of the four things that differ by era (CLAUDE.md lists them), and
+  it carries no `[MCP …]` label. A client that does not render views gets a plain bridge: no
+  `_meta.ui`, no `ui://` listing, and **no app-only tool**. That last rule is the spec's
+  degradation applied honestly. "If host does not support MCP Apps, tool behaves as standard
+  tool (text-only fallback)", but an app-only tool has no text-only form. It is also
+  **refused** if such a client calls it by name: that client has no views, so the call is the
+  model's, and the model is the one caller "app" rules out. Every call, including one relayed
+  from a view, passes the same input-schema gate. A view is never privileged, and
+  `McpAppsTests` pins that.
+
+- **Caller-dependent lists are `private` (decision).** "`public`" fits "lists of tools…
+  when they are identical for all users". While a view is live, a UI host's `tools/list`
+  carries links and app-only tools that a plain client's must not. A shared cache serving one
+  to the other would hand an iframe-only action to a model, so `McpSurfaceMap.ScopeFor` sends
+  those lists `private`. When nothing presents a view, every caller gets the same list again,
+  and it is `public`.
+
+- **No `ModelContextProtocol.Extensions.Apps` (decision, with evidence).** The SDK's Apps
+  package serializes a resource's CSP base-URI list as `baseUris` and its permissions as
+  `allow: string[]`, in both 2.2.0 and 2.3.0. The Stable spec and its TypeScript source of
+  truth (`src/spec.types.ts`, `McpUiResourceCsp` / `McpUiResourcePermissions`) say
+  `baseUriDomains` and `{ camera?: {}, … }`. A host built on the reference TS SDK would silently
+  drop both, so `McpSurfaceMap` writes `_meta.ui` from the vendored definitions, and the package
+  is not referenced. Revisit when a version matches the spec. The check is a `grep` of the
+  package's DLL for `baseUriDomains`.
+
+Deliberate edges:
+- **A merged tool presents through its primary's view**, as it already advertises the primary's
+  schema and annotations. Same-named tools across desks should present through views that show
+  the same contract.
+- **Visibility is judged on the resolved provider's declaration, not the listed primary's.** A
+  listing and a call can disagree only if two desks declare one tool name with different
+  visibility, which is a registration bug the merge cannot repair.
+- **Reads are not capability-gated.** Only the listing is, because a `ui://` URI is learned from
+  a listing or a tool link, and the document is harmless to a client that cannot render it.
+- **The FDC3 surface ignores views and visibility entirely.** An app-only tool is still
+  raisable as an intent by a Desktop Agent. Visibility is a statement about MCP hosts and their
+  models, and an FDC3 agent is neither.
+
+**Implemented, not demonstrated.** Claude Code, the client every live measurement here was
+taken with, is not in the vendored client matrix
+(`spec/mcp/2026-07-28/docs/extensions/client-matrix.mdx`). The orchestrator's live check needs a
+rendering host such as Claude Desktop, claude.ai or MCPJam (TASKS.md, Brief 2).
 
 ## Sampling: the inverted arrow `[MCP 2025-11-25]`
 

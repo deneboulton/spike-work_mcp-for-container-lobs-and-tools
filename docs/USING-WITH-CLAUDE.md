@@ -70,6 +70,13 @@ session, so the same updates arrive without asking, along with the activity log 
 **Summarise blotter ▸** button — but *not* the task path, so an order there comes back as
 `PENDING_APPROVAL` and the fill is watched for in the blotter.
 
+**Interactive views (MCP Apps)** reach either version, but only a client that can render
+them. The bridge can hand a UI-capable client an HTML view to show in place of a tool's plain
+result, with buttons inside it. The extension's own list of supporting clients names Claude on
+the web and Claude Desktop, among others, and does not name Claude Code. A client that cannot
+render views simply sees ordinary tools. The demo desks don't ship a view yet, so today this
+is a capability for app teams rather than something you will see in the walkthrough.
+
 **Both versions are offered the same things by the desk**: quotes, orders, reading the
 blotter and being notified when it changes, order lookup, and being asked to pick a desk or
 consent to a launch. What actually reaches you depends on your client, as above. And in

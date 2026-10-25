@@ -84,11 +84,30 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
 
     public RegistrationAck Register(CapabilityRegistration registration, string bridgeSessionId)
     {
+        // Views are validated FIRST because tools link to them by name: a tool may only present
+        // through a view that survived validation, so the set of admitted names has to exist
+        // before any tool is judged. Like templates, views are not acked per item (the ack shape
+        // stays tools + resources). A bad view is stripped and logged, it drags Accepted down,
+        // and every tool that named it is refused in the ack, which is where the app sees it.
+        var acceptedViews = new List<ViewDefinition>();
+        var viewNames = new HashSet<string>(StringComparer.Ordinal);
+        var allViewsAccepted = true;
+        foreach (var view in registration.Views)
+        {
+            var error = ValidateView(view) ?? (viewNames.Add(view.Name) ? null : $"duplicate view name '{view.Name}'");
+            if (error is null) acceptedViews.Add(view);
+            else
+            {
+                allViewsAccepted = false;
+                log.LogWarning("rejected view {View} from {AppId}: {Error}", view.Name, registration.AppId, error);
+            }
+        }
+
         var toolResults = new List<RegistrationItemResult>();
         var acceptedTools = new List<ToolDefinition>();
         foreach (var tool in registration.Tools)
         {
-            var error = ValidateTool(tool);
+            var error = ValidateTool(tool) ?? ValidatePresentation(tool, viewNames);
             toolResults.Add(new RegistrationItemResult { Name = tool.Name, Accepted = error is null, Error = error });
             if (error is null) acceptedTools.Add(tool);
             else log.LogWarning("rejected tool {Tool} from {AppId}: {Error}", tool.Name, registration.AppId, error);
@@ -121,7 +140,7 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
             }
         }
 
-        var sanitized = registration with { Tools = acceptedTools, Resources = acceptedResources, ResourceTemplates = acceptedTemplates };
+        var sanitized = registration with { Tools = acceptedTools, Resources = acceptedResources, ResourceTemplates = acceptedTemplates, Views = acceptedViews };
 
         // Registration is idempotent and apps re-send their full set on every
         // reconnect and bridge hello — which under churn can be often. Only raise
@@ -155,7 +174,7 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
 
         return new RegistrationAck
         {
-            Accepted = toolResults.All(r => r.Accepted) && resourceResults.All(r => r.Accepted) && allTemplatesAccepted,
+            Accepted = toolResults.All(r => r.Accepted) && resourceResults.All(r => r.Accepted) && allTemplatesAccepted && allViewsAccepted,
             BridgeSessionId = bridgeSessionId,
             Tools = toolResults,
             Resources = resourceResults,
@@ -273,6 +292,52 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
             return "uriTemplate must contain at least one {variable} placeholder";
         if (string.IsNullOrWhiteSpace(template.Name)) return "name is required";
         if (string.IsNullOrWhiteSpace(template.ReadTopic)) return "readTopic is required";
+        return null;
+    }
+
+    /// <summary>
+    /// A view is admissible when its name can be a URI path segment, it names the topic its HTML
+    /// is read from, and everything it asks of a host is in the spec's vocabulary. The checks
+    /// stop at shape. Whether a CSP origin is a well-formed origin is the HOST's call, because
+    /// the spec gives hosts that authority ("Host MAY further restrict but MUST NOT allow
+    /// undeclared domains", apps.mdx), and second-guessing it here would only refuse things a
+    /// host might accept.
+    /// </summary>
+    private static string? ValidateView(ViewDefinition view)
+    {
+        if (!ToolNamePattern().IsMatch(view.Name)) return "view name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
+        if (string.IsNullOrWhiteSpace(view.ReadTopic)) return "readTopic is required";
+        if (view.Permissions is { } permissions)
+        {
+            if (permissions.FirstOrDefault(p => !ViewPermissions.All.Contains(p)) is { } unknown)
+                return $"unknown permission '{unknown}' (expected one of {string.Join(", ", ViewPermissions.All)})";
+            if (permissions.Distinct(StringComparer.Ordinal).Count() != permissions.Count) return "permissions must not repeat";
+        }
+        if (view.Csp is { } csp
+            && new[] { csp.ConnectDomains, csp.ResourceDomains, csp.FrameDomains, csp.BaseUriDomains }
+                .Any(list => list?.Any(string.IsNullOrWhiteSpace) == true))
+            return "csp origins must not be blank";
+        return null;
+    }
+
+    /// <summary>
+    /// A tool's presentation fields: its view must be one this registration declared AND that
+    /// survived validation (<paramref name="viewNames"/>), and its visibility must be a non-empty
+    /// set drawn from the spec's two members. An empty visibility is refused rather than read as
+    /// the default, because it would describe a tool nobody may call, which is a mistake rather
+    /// than a choice. The app says "both" by leaving the field out.
+    /// </summary>
+    private static string? ValidatePresentation(ToolDefinition tool, IReadOnlySet<string> viewNames)
+    {
+        if (tool.View is { } view && !viewNames.Contains(view))
+            return $"view '{view}' is not declared by this registration (or was rejected)";
+        if (tool.Visibility is { } visibility)
+        {
+            if (visibility.Count == 0) return "visibility must not be empty (omit it to mean model and app)";
+            if (visibility.FirstOrDefault(v => !ToolVisibility.All.Contains(v)) is { } unknown)
+                return $"unknown visibility '{unknown}' (expected model and/or app)";
+            if (visibility.Distinct(StringComparer.Ordinal).Count() != visibility.Count) return "visibility must not repeat";
+        }
         return null;
     }
 

@@ -4,7 +4,7 @@ Working file for build progress. Statuses: `[ ]` todo · `[~]` in progress · `[
 
 ## Start here — picking up this repo cold (2026-10-25)
 
-**Everything committed is green**: 566 xunit + 275 vitest (+22 skipped without a live
+**Everything committed is green**: 615 xunit + 288 vitest (+22 skipped without a live
 bridge), zero warnings, `main` clean. Nothing is half-finished, so nothing below is a rescue job —
 each item is a fresh piece of work.
 
@@ -20,16 +20,16 @@ Read in this order:
    not own, and where its gaps are. Written to be trusted, so it is also the file most likely to
    need updating when you change a boundary.
 
-**The work that is ready to be picked up** is in
-[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): one
-self-contained brief still open — **Brief 2, MCP Apps (`ui://`)**. Its step 0 (vendoring the
-extension's spec) is done, and the decisions that vendoring forced are recorded at its head. The other two are done and their entries are now the record of the decisions:
-Brief 1, trace context on our own envelope (both phases merged in PR #68 on 2026-09-10,
-`97f3c43`, live-verified, with two small follow-ons under
-[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11)), and Brief 3, bounding the metric
-tag value (2026-10-25, unit-verified; nothing client-visible moved, so there is no live half). The
-open brief names its own blockers, its non-negotiable constraints, and what "done" looks like. Its
-architecture decisions are already settled; it is written to be implemented, not re-litigated.
+**The work that is ready to be picked up.** All three briefs in
+[Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09) are
+implemented, and each entry is now the record of its decisions:
+- **Brief 1**, trace context on our own envelope (PR #68).
+- **Brief 3**, bounding the metric tag value (PR #70).
+- **Brief 2**, MCP Apps.
+
+What is left of Brief 2 is the orchestrator's live demonstration on a rendering host, plus
+a desk or gallery view for that host to render. Brief 1's two small follow-ons are under
+[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11).
 
 After that, what remains is not ready to brief: Stage 6 Phase 3 (stateless-only) waits on the
 client population, the Stage 4+ candidates and the ARCHITECTURE design-feedback queue wait on a
@@ -2008,7 +2008,33 @@ boundary" is amended rather than deleted, since half of what it explains stops b
 `docs/PRODUCTION-READINESS.md` no longer nominates this as the first gap. Both suites green,
 zero warnings.
 
-### Brief 2 — MCP Apps (`ui://` embedded UI)
+### Brief 2 — MCP Apps (`ui://` embedded UI) — IMPLEMENTED (2026-10-25); live demonstration open
+
+- [x] **The agent's half, done by the main session** (Dene's go-ahead). Neutral wire
+  (`ViewDefinition`/`ViewCsp`/`ViewPermissions`/`ViewReadRequest`/`ViewContent`, `ToolDefinition.View`
+  and `.Visibility`, zod twins and golden parity both ways). Registry validation (a bad view is
+  stripped and takes its tools with it; a dangling `view` or a bad `visibility` is refused per
+  tool). `Mcp.Core`: `ViewCatalog` (`ui://{appId}/{name}`, reads as invocations, reply
+  checked), and `ToolCatalog` per client, i.e. links and app-only tools only for a client that
+  renders views, with app-only tools refused to one that does not. `Mcp.Server`: `McpSurfaceMap`
+  writes `_meta.ui` in the spec's shape, gates on the spec's own `mimeTypes` check over the
+  request-scoped capabilities (both eras, one code path), advertises the extension, and sends
+  caller-dependent lists `private`. `@platform/platform`: `registerView`/`unregisterView`, and
+  `view`/`visibility` on tool specs. A view's call passes the same schema gate as any call,
+  pinned in both eras. Docs: ARCHITECTURE "MCP Apps: views on the neutral wire", FLOWS "MCP Apps
+  view", README worked example, SPEC-COVERAGE rows, CAPABILITIES, APP-TEAMS rung 10,
+  USING-WITH-CLAUDE. While checking the new diagram, 12 of FLOWS.md's 25 existing diagrams turned
+  out not to parse (a `;` in message text, or chained arrows). All 26 now render, verified with
+  mermaid-cli (the recipe is in CLAUDE.md).
+- [ ] **The orchestrator's half: drive a real rendering host** (Claude Desktop, claude.ai or
+  MCPJam; Claude Code is not one). Until then the feature is implemented, not demonstrated, and
+  the docs say so.
+- [ ] **Something for that host to render** (demo, not library, so it ranks below library
+  work). A gallery rung 10, plus the fx-trader ticket as a view with its approve button still on
+  the desk, per the demo-policy note below.
+
+*The brief as written, with the decisions vendoring forced:*
+
 
 **Decisions added 2026-10-25, after vendoring — these supersede the bullets they name below.**
 

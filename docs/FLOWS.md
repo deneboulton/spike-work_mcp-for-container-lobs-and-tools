@@ -176,7 +176,7 @@ sequenceDiagram
     Note over R: span bus.serve = R1 (parent K2)<br/>├ bus.request kernel.query (parent R1)<br/>└ span bus.request = R2 (parent R1)
     R->>App: intent.raise … envelope.traceparent: 00-T-R2-01
     Note over App: span bus.serve (parent R2), in trace T<br/>(with no SDK on a page: its spans are no-ops<br/>and it forwards what it received unchanged)
-    App-->>R: response (reply inbox; no traceparent — W3C has no response-side propagation)
+    App-->>R: response (reply inbox#59; no traceparent — W3C has no response-side propagation)
     R-->>K: response
     K-->>B: response
     B-->>MCP: CallToolResult
@@ -377,7 +377,7 @@ sequenceDiagram
         K->>B: forward registration
     else container contradicts the claim
         K-->>A: PlatformError UNAUTHORIZED
-        Note over K: loud `unauthorized` line on the feed;<br/>nothing enters the registry, nothing forwarded
+        Note over K: loud `unauthorized` line on the feed#59;<br/>nothing enters the registry, nothing forwarded
     end
 ```
 
@@ -502,7 +502,7 @@ sequenceDiagram
     MCP->>U: pick dialog: "fx-trader (running)" /<br/>"fx-sales (not running — will be launched)"
     U-->>MCP: picks fx-sales
     MCP->>B: tools/call (RETRY) {same args, inputResponses:{pick: accept<br/>{target: fx-sales}}, requestState echoed}
-    Note over B: gate answers the pick from inputResponses;<br/>id re-resolved against LIVE candidates, never trusted<br/>→ launchable-but-closed → second question
+    Note over B: gate answers the pick from inputResponses#59;<br/>id re-resolved against LIVE candidates, never trusted<br/>→ launchable-but-closed → second question
     B-->>MCP: input_required {inputRequests:{confirm: "'fx-sales' isn't<br/>running. Launch it…?"}, requestState:{pick}}
     MCP->>U: confirm dialog (accept / decline)
     U-->>MCP: accept
@@ -551,10 +551,10 @@ sequenceDiagram
     participant U as Human (trader)
 
     MCP->>B: tools/call create-fx-order {…, _meta.clientCapabilities.extensions:<br/>{"io.modelcontextprotocol/tasks": {}}}
-    Note over B: SDK tasks filter → create task, run the handler in the background;<br/>tasks/cancel settles the store (never resurrected) and signals the handler's token
+    Note over B: SDK tasks filter → create task, run the handler in the background#59;<br/>tasks/cancel settles the store (never resurrected) and signals the handler's token
     B-->>MCP: CreateTaskResult {resultType: "task", taskId, status: working, ttlMs}
     B->>App: raise CreateFxOrder [request, raise deadline]
-    Note over App: ticket populates; handler returns a deferredResult<br/>{deferralId: orderId, immediate: PENDING_APPROVAL, links:[fx://blotter]}
+    Note over App: ticket populates#59; handler returns a deferredResult<br/>{deferralId: orderId, immediate: PENDING_APPROVAL, links:[fx://blotter]}
     App-->>B: response {platform.deferredResult} (raise correlation settles)
     Note over B: extension declared → register deferral appId:orderId,<br/>await it under the APPROVAL WINDOW (not the raise deadline)
     MCP->>B: tasks/get {taskId} → working  (poll, pollIntervalMs)
@@ -637,7 +637,8 @@ sequenceDiagram
     K->>R: router.route
     R->>App: request read
     App-->>R: { orderId:"ORD-1", status:"FILLED", rate, … } (from the blotter)
-    R-->>K-->>B: order detail
+    R-->>K: order detail
+    K-->>B: order detail
     B-->>MCP: ReadResourceResult {text: order JSON}
 ```
 
@@ -646,6 +647,75 @@ hits the app's request topic directly, but the read/complete path is otherwise i
 which is the whole point of routing them through `IInvocationDispatcher`. The completion cap
 (100 values, with `total`/`hasMore`) is applied at the bridge in `ResourceTemplateCatalog`,
 so a desk that returns its whole 200-row blotter still yields a spec-legal completion.
+
+## MCP Apps view (both eras)
+
+What to notice:
+- **The view is fetched like a template read, and a view's button is an ordinary tool
+  call.** Neither reaches the desk by any path a plain `tools/call` does not also take.
+- **The HTML never lives in the bridge.** Each `resources/read ui://…` is a request the
+  running desk answers on its own topic, through the same ingress in kernel topology.
+- **The click comes back as a `tools/call` the host relays**, judged by the registered
+  `inputSchema` exactly like the model's calls.
+- **The one per-client fork is at the top.** A client that declared
+  `io.modelcontextprotocol/ui` with the HTML profile sees `_meta.ui`, the `ui://` resource and
+  the app-only tool. One that did not sees a plain bridge.
+- **The era is not a fork.** A session declares the capability in `initialize`, a 2026-07-28
+  client in each request's `_meta`, and the bridge reads both from the same request-scoped
+  `ClientCapabilities`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as MCP Apps host (Claude Desktop, MCPJam…)
+    participant B as Bridge (.NET)
+    participant K as Kernel
+    participant R as Interop Router
+    participant App as fx-trader
+
+    Note over H,B: the host declares extensions["io.modelcontextprotocol/ui"] = { mimeTypes: ["text/html#59;profile=mcp-app"] }
+    H->>B: tools/list
+    Note over B: RendersViews(request-scoped capabilities) = true
+    B-->>H: create-fx-order _meta.ui.resourceUri = ui://fx-trader/ticket<br/>approve-order _meta.ui.visibility = ["app"]<br/>(cacheScope: private, since the list depends on the caller)
+    Note over H: the host keeps approve-order from its model ("app" only)
+
+    H->>B: resources/read ui://fx-trader/ticket
+    B->>K: kernel.ingress {request → platform/views/fx-trader/ticket/read, {name:"ticket"}}
+    K->>R: router.route (validated)
+    R->>App: request views/ticket/read
+    App-->>R: { html: "<!DOCTYPE html>…" }
+    R-->>K: ViewContent
+    K-->>B: ViewContent
+    Note over B: reply checked: an html string, or an error, never a blank document
+    B-->>H: contents[0] = { mimeType: text/html#59;profile=mcp-app, text, _meta.ui.csp / permissions / prefersBorder }
+    Note over H: renders it in a sandboxed iframe under that CSP
+
+    H->>B: tools/call create-fx-order (the model asks)
+    B->>K: kernel.ingress (intent raise, as any tool call)
+    K->>R: router.route
+    R->>App: raise CreateFxOrder
+    App-->>H: PENDING_APPROVAL (back through R, K, B), and the host renders it in the ticket view
+
+    Note over H,App: the user clicks Approve INSIDE the view
+    H->>B: tools/call approve-order {orderId:"ORD-1"} (relayed from the iframe)
+    Note over B: same inputSchema gate as every call#59; a view is never privileged
+    B->>K: kernel.ingress {request → platform/tools/fx-trader/approve-order}
+    K->>R: router.route
+    R->>App: request approve-order
+    App-->>H: { approved: true } (back through R, K, B)
+
+    Note over H,B: a client that did NOT declare the extension
+    H->>B: tools/list
+    B-->>H: create-fx-order only: no _meta.ui, no approve-order, no ui:// in resources/list
+    H->>B: tools/call approve-order (guessed by name)
+    B-->>H: isError: "callable only from an app's own view…" (the desk is never asked)
+```
+
+In **app-direct** topology the kernel and router hops collapse into one request on the desk's
+topic, and nothing else changes, because both the read and the call go through
+`IInvocationDispatcher`. Only half of this diagram is demonstrated. The host half (iframe,
+CSP, relaying the click) is the host's, and it has not yet been driven against a real
+rendering host (ARCHITECTURE "MCP Apps: views on the neutral wire").
 
 ## Sampling: the reverse flow (app → client LLM)
 
@@ -673,7 +743,7 @@ sequenceDiagram
 
     U->>App: clicks "Summarise blotter ▸"
     App->>K: sampling.createMessage {appId, messages: [blotter rows], systemPrompt, maxTokens}<br/>[request, platform/sampling]
-    Note over K: forwards verbatim — the kernel is a pure conduit;<br/>the payload already carries the originating appId
+    Note over K: forwards verbatim — the kernel is a pure conduit#59;<br/>the payload already carries the originating appId
     K->>B: sampling.createMessage [request, platform/kernel/bridge]
     Note over B: pick the most recently connected session<br/>whose client declared the sampling capability
     B->>MCP: sampling/createMessage {messages, systemPrompt, maxTokens}
@@ -736,14 +806,14 @@ sequenceDiagram
     participant App as fx-trader
 
     MCP->>B: POST subscriptions/listen {id: 1, notifications: {resourceSubscriptions: ["fx://blotter"], toolsListChanged: true}}
-    Note over B: grant what has a source: the URI a live app provides, tools/list_changed;<br/>never prompts; an unknown URI is left out of the ack
+    Note over B: grant what has a source: the URI a live app provides, tools/list_changed#59;<br/>never prompts#59; an unknown URI is left out of the ack
     B-->>App: channel.listeners {count: 1} [publish, platform/channels/fx.blotter]
     Note over App: 0→1 transition → producer starts
     B-->>MCP: notifications/subscriptions/acknowledged {_meta.subscriptionId: 1, notifications: {…granted…}} — FIRST frame
     loop while the request is open
         App-->>B: channel.data {rows} [publish]
         B-->>MCP: notifications/resources/updated {uri: fx://blotter, _meta.subscriptionId: 1}
-        Note over B: a registry change → tools/list_changed on this stream too (granted);<br/>resources/list_changed NOT sent (not requested)
+        Note over B: a registry change → tools/list_changed on this stream too (granted)#59;<br/>resources/list_changed NOT sent (not requested)
     end
     alt client closes the stream
         MCP--xB: SSE stream closed — that IS the unsubscribe
@@ -842,7 +912,7 @@ sequenceDiagram
     E->>W: raiseIntentRequest {intent, context{type,…}, app{appId, desktopAgent}}
     Note over W: bind + CLONE context out of the frame<br/>(the raise runs on a background task)
     W->>C: RaiseAsync(intent, context, app)
-    Note over C: gate 1: context vs the STANDARD schema its `type` names<br/>(unknown type → base context.schema.json)<br/>map intent → capability group; check `app` can answer<br/>gate 2: strip FDC3 `type` → validate body vs registered inputSchema
+    Note over C: gate 1: context vs the STANDARD schema its `type` names<br/>(unknown type → base context.schema.json)<br/>map intent → capability group#59; check `app` can answer<br/>gate 2: strip FDC3 `type` → validate body vs registered inputSchema
     C->>D: dispatch resolved invocation (type re-stamped from binding)
     W-->>E: raiseIntentResponse {intentResolution: source{appId, instanceId, desktopAgent}}
     Note over E: phase 1 — who took it (early, live provider)
@@ -915,7 +985,7 @@ sequenceDiagram
     W->>R: Route(…)
     R->>App: channel.listeners {count: 0}
     Note over App: →0 — producer stops
-    Note over R: holder discarded (the spec's retention rule ends here);<br/>last holder out ⇒ the channel is discarded too
+    Note over R: holder discarded (the spec's retention rule ends here)#59;<br/>last holder out ⇒ the channel is discarded too
 ```
 
 Every ending is an **event**, not a timeout — and the two that are not shown are the ones that
@@ -986,7 +1056,7 @@ sequenceDiagram
     K->>G: fdc3.remote.channelEvent {event: disconnect, pc-r1, zenith}
     G->>R: RouteFromContainer(…)
     R->>Z: PrivateChannel.onDisconnect
-    Note over R: holder released; last holder out ⇒ the channel is discarded
+    Note over R: holder released#59; last holder out ⇒ the channel is discarded
 ```
 
 Every ending on this leg is an event too, and the two not drawn are the ones that would leak. The
@@ -1158,7 +1228,7 @@ sequenceDiagram
     R->>Q: TryAdmit
     Q-->>R: QuotaRejection.InFlight
     R-->>G: findIntentResponse {error: ResolverUnavailable}<br/>meta.errorSources:[openfin-container]
-    Note over R: WARNING log names the agent and the ceiling;<br/>requests.rejected{reason=in_flight_limit}++
+    Note over R: WARNING log names the agent and the ceiling#59;<br/>requests.rejected{reason=in_flight_limit}++
 
     H->>D: findIntentRequest
     D->>R: HandleAsync

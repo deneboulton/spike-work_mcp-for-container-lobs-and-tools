@@ -67,6 +67,7 @@ registration otherwise) — MCP tool inputs are objects.
 | 7 | `registerResourceTemplate` | Read **one** item by id (not a whole stream), with id autocompletion | [`rungs/rung7-template-completion.ts`](../apps/gallery/src/rungs/rung7-template-completion.ts) |
 | 8 | `deferredResult` / `resolveDeferred` | A **task-shaped** outcome a human resolves minutes later | [`rungs/rung8-deferred-result.ts`](../apps/gallery/src/rungs/rung8-deferred-result.ts) |
 | 9 | `requestSampling` | The arrow inverts — **your app** asks the connected client's LLM for a completion | [`rungs/rung9-sampling.ts`](../apps/gallery/src/rungs/rung9-sampling.ts) |
+| 10 | `registerView` + `view` / `visibility` | An interactive **HTML view** a UI-capable host renders in place of the result, and buttons inside it that call app-only tools | none yet (TASKS.md, Brief 2) |
 
 Run the gallery in either topology with `npm run dev -w gallery` (dev port 5176); it
 registers as `capability-gallery`. Each rung file opens with a three-line banner: *what
@@ -642,6 +643,56 @@ Three things to know:
   the call is already deadlined for you, so just show a pending state until it settles.
 
 ---
+
+## Rung 10 · Presenting a tool through a view (MCP Apps)
+
+> No runnable example yet. The behaviour is pinned by `McpAppsTests` (TASKS.md, Brief 2).
+
+Some results read better as a UI than as JSON. A host that supports **MCP Apps** (the
+`io.modelcontextprotocol/ui` extension, SEP-1865) can render a small HTML document of yours in
+a sandboxed frame in place of a tool's plain result. You write the document and say which
+tools present through it. The platform does the MCP side: the `ui://` address, the metadata a
+host reads, and leaving all of it out for clients that cannot render views.
+
+```ts
+client.registerView({
+  name: 'ticket',                                 // unique per app; becomes ui://<appId>/ticket
+  title: 'FX order ticket',
+  csp: { connectDomains: ['https://api.example.com'] },  // origins the page may reach; omit for none
+  permissions: ['clipboardWrite'],                 // camera | microphone | geolocation | clipboardWrite
+  prefersBorder: true,
+  html: () => renderTicketHtml(),                  // a complete HTML5 document, fetched live on every read
+});
+
+client.registerIntentTool({ name: 'create-fx-order', /* … */ view: 'ticket' });
+
+client.registerRequestTool({
+  name: 'approve-order',
+  description: 'Approve a pending order',
+  input: z.object({ orderId: z.string() }),
+  visibility: ['app'],                             // only your view may call it, never the model
+  handler: ({ orderId }) => approve(orderId),
+});
+```
+
+What to know:
+
+- **Keep the plain result meaningful.** A client that does not render views gets the tool as an
+  ordinary tool, so the value your handler returns is still the whole answer there. Treat the
+  view as a better presentation of that result, not a replacement for it.
+- **`visibility: ['app']` is for buttons inside a view.** Such a tool needs no view of its own.
+  Hosts keep it away from their model, and the bridge hides it entirely from clients that cannot
+  render views and refuses it if they call it by name. Its input is still validated against
+  your schema like any other call. A call from your own view is not trusted more than the
+  model's.
+- **Ask for as little as you can.** With no `csp` the host applies a policy that allows no
+  network access at all, which is the safest page there is. Permissions are requests a host
+  may refuse, so feature-detect them in the page.
+- **The document is read live.** `html()` runs on every read and the bridge caches nothing, so
+  it can show current state. Keep it fast: a read has the same deadline as a template read.
+- **`view` must name a view you registered.** Otherwise the bridge refuses that tool in the
+  registration ack. Registration is batched, so registering the view in the same startup burst
+  as its tools is enough. Registering it later leaves those tools refused until it arrives.
 
 ## Shared tool names need shared output contracts
 

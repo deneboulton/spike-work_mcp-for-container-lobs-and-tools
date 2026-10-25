@@ -57,6 +57,7 @@ What a client actually observes, per era:
 | `tools/list` (deterministic order), `tools/call`, in/out schema validation, annotations, icons, resource links | ✅ | ✅ |
 | `resources/list`, `resources/read`, `resources/templates/list`, `completion/complete` | ✅ | ✅ |
 | `ttlMs` + `cacheScope` on every cacheable result | ✅ | ✅ |
+| MCP Apps views (`ui://` resource, `_meta.ui`, app-only tools), for a client that declares `io.modelcontextprotocol/ui` | ✅ declared in `initialize` | ✅ declared in each request's `_meta` |
 | `notifications/progress` on a `progressToken` | ✅ | ✅ |
 | `structuredContent` | JSON **objects** only — a scalar or array travels as text | any JSON value (SEP-2106) |
 | Elicitation (ambiguity pick, launch consent) | ✅ — the SDK turns the same handler's input request into a real `elicitation/create` | ✅ — `input_required`, answered on the client's retry (SEP-2322) |
@@ -514,6 +515,54 @@ in the list — desk branding travels with the capability, no asset server neede
 In the kernel topology the *launchable* desk's icon is pushed from `app-registry.json`,
 so the merged `create-fx-order` tool shows **both** desks' monograms even while
 fx-sales has no window open (see below).
+
+#### Presenting a tool through a view (MCP Apps)
+
+A desk can hand a UI-capable host an interactive HTML **view** to render in place of a tool's
+plain result (MCP Apps, SEP-1865, `spec/mcp-apps/v2.0.3/`). The app declares the view and links
+tools to it. Nothing about the view is MCP-shaped on the app side:
+
+```ts
+platform.registerView({
+  name: 'ticket',
+  title: 'FX order ticket',
+  csp: { connectDomains: ['https://api.example.com'] }, // omit for none: the host's restrictive default
+  permissions: ['clipboardWrite'],                       // advisory: feature-detect in the page
+  prefersBorder: true,
+  html: () => renderTicketHtml(),                        // a complete HTML5 document, read live each time
+});
+platform.registerIntentTool({ name: 'create-fx-order', /* … */ view: 'ticket' });
+platform.registerRequestTool({                          // a button INSIDE the view, never offered to the model
+  name: 'approve-order',
+  description: 'Approve a pending order',
+  input: z.object({ orderId: z.string() }),
+  visibility: ['app'],
+  handler: ({ orderId }) => approve(orderId),
+});
+```
+
+What a client then sees depends on what it declared, in either era:
+
+1. A host that declares `capabilities.extensions["io.modelcontextprotocol/ui"] =
+   { "mimeTypes": ["text/html;profile=mcp-app"] }`, in `initialize` for a session or in `_meta`
+   for a 2026-07-28 request, gets three things:
+   - `create-fx-order` with `"_meta": { "ui": { "resourceUri": "ui://fx-trader/ticket" } }`.
+   - `approve-order` with `"visibility": ["app"]`. The host keeps it from its model.
+   - `ui://fx-trader/ticket` in `resources/list`. `resources/read` returns the desk's HTML as
+     `text`, with `mimeType` `text/html;profile=mcp-app` and `_meta.ui.csp` /
+     `permissions: { "clipboardWrite": {} }` / `prefersBorder` beside it.
+2. The view's Approve button reaches the bridge as an ordinary `tools/call approve-order`
+   relayed by the host, judged by the registered `inputSchema` like any call.
+3. A client that does not declare it sees a plain bridge.
+   `create-fx-order` has no `_meta.ui`, no `ui://` resource is listed, and `approve-order` is
+   absent. Calling it by name anyway is refused, and the desk is never asked.
+4. While any view is live, `tools/list` and `resources/list` carry `cacheScope: "private"`,
+   because they now differ by caller.
+
+The demo desks do not register a view yet, and the bridge has not been driven against a
+rendering host. Claude Code is not one (it is absent from the client matrix in
+`spec/mcp/2026-07-28/docs/extensions/client-matrix.mdx`). Use Claude Desktop, claude.ai or
+MCPJam. The behaviour above is pinned by `McpAppsTests`, in both eras (FLOWS "MCP Apps view").
 
 ### Kernel-topology demo (one command)
 

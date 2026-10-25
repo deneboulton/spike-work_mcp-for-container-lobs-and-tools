@@ -63,6 +63,9 @@ public static class McpSurfaceExtensions
         // INVOCATIONS, so the catalog routes both through the same IInvocationDispatcher the
         // tool catalog uses — one seam, both topologies.
         services.AddSingleton<IResourceTemplateCatalog, ResourceTemplateCatalog>();
+        // MCP Apps views as ui:// resources. A read is an invocation on the app's own topic, so it
+        // takes the same dispatcher and therefore both topologies, exactly like a template read.
+        services.AddSingleton<IViewCatalog, ViewCatalog>();
         // Durable task state (SDK-free). In-memory by design — a restart loses pending tasks;
         // the ITaskStore seam is where a durable implementation would slot in. The adapter
         // below fronts it to the tasks extension, which owns the lifecycle.
@@ -138,6 +141,15 @@ public static class McpSurfaceExtensions
                     // composition is era-bound (the suppression is on the whole builder chain
                     // below, which the compiler reports as one expression).
                     Logging = new LoggingCapability(),
+                    // MCP Apps. "Servers advertise extension support in the `server/discover`
+                    // response" as `"extensions": { "io.modelcontextprotocol/ui": {} }`, and "an empty
+                    // object indicates no settings" (spec/mcp/2026-07-28 docs/extensions/overview.mdx).
+                    // One declaration reaches both eras: a session client reads it from initialize.
+                    // A mutable Dictionary because WithTasks adds its own entry to this same map.
+                    Extensions = new Dictionary<string, object>
+                    {
+                        [McpAppsProtocol.ExtensionId] = new System.Text.Json.Nodes.JsonObject(),
+                    },
                 };
                 mcp.ServerInstructions =
                     "Tools and resources on this server are provided dynamically by frontend apps " +
@@ -201,6 +213,8 @@ public static class McpSurfaceExtensions
             .WithListToolsHandler((ctx, ct) =>
             {
                 var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
+                var rendersViews = McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities);
+                var tools = catalog.List(rendersViews);
                 return ValueTask.FromResult(new ListToolsResult
                 {
                     // "Servers SHOULD return tools from `tools/list` in a deterministic order to
@@ -208,7 +222,7 @@ public static class McpSurfaceExtensions
                     // (spec/mcp/2026-07-28 changelog.mdx). Satisfied by the catalog's own ordinal
                     // ordering (ProviderResolver.Groups) rather than re-sorted here: two sorts
                     // with two comparers is how an order stops being deterministic.
-                    Tools = catalog.List().Select(t => new Tool
+                    Tools = tools.Select(t => new Tool
                     {
                         Name = t.Name,
                         Title = t.Title,
@@ -219,9 +233,14 @@ public static class McpSurfaceExtensions
                         // Tool.Icons), which neither revision reshaped — no gap to work around.
                         Annotations = McpSurfaceMap.ToAnnotations(t.Annotations),
                         Icons = McpSurfaceMap.ToIcons(t.Icons),
+                        Meta = McpSurfaceMap.ToToolUiMeta(t),
                     }).ToList(),
                     TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
-                    CacheScope = CacheScope.Public,
+                    // Ask the catalog what the OTHER kind of client would see, rather than inferring
+                    // it from this listing: an app-only tool is absent from a plain client's list, so
+                    // this client's list alone cannot say whether the two differ.
+                    CacheScope = McpSurfaceMap.ScopeFor(
+                        varies: catalog.List(clientRendersViews: true).Any(t => t.ViewUri is not null || t.Visibility is not null)),
                 });
             })
             .WithCallToolHandler(async (ctx, ct) =>
@@ -288,7 +307,10 @@ public static class McpSurfaceExtensions
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    var outcome = await catalog.CallAsync(ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented, McpSurfaceMap.TraceContextOf(ctx.Params.Meta));
+                    var outcome = await catalog.CallAsync(
+                        ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented,
+                        McpSurfaceMap.TraceContextOf(ctx.Params.Meta),
+                        clientRendersViews: McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities));
                     var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                     logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
                     return ToCallToolResult(outcome);
@@ -306,6 +328,12 @@ public static class McpSurfaceExtensions
             .WithListResourcesHandler((ctx, ct) =>
             {
                 var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
+                var views = ctx.Services!.GetRequiredService<IViewCatalog>().List();
+                // Views are listed only to a client that can render them. The spec permits omitting
+                // them entirely ("Servers MAY omit UI-only resources from `resources/list`"), but
+                // listing them to a UI host is what lets it "review UI templates during connection
+                // setup" and prefetch. To anyone else they are documents it cannot use.
+                var listedViews = McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities) ? views : [];
                 return ValueTask.FromResult(new ListResourcesResult
                 {
                     Resources = coordinator.List().Select(r => new Resource
@@ -315,9 +343,17 @@ public static class McpSurfaceExtensions
                         Description = r.Description,
                         MimeType = r.MimeType,
                         Icons = McpSurfaceMap.ToIcons(r.Icons),
-                    }).ToList(),
+                    }).Concat(listedViews.Select(v => new Resource
+                    {
+                        Uri = v.Uri,
+                        Name = v.View.Name,
+                        Title = v.View.Title,
+                        Description = v.View.Description,
+                        MimeType = McpAppsProtocol.HtmlMimeType,
+                        Meta = McpSurfaceMap.ToViewUiMeta(v.View),
+                    })).ToList(),
                     TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
-                    CacheScope = CacheScope.Public,
+                    CacheScope = McpSurfaceMap.ScopeFor(varies: views.Count > 0),
                 });
             })
             .WithListResourceTemplatesHandler((ctx, ct) =>
@@ -342,9 +378,37 @@ public static class McpSurfaceExtensions
             {
                 var coordinator = ctx.Services!.GetRequiredService<IResourceCoordinator>();
                 var templates = ctx.Services!.GetRequiredService<IResourceTemplateCatalog>();
+                var views = ctx.Services!.GetRequiredService<IViewCatalog>();
                 var uri = ctx.Params!.Uri!;
                 try
                 {
+                    // A ui:// view. "Host MUST use `resources/read` to fetch the referenced resource
+                    // URI", and the declaration a host enforces at render time travels on the
+                    // content's `_meta.ui`. A read is not gated on the client's capability, unlike
+                    // the listing: the URI is only learned from a listing or a tool link, and the
+                    // document is harmless to a client that cannot render it.
+                    if (views.Handles(uri))
+                    {
+                        var view = await views.ReadAsync(uri, ct);
+                        return new ReadResourceResult
+                        {
+                            Contents =
+                            [
+                                new TextResourceContents
+                                {
+                                    Uri = view.Uri,
+                                    MimeType = McpAppsProtocol.HtmlMimeType,
+                                    Text = view.Html,
+                                    Meta = McpSurfaceMap.ToViewUiMeta(view.View),
+                                },
+                            ],
+                            TimeToLive = McpSurfaceMap.LiveSurfaceTtl,
+                            // Private for the same reason as every read below: answered live by one
+                            // person's desk.
+                            CacheScope = CacheScope.Private,
+                        };
+                    }
+
                     // A concrete template expansion (fx://orders/ORD-1) routes to the providing app;
                     // an exact channel resource (fx://blotter) goes through the coordinator. The two
                     // URI spaces don't overlap, so a template match is the specific case, checked first.
@@ -634,6 +698,119 @@ internal static class McpSurfaceMap
     private static bool IsModern(McpServer server) =>
         server.NegotiatedProtocolVersion is { } version
         && string.CompareOrdinal(version, ModernRevision) >= 0;
+
+    // ------------------------------------------------------------------------------------------
+    // MCP Apps on the wire. Everything a host reads lives here: whether a client renders views,
+    // and the two `_meta.ui` objects.
+    //
+    // WHY THESE ARE HAND-WRITTEN AND NOT THE SDK'S. ModelContextProtocol.Extensions.Apps (2.2.0 and
+    // 2.3.0 alike) ships McpUiResourceMeta, but its CSP serializes the base-URI list as `baseUris`
+    // and its permissions as `allow: string[]`. The Stable spec and its TypeScript source of
+    // truth say `baseUriDomains` and an object of empty objects (spec/mcp-apps/v2.0.3
+    // src/spec.types.ts, McpUiResourceCsp and McpUiResourcePermissions). A host built on the
+    // reference TS SDK would therefore silently drop both, which means a view loses its base-URI
+    // allowance, and its permission requests are ignored. The bridge writes the spec's shape
+    // directly from the vendored definitions instead, and the package is not referenced at all.
+    // The tool-side meta (resourceUri, visibility) matches the spec in that package. It is
+    // hand-written anyway so the two objects are produced the same way.
+    // ------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether the calling client declared it renders views. The rule is the spec's own server
+    /// check, transliterated: `uiCap?.mimeTypes?.includes(RESOURCE_MIME_TYPE)` (apps.mdx,
+    /// <i>Server Behavior</i>). The extension present without the HTML profile renders nothing the
+    /// Stable revision defines.
+    ///
+    /// <para><b>One code path for both eras.</b> A session client declares
+    /// <c>capabilities.extensions</c> in <c>initialize</c>, and a 2026-07-28 client declares the
+    /// same object per request under <c>_meta["io.modelcontextprotocol/clientCapabilities"]</c>.
+    /// The SDK resolves both onto the REQUEST-scoped <c>ctx.Server.ClientCapabilities</c>, so
+    /// reading it here is right for a modern client's every request too. The rule in that mode,
+    /// in the SDK's words, is that the server "MUST NOT infer them from previous requests", and
+    /// the request-scoped object is what makes that hold.</para>
+    ///
+    /// <para>The settings value arrives as whatever the deserializer produced (a JsonElement off
+    /// the wire, or a JsonNode when set in-process), so both are read.</para>
+    /// </summary>
+    public static bool RendersViews(ClientCapabilities? capabilities)
+    {
+        if (capabilities?.Extensions is not { } extensions
+            || !extensions.TryGetValue(McpAppsProtocol.ExtensionId, out var settings))
+        {
+            return false;
+        }
+        var node = settings switch
+        {
+            System.Text.Json.Nodes.JsonNode n => n,
+            JsonElement e => System.Text.Json.Nodes.JsonNode.Parse(e.GetRawText()),
+            _ => null,
+        };
+        return node?["mimeTypes"] is System.Text.Json.Nodes.JsonArray mimeTypes
+               && mimeTypes.Any(m => m?.GetValueKind() == JsonValueKind.String
+                                     && m.GetValue<string>() == McpAppsProtocol.HtmlMimeType);
+    }
+
+    /// <summary>
+    /// A tool's <c>_meta</c>: <c>{ "ui": { "resourceUri"?, "visibility"? } }</c>, i.e.
+    /// <c>McpUiToolMeta</c>. Null when there is nothing to say, which is always the case for a
+    /// client that does not render views, because the catalog never fills these fields for one.
+    /// Only the nested form is written. The flat <c>_meta["ui/resourceUri"]</c> "is deprecated…
+    /// will be removed before GA" (apps.mdx, <i>Resource Discovery</i>), and a new server has no
+    /// installed base to keep it for.
+    /// </summary>
+    public static System.Text.Json.Nodes.JsonObject? ToToolUiMeta(CatalogTool tool)
+    {
+        if (tool.ViewUri is null && tool.Visibility is null) return null;
+        var ui = new System.Text.Json.Nodes.JsonObject();
+        if (tool.ViewUri is { } uri) ui["resourceUri"] = uri;
+        if (tool.Visibility is { } visibility) ui["visibility"] = new System.Text.Json.Nodes.JsonArray([.. visibility.Select(v => System.Text.Json.Nodes.JsonValue.Create(v))]);
+        return new System.Text.Json.Nodes.JsonObject { ["ui"] = ui };
+    }
+
+    /// <summary>
+    /// A view resource's <c>_meta</c>: <c>{ "ui": { "csp"?, "permissions"?, "prefersBorder"? } }</c>,
+    /// i.e. <c>UIResourceMeta</c>, written on BOTH the listing and the read content. The content
+    /// is where a host takes it at render time. The listing is what lets a host review the
+    /// policy before rendering anything. Absent members are omitted, never written as null or
+    /// empty, because absence carries meaning: an omitted <c>csp</c> obliges the host to use the
+    /// spec's restrictive default, which is the safest outcome there is. Permissions turn from our
+    /// wire's list of names into the spec's object form (<c>clipboardWrite: {}</c>).
+    /// </summary>
+    public static System.Text.Json.Nodes.JsonObject? ToViewUiMeta(Platform.Core.Protocol.ViewDefinition view)
+    {
+        var ui = new System.Text.Json.Nodes.JsonObject();
+        if (view.Csp is { } csp)
+        {
+            var policy = new System.Text.Json.Nodes.JsonObject();
+            void Add(string member, List<string>? origins)
+            {
+                if (origins is { Count: > 0 }) policy[member] = new System.Text.Json.Nodes.JsonArray([.. origins.Select(o => System.Text.Json.Nodes.JsonValue.Create(o))]);
+            }
+            Add("connectDomains", csp.ConnectDomains);
+            Add("resourceDomains", csp.ResourceDomains);
+            Add("frameDomains", csp.FrameDomains);
+            Add("baseUriDomains", csp.BaseUriDomains);
+            if (policy.Count > 0) ui["csp"] = policy;
+        }
+        if (view.Permissions is { Count: > 0 } permissions)
+        {
+            ui["permissions"] = new System.Text.Json.Nodes.JsonObject(
+                permissions.Select(p => KeyValuePair.Create<string, System.Text.Json.Nodes.JsonNode?>(p, new System.Text.Json.Nodes.JsonObject())));
+        }
+        if (view.PrefersBorder is { } border) ui["prefersBorder"] = border;
+        return ui.Count == 0 ? null : new System.Text.Json.Nodes.JsonObject { ["ui"] = ui };
+    }
+
+    /// <summary>
+    /// The cache scope of a list that may differ by caller. "public" is "appropriate for lists of
+    /// tools, prompts, and resource templates when they are identical for all users", and
+    /// "private" "for filtered list results that vary per user" (spec/mcp/2026-07-28
+    /// server/utilities/caching.mdx). A listing shaped by the caller's declared capabilities is
+    /// the second case. It must not reach a shared cache that could serve a UI host's list,
+    /// app-only tools included, to a client whose model must never see them. When nothing live
+    /// presents a view, every caller gets the same list and it stays public.
+    /// </summary>
+    public static CacheScope ScopeFor(bool varies) => varies ? CacheScope.Private : CacheScope.Public;
 
     public static List<Icon>? ToIcons(IReadOnlyList<Platform.Core.Protocol.IconDefinition> icons) =>
         icons.Count == 0

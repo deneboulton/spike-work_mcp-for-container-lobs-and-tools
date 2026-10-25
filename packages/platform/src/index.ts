@@ -4,6 +4,7 @@ export {
   toolRequestTopic,
   templateReadTopic,
   templateCompletionTopic,
+  viewReadTopic,
   toolResult,
   type PlatformClient,
   type PlatformClientOptions,
@@ -11,6 +12,7 @@ export {
   type RequestToolSpec,
   type ResourceSpec,
   type ResourceTemplateSpec,
+  type ViewSpec,
   type SamplingRequestInput,
 } from './client.js';
 export { hostResource, type ResourceHostHandle, type ResourceHostSpec, type DemandSource } from './resourceHost.js';

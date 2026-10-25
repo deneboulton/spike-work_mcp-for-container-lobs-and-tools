@@ -484,7 +484,8 @@ internal static class Registrations
         IEnumerable<ToolDefinition>? tools = null,
         IEnumerable<ResourceDefinition>? resources = null,
         IEnumerable<ResourceTemplateDefinition>? templates = null,
-        string? title = null) => new()
+        string? title = null,
+        IEnumerable<ViewDefinition>? views = null) => new()
         {
             AppId = app.AppId,
             InstanceId = app.InstanceId,
@@ -492,6 +493,7 @@ internal static class Registrations
             Tools = [.. tools ?? []],
             Resources = [.. resources ?? []],
             ResourceTemplates = [.. templates ?? []],
+            Views = [.. views ?? []],
         };
 }
 
