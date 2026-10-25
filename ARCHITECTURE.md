@@ -10,8 +10,8 @@ OpenFin container) as **MCP tools and resources**, served by a **.NET 10 MCP ser
 
 > **⚠️ MCP spec status:** the bridge is **dual-era** — "an implementation that supports
 > both modern and legacy versions" (`spec/mcp/2026-07-28` `basic/versioning.mdx`) — built
-> on `ModelContextProtocol.AspNetCore` **2.2.0** with
-> `ModelContextProtocol.Extensions.Tasks` 2.2.0. `HttpServerSessionMode.StatefulForInitializeClients`
+> on `ModelContextProtocol.AspNetCore` **2.3.0** with
+> `ModelContextProtocol.Extensions.Tasks` 2.3.0. `HttpServerSessionMode.StatefulForInitializeClients`
 > serves **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per
 > request on the same `/mcp`, and the server pins no `ProtocolVersion`, so the client
 > chooses. Both revisions are vendored (`spec/mcp/2025-11-25/`, `spec/mcp/2026-07-28/`).
@@ -1413,7 +1413,7 @@ whichever revision each spoke. The conformance suite pins exactly that sequence.
 **Who owns the stream, and why it is the bridge.** The SDK ships a built-in listen handler
 and a full-replacement hook (`WithSubscriptionsListenHandler`: "the handler is solely
 responsible for the entire lifetime of the stream"). The built-in one was measured, not
-assumed: in 2.2.0 its resource subscriptions are an unimplemented TODO, its list-change
+assumed: in 2.3.0 its resource subscriptions are an unimplemented TODO, its list-change
 fan-out is keyed to the per-request server instance that only a custom handler can reach,
 and it drops the `listChanged` capability flags from what a modern client is told — so a
 client would never learn the stream exists. The bridge therefore owns the stream end to
@@ -1445,7 +1445,7 @@ left between the answer and the send — dropped on purpose, logged, never an er
 `/readyz` reports the two audiences as `mcpSessions` and `mcpListenStreams`; a modern client
 that only ever calls tools is in neither, by design.
 
-**What the suite had to become to prove it.** The SDK's 2.2.0 client has no API for the
+**What the suite had to become to prove it.** The SDK's 2.3.0 client has no API for the
 stream — its `SubscribeToResourceAsync` still issues `resources/subscribe`, which the server
 refuses for a 2026-07-28 client — so the conformance suite speaks the stream on the wire
 itself: one POST with the headers the transport page requires, held open, its

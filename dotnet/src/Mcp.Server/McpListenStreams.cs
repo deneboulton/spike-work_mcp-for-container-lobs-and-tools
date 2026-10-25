@@ -27,7 +27,7 @@ namespace Mcp.Server;
 //
 // WHY THE BRIDGE OWNS THE STREAM RATHER THAN THE SDK. The SDK ships a built-in listen
 // handler, but it grants nothing this bridge can deliver: its resource subscriptions are
-// an unimplemented TODO in 2.2.0, its list-change fan-out is keyed to the per-request
+// an unimplemented TODO in 2.3.0, its list-change fan-out is keyed to the per-request
 // server instance that only a custom handler can reach, and — measured by the conformance
 // suite — it drops the `listChanged` capability flags for a modern client altogether, so a
 // client would never be told the stream exists. `WithSubscriptionsListenHandler` is a full

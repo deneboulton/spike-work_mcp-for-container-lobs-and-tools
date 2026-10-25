@@ -113,7 +113,7 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   whenever a component's surface, refusals or boundaries change — a stale boundary claim
   there is worse than no entry, because the file is written to be trusted as a lookup.
 - Mind the **MCP spec status** callouts (README/ARCHITECTURE/docs/SPEC-COVERAGE.md/TASKS.md),
-  and keep them in lockstep: the bridge is **dual-era** on SDK 2.2.0
+  and keep them in lockstep: the bridge is **dual-era** on SDK 2.3.0
   (`ModelContextProtocol.AspNetCore` + `ModelContextProtocol.Extensions.Tasks`), serving
   **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per request on
   one `/mcp` via `HttpServerSessionMode.StatefulForInitializeClients`, with no server-side
@@ -144,6 +144,24 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   eventually dropped: tag, then delete its shapes in one commit.
 
 ## Build / test / run gotchas
+
+- **Stay on current package versions** (Dene, 2026-10-25): don't hold a dependency at an old
+  version when a newer one exists. Upgrade, run both suites, typecheck and the app builds, and
+  stop to discuss only when an upgrade needs real changes or cannot be made. Check with
+  `dotnet list dotnet/Platform.slnx package --outdated` and `npm outdated`. `npm update` crashes
+  on this workspace layout (`Cannot read properties of null (reading 'edgesOut')`), so rewrite
+  the ranges with `npx npm-check-updates -u --workspaces --root` and then `npm install`. When a
+  claim in a doc or comment names an SDK version ("SDK 2.3.0 does not…"), re-check it against
+  the new version's source before relabelling it. Don't just change the number.
+- **OpenTelemetry JS 3.0 consolidated the trace SDK into `@opentelemetry/sdk-trace`.**
+  `sdk-trace-base` and `sdk-trace-web` 2.12 are deprecated ("Use @opentelemetry/sdk-trace
+  package") and will get no 3.x. The new package has a plain `TracerProvider` and no
+  `register()`, so `@platform/telemetry-web` installs its `StackContextManager` and global
+  provider explicitly. The 3.0 line moves together: `api` ^1.10 (its peer range is
+  `>=1.10 <1.11`), `core`/`resources`/`sdk-trace` ^3, `exporter-trace-otlp-http` ^0.300. Expect
+  the next `api` minor to need the whole set bumped at once, or `npm install` fails with `ERESOLVE`.
+- `openfin-cli` 4.0.0 (the latest) still depends on the deprecated `openfin-adapter`, which
+  `npm ci` warns about on every run. Nothing to upgrade on our side.
 
 - `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
 - **After changing anything on the FDC3 wire, run `npm run capture:wire -- --check`** (needs the

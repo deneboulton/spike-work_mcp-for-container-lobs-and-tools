@@ -818,7 +818,7 @@ public sealed class McpModernEraTests
             new McpClientHandlers { ElicitationHandler = (_, _) => ValueTask.FromResult(new ElicitResult { Action = "accept" }) });
 
         // Two desks, no targetAppId, and a request that opted into tasks: the call would have
-        // to ask the human AND run as a task, and SDK 2.2.0 does not compose the two patterns.
+        // to ask the human AND run as a task, and SDK 2.3.0 does not compose the two patterns.
         // What a client observes is a task handle that fails at once — "MRTR and tasks cannot
         // be composed via [McpServerTool] yet" — before any desk is raised; the same thing the
         // live kernel bridge showed, where create-fx-order always has two candidates. Pinned

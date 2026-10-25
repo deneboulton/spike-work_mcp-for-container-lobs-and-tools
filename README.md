@@ -41,8 +41,8 @@ earlier)". Both revisions are vendored verbatim under `spec/`, and "A dual-era s
 **MAY** serve both eras concurrently on the same endpoint or process" — which is exactly
 what `/mcp` does.
 
-It is built on `ModelContextProtocol.AspNetCore` **2.2.0** plus
-`ModelContextProtocol.Extensions.Tasks` 2.2.0, running
+It is built on `ModelContextProtocol.AspNetCore` **2.3.0** plus
+`ModelContextProtocol.Extensions.Tasks` 2.3.0, running
 `HttpServerSessionMode.StatefulForInitializeClients`, which "tracks a long-lived session
 for clients that use the `initialize` handshake and serves clients using the
 `2026-07-28` or later protocol revision statelessly on the same endpoint" (SDK API

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { SpanKind, SpanStatusCode, context, trace } from '@opentelemetry/api';
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type ReadableSpan } from '@opentelemetry/sdk-trace';
 import { PlatformBus, IGNORE_REQUEST } from '../src/bus/bus.js';
 import { MemoryHub, MemoryTransport } from '../src/transport/memory.js';
 import { contextFromTraceparent, TRACER_NAME, TraceAttributes } from '../src/tracing.js';
@@ -23,7 +23,7 @@ setLogLevel('error');
  */
 describe('PlatformBus spans (with an SDK registered)', () => {
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
   const buses: PlatformBus[] = [];
 
   beforeAll(() => {

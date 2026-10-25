@@ -155,9 +155,9 @@ audience just learned — so the *only* new idea on screen is the task, not the 
   opt in (Claude Code's v2 runtime, MCP Inspector on SDK 2.x, any client speaking the wire
   directly). A request that omits it gets the plain synchronous `PENDING_APPROVAL` instead,
   by design. **`npm run present` drives this act over the raw wire, not through
-  `@modelcontextprotocol/client`'s typed `callTool()`/`request()`**: the only published 2.x
-  SDK release (`@modelcontextprotocol/client@2.0.0` — there is no `@modelcontextprotocol/sdk@2.x`)
-  has no runtime support for the tasks extension on either wire era (its own source marks
+  `@modelcontextprotocol/client`'s typed `callTool()`/`request()`**: the 2.x TS SDK
+  (`@modelcontextprotocol/client`, verified on 2.0.0 and re-checked in 2.4.0; there is no
+  `@modelcontextprotocol/sdk@2.x`) has no runtime support for the tasks extension on either wire era (its own source marks
   `Task`/`TaskCreationParams` "2025-11-25 wire vocabulary with no SDK runtime", and the
   2026-07-28 `tools/call` response schema is a plain union of `CallToolResult` and
   `InputRequiredResult` — no third "task" member); a task-shaped response makes the SDK's
