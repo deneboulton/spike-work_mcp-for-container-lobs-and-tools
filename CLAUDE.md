@@ -113,7 +113,7 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   whenever a component's surface, refusals or boundaries change — a stale boundary claim
   there is worse than no entry, because the file is written to be trusted as a lookup.
 - Mind the **MCP spec status** callouts (README/ARCHITECTURE/docs/SPEC-COVERAGE.md/TASKS.md),
-  and keep them in lockstep: the bridge is **dual-era** on SDK 2.2.0
+  and keep them in lockstep: the bridge is **dual-era** on SDK 2.3.0
   (`ModelContextProtocol.AspNetCore` + `ModelContextProtocol.Extensions.Tasks`), serving
   **2025-11-25** clients as sessions and **2026-07-28** clients statelessly per request on
   one `/mcp` via `HttpServerSessionMode.StatefulForInitializeClients`, with no server-side
@@ -144,6 +144,21 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   eventually dropped: tag, then delete its shapes in one commit.
 
 ## Build / test / run gotchas
+
+- **Stay on current package versions** (Dene, 2026-10-25): don't hold a dependency at an old
+  version when a newer one exists. Upgrade, run both suites, typecheck and the app builds, and
+  stop to discuss only when an upgrade needs real changes or cannot be made. Check with
+  `dotnet list dotnet/Platform.slnx package --outdated` and `npm outdated`. `npm update` crashes
+  on this workspace layout (`Cannot read properties of null (reading 'edgesOut')`), so rewrite
+  the ranges with `npx npm-check-updates -u --workspaces --root` and then `npm install`. When a
+  claim in a doc or comment names an SDK version ("SDK 2.3.0 does not…"), re-check it against
+  the new version's source before relabelling it. Don't just change the number.
+- **OpenTelemetry JS is held on its 2.x line, deliberately.** OTel JS 3.0 shipped
+  `@opentelemetry/core`/`resources` 3.0 (peer `@opentelemetry/api >=1.10 <1.11`) while
+  `@opentelemetry/sdk-trace-web` is still 2.12 (peer `api <1.10`), so the two cannot share one
+  `api`. Keep `api` ^1.9, `resources`/`sdk-trace-*` ^2.12 and `exporter-trace-otlp-http` ^0.223
+  until `sdk-trace-web` has a 3.x. `npm-check-updates` will propose the 3.0 jump every time;
+  `npm install` then fails with `ERESOLVE`.
 
 - `npm test` (vitest) and `dotnet test dotnet` (xunit) are the unit suites.
 - **After changing anything on the FDC3 wire, run `npm run capture:wire -- --check`** (needs the

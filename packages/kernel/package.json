@@ -13,10 +13,10 @@
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",
     "@platform/interop": "*",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@demo/fdc3-agent": "*",
-    "@opentelemetry/sdk-trace-base": "^2.11.0"
+    "@opentelemetry/sdk-trace-base": "^2.12.0"
   }
 }

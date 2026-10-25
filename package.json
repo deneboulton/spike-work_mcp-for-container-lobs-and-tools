@@ -28,12 +28,12 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.0.0",
-    "@types/node": "^26.1.2",
-    "concurrently": "^9.2.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.5",
+    "concurrently": "^10.0.6",
     "openfin-cli": "^4.0.0",
     "typescript": "^7.0.2",
-    "vitest": "^4.0.8",
-    "zod": "^4.4.3"
+    "vitest": "^5.0.5",
+    "zod": "^4.6.7"
   }
 }

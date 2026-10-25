@@ -12,8 +12,8 @@
 //     transparently through the SAME `setRequestHandler('elicitation/create', …)` handler —
 //     the SDK's auto-fulfilment engine answers the embedded request in-process and retries.
 //
-// Act 7's sampling push is answered correctly by `@modelcontextprotocol/client@2.0.0` — this
-// was re-verified against the real bridge (not just a mock): the standalone GET SSE stream
+// Act 7's sampling push is answered correctly by `@modelcontextprotocol/client` (verified live on
+// 2.0.0) — this was re-verified against the real bridge (not just a mock): the standalone GET SSE stream
 // opens, the request arrives, the handler's reply POSTs back, and the bridge answers 202. A
 // live run that appeared to show this failing (bridge log: "sent … over the standalone GET
 // SSE stream", desk: "timed out after 60s") was actually `cleanupAndExit`'s shutdown racing
@@ -27,10 +27,10 @@
 // bridge with an unhurried shutdown: it completes every time).
 //
 // Act 4 (tasks) cannot use either Client connection's `callTool()`/`request()`. Verified
-// against the ONLY published 2.x release, @modelcontextprotocol/client@2.0.0 (there is no
+// against @modelcontextprotocol/client@2.0.0 and re-checked in the 2.4.0 sources (there is no
 // `@modelcontextprotocol/sdk@2.x` — the SDK split into scoped packages at 2.0.0 and the
-// original `@modelcontextprotocol/sdk` was frozen at 1.30.0): the tasks extension
-// (`io.modelcontextprotocol/tasks`) has no runtime in this release on EITHER wire era.
+// original `@modelcontextprotocol/sdk` stayed on the 1.x line): the tasks extension
+// (`io.modelcontextprotocol/tasks`) has no runtime in either release on EITHER wire era.
 // `Task`/`TaskCreationParams`/`TaskAugmentedRequestParams` are marked "@deprecated
 // 2025-11-25 wire vocabulary with no SDK runtime; kept importable for interoperability
 // only" in the SDK's own source, and the 2026-07-28 wire's `tools/call` response schema is
@@ -349,7 +349,7 @@ async function createTraderOrder(extraParams = {}) {
 //
 // Neither Client instance above can carry a task-augmented `tools/call` through — see the
 // header comment for the two independent ways this was verified against
-// @modelcontextprotocol/client@2.0.0. So this speaks the wire directly, matching:
+// @modelcontextprotocol/client (2.0.0, and still so in 2.4.0). So this speaks the wire directly, matching:
 //   - the per-request envelope keys, verified by importing them from the SDK itself
 //     (PROTOCOL_VERSION_META_KEY = 'io.modelcontextprotocol/protocolVersion',
 //     CLIENT_INFO_META_KEY = 'io.modelcontextprotocol/clientInfo',

@@ -497,7 +497,7 @@ internal static class Registrations
 
 /// <summary>
 /// One <c>subscriptions/listen</c> stream, spoken on the wire by this suite itself. The SDK's
-/// 2.2.0 client has no API for the stream (its <c>SubscribeToResourceAsync</c> still issues
+/// 2.3.0 client has no API for the stream (its <c>SubscribeToResourceAsync</c> still issues
 /// <c>resources/subscribe</c>, which the server refuses for a 2026-07-28 client), so the only
 /// way to assert what a modern client observes is to be one: a single POST, held open, its
 /// server-sent events parsed as they arrive. Nothing here is a convenience over the SDK — every
