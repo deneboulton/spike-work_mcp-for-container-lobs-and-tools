@@ -1,15 +1,21 @@
-# Every path is text with LF line endings in the repository AND on checkout. The index has
-# always been LF (core.autocrlf on Windows normalised commits), but without an attribute a
-# Windows checkout is CRLF and every write from a tool that emits LF earns a "will be replaced by
-# CRLF" warning, while CI on Linux sees LF. One rule, both platforms, no per-developer setting.
+# Every path is text with LF line endings in the repository AND on checkout, except the
+# vendored specifications excepted below. The index has always been LF (core.autocrlf on
+# Windows normalised commits), but without an attribute a Windows checkout is CRLF and every
+# write from a tool that emits LF earns a "will be replaced by CRLF" warning, while CI on Linux
+# sees LF. One rule, both platforms, no per-developer setting.
 * text=auto eol=lf
 
 # Vendored specifications are byte-for-byte copies whose integrity is verified against the
 # upstream git blob SHAs recorded in each MANIFEST.json. Git's automatic CRLF conversion
 # would rewrite those bytes on checkout — on Windows especially — and every SHA would then
-# mismatch, defeating the point of vendoring. `-text` disables eol conversion while keeping
-# the files diffable as text. When several lines match a path, the LAST one wins for each
-# attribute, so this exception must stay below the catch-all above: placed first, it is
+# mismatch, defeating the point of vendoring. `-text -eol` disables eol conversion while
+# keeping the files diffable as text. When several lines match a path, the LAST one wins for
+# each attribute, so this exception must stay below the catch-all above: placed first, it is
 # silently overridden and `git check-attr text` reports `auto` for every vendored file.
-# (`eol=lf` still shows on these paths, but eol has no effect once text is unset.)
-spec/** -text
+spec/** -text -eol
+
+# The files under spec/ that this repo writes itself are not vendored copies, so the catch-all
+# applies to them again. (A vendored file a MANIFEST lists, such as an upstream LICENSE, stays
+# in the exception.)
+spec/README.md text=auto eol=lf
+spec/*/*/MANIFEST.json text=auto eol=lf
