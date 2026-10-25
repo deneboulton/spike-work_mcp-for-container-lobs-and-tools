@@ -89,6 +89,21 @@ public static class DiagnosticOutcomes
 }
 
 /// <summary>
+/// Tag VALUES that stand in for a caller-supplied one, so an untrusted string never becomes a
+/// metric dimension. One spelling, here, because two streams record it — the resolution count
+/// and the MCP tool-call pair — and a bucket spelled two ways is two buckets that cannot be
+/// joined.
+/// </summary>
+public static class DiagnosticBuckets
+{
+    /// <summary>
+    /// A capability or tool name that resolved to nothing. Parenthesised so it cannot collide
+    /// with a real registration: the registry admits only <c>^[a-zA-Z0-9][a-zA-Z0-9_-]*$</c>.
+    /// </summary>
+    public const string Unknown = "(unknown)";
+}
+
+/// <summary>
 /// The bridge's single <see cref="Meter"/> and <see cref="ActivitySource"/>, plus the
 /// protocol-neutral instruments (routing and dispatch). Surface-specific instruments are
 /// created on <see cref="Meter"/> by the surfaces' own diagnostics types, so everything the
@@ -110,11 +125,12 @@ public sealed class BridgeDiagnostics : IDisposable
     public const string DispatchActivityName = "mcpbridge.dispatch";
 
     /// <summary>
-    /// The one stream on this type whose tag set carries a caller-supplied value: the capability
-    /// name is recorded verbatim, INCLUDING one that matched nothing (see
-    /// <see cref="RecordResolution"/> for why that is deliberate). Named as a constant so the
-    /// deployment layer can put an explicit cardinality budget on it without this assembly
-    /// learning what a view is.
+    /// The one stream on this type tagged by a name a caller supplied. Bounded by what apps
+    /// registered, because a name that matched nothing is recorded as
+    /// <see cref="DiagnosticBuckets.Unknown"/> (see <see cref="RecordResolution"/>). Named as a
+    /// constant so the deployment layer can still put an explicit cardinality budget on it —
+    /// the backstop for a deployment with more registrations than its collector affords —
+    /// without this assembly learning what a view is.
     /// </summary>
     public const string ResolutionCountMetricName = "mcpbridge.resolution.count";
 
@@ -165,19 +181,24 @@ public sealed class BridgeDiagnostics : IDisposable
     /// the resolution type here) keeps this type free of the routing vocabulary; the resolver
     /// owns the mapping, and <see cref="ResolutionOutcomes"/> holds the vocabulary.
     ///
-    /// <para>SHORTCUT, tracked in docs/PRODUCTION-READINESS.md: <paramref name="capability"/> is
-    /// the name the CALLER asked for, recorded verbatim even when it matched nothing — which is
-    /// what makes "clients keep asking for a tool that does not exist" visible, and also makes
-    /// this tag unbounded-cardinality from an untrusted source. The composition root now states a
-    /// budget for this stream (<c>Telemetry:MetricCardinalityLimit</c>), which bounds the damage
-    /// but does not stop the series being minted — the remaining half is to fold a name that
-    /// resolved to nothing into a single bucket here, keeping the verbatim name on the span and
-    /// in the log. That half is still open, and it is a change to what the bridge RECORDS rather
-    /// than to how a deployment collects it, which is why it belongs in this assembly.</para>
+    /// <para><b>Why a name that resolved to nothing is recorded as <see cref="DiagnosticBuckets.Unknown"/>.</b>
+    /// <paramref name="capability"/> is the name the CALLER asked for. Every verdict but
+    /// <see cref="ResolutionOutcomes.NotFound"/> means it matched something an app registered,
+    /// so its value set is bounded by registrations and recording it verbatim is safe. A
+    /// not-found name is bounded by nothing: a typo loop or a scanner would mint one series per
+    /// attempt, and past the stream's budget (<c>Telemetry:MetricCardinalityLimit</c>) the
+    /// GENUINE series fold into overflow with them — the instrument stops answering for everyone.
+    /// So the bucket is chosen here, from the verdict, and the verbatim name lives where an
+    /// unbounded string costs nothing: the tool-call span and the catalog's warning. The budget
+    /// stays as the backstop for the case this cannot touch — more registrations than a
+    /// collector can afford. It is a change to what the bridge RECORDS rather than to how a
+    /// deployment collects it, which is why it lives in this assembly and not in a view.</para>
     /// </summary>
     public void RecordResolution(string capability, string outcome) =>
         ResolutionCount.Add(1,
-            new KeyValuePair<string, object?>(DiagnosticTags.Capability, capability),
+            new KeyValuePair<string, object?>(
+                DiagnosticTags.Capability,
+                outcome == ResolutionOutcomes.NotFound ? DiagnosticBuckets.Unknown : capability),
             new KeyValuePair<string, object?>(DiagnosticTags.Outcome, outcome));
 
     /// <summary>

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
+using Platform.Core.Protocol;
 
 namespace Platform.Server.Tests;
 
@@ -75,9 +76,14 @@ public sealed class TelemetryControlsTests
 
     /// <summary>
     /// Drive six DISTINCT tool names through the bridge under the given limit and report whether
-    /// the tool-call stream overflowed. Six unknown names is the honest shape of the risk the
-    /// limit exists for: `mcpbridge.mcp.tool` carries the name the caller ASKED for, including
-    /// one that matched nothing, so a typo loop or a scanner mints a fresh series per attempt.
+    /// the tool-call stream overflowed.
+    ///
+    /// <para>Six REGISTERED tools, and that is the point rather than a convenience. A name that
+    /// resolves to nothing is recorded as one bucket however many there are, so unknown names
+    /// can no longer mint series at all — the bound on `mcpbridge.mcp.tool` is now what apps
+    /// registered. The budget is still the backstop for that: a deployment with more desks and
+    /// tools than its collector can afford is a real shape, and it is the only one left that
+    /// can reach the limit.</para>
     /// </summary>
     private static async Task<(bool Overflowed, int Points)> ToolStreamAsync(string? cardinalityLimit)
     {
@@ -90,17 +96,32 @@ public sealed class TelemetryControlsTests
             overrides: services => services.ConfigureOpenTelemetryMeterProvider(
                 builder => builder.AddInMemoryExporter(exported)));
 
-        await using var client = await McpHarness.ConnectClientAsync(host);
-        for (var i = 0; i < 6; i++)
+        await using var app = await FakeApp.ConnectAsync(host, "fx-probe");
+        var tools = Enumerable.Range(0, 6).Select(i => ProbeTool(app, i)).ToList();
+        foreach (var tool in tools)
         {
-            // Unknown tools, so no app is needed and every call still reaches ToolCallSettled —
-            // the recording is in CallAsync's finally, which does not care whether it resolved.
-            await client.CallToolAsync($"no-such-tool-{i}", new Dictionary<string, object?>());
+            app.ServeRequest(tool.Binding.Topic!, _ => new { ok = true });
+        }
+        await app.RegisterAsync(Registrations.For(app, tools: tools));
+
+        await using var client = await McpHarness.ConnectClientAsync(host);
+        foreach (var tool in tools)
+        {
+            await client.CallToolAsync(tool.Name, new Dictionary<string, object?>());
         }
 
         host.Services.GetRequiredService<MeterProvider>().ForceFlush();
         return Inspect(exported, McpDiagnostics.ToolCallsMetricName);
     }
+
+    /// <summary>A request-bound tool with its own name and topic: the cheapest distinct series.</summary>
+    private static ToolDefinition ProbeTool(FakeApp app, int i) => new()
+    {
+        Name = $"probe-{i}",
+        Description = $"Probe tool {i}",
+        InputSchema = McpHarness.Json("""{ "type": "object" }"""),
+        Binding = new ToolBinding { Type = "request", Topic = $"platform/tools/{app.AppId}/probe-{i}" },
+    };
 
     [Fact]
     public async Task A_stated_cardinality_limit_reaches_the_stream_it_names()

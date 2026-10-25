@@ -335,28 +335,31 @@ Spans: `mcpbridge.dispatch`, `mcpbridge.mcp.tool_call`, `mcpbridge.fdc3.raise`,
   unsampled **local** parent is a hosting artefact, an unsampled **remote** one is an upstream
   decision. Pinned by `dotnet/tests/Platform.Server.Tests/TelemetryTests.cs`, which asserts what
   an exporter actually receives rather than what a listener supplied by a test can see.
-- **Half closed — three tag values are caller-supplied and unbounded, and the budget for them is now stated.** `mcpbridge.tool` and
-  `mcpbridge.capability` carry the name the caller asked for *verbatim*, including one that
-  matched nothing (the unknown-tool path counts too, deliberately — "which tool name do clients
-  keep getting wrong" is worth answering); `mcpbridge.agent` carries the bridge-assigned agent
-  name, whose charset and length are bounded by `AgentNames.Sanitize` but whose *value set* is
-  not, so an agent reconnecting under fresh names mints fresh series. (`requests.rejected` is
-  deliberately NOT tagged by agent for exactly this reason — it is the instrument an abusive
-  client drives hardest, so its offender goes to the log instead.) The OTel SDK's default
-  per-stream cardinality limit means this is not an OOM — it is worse to diagnose: once a typo
-  loop or a port scanner has burned the budget, genuine series fold into `otel.metric.overflow`
-  and the instrument quietly stops answering its question, `peer.answer.duration` included.
-  **The deployment half of the answer is now wired**: `Telemetry:MetricCardinalityLimit` states
-  the budget as a `MetricStreamConfiguration` view over exactly the seven streams that carry a
-  caller-chosen tag (`resolution.count`, the two `mcp.tool.*`, and the four FDC3 streams tagged
-  by agent) and over no others, each named by a constant on the type that owns the instrument.
-  It defaults to the SDK's own 2000, so nothing moved when the knob appeared; what it buys is a
-  budget an operator chose, per stream, raisable for the streams that need it. **The other half
-  is still open and is a change to the bridge, not to the collector:** bounding the tag VALUE —
-  recording `(unknown)` for a name that resolved to nothing while keeping the verbatim name on
-  the span and in the log — is what stops the unbounded series being minted at all. Pinned by
-  `TelemetryControlsTests`, which drives six distinct tool names under a limit of two and
-  asserts the fold, then asserts the default holds all six.
+- **Tool and capability names are bounded; the agent name is budgeted but not bounded.**
+  `mcpbridge.tool` and `mcpbridge.capability` carry the name the caller asked for when it
+  matched a registration, and the single bucket `(unknown)` when it matched nothing — so a typo
+  loop or a port scanner mints one series in total, not one per attempt, and those values are
+  bounded by what apps registered. The verbatim unknown name is not lost: it stays on the
+  `mcpbridge.mcp.tool_call` span and in `ToolCatalog`'s WARNING, where an unbounded string costs
+  nothing, so "which tool name do clients keep getting wrong" is still answerable. (Pinned by
+  `McpDiagnosticsTests` and `DiagnosticsTests`, which assert the bucket on both streams, the
+  verbatim name on the span and in the log, and the real name on every other verdict.)
+  `mcpbridge.agent` is the remaining open value: it carries the bridge-assigned agent name, whose
+  charset and length are bounded by `AgentNames.Sanitize` but whose *value set* is not, so an
+  agent reconnecting under fresh names mints fresh series. (`requests.rejected` is deliberately
+  NOT tagged by agent for exactly this reason — it is the instrument an abusive client drives
+  hardest, so its offender goes to the log instead.) Unbounded values are not an OOM, thanks to
+  the SDK's per-stream limit — they are worse to diagnose: once the budget is burned, genuine
+  series fold into `otel.metric.overflow` and the instrument quietly stops answering its
+  question, `peer.answer.duration` included. **The deployment's backstop**:
+  `Telemetry:MetricCardinalityLimit` states the budget as a `MetricStreamConfiguration` view over
+  exactly the seven streams tagged by a name (`resolution.count`, the two `mcp.tool.*`, and the
+  four FDC3 streams tagged by agent) and over no others, each named by a constant on the type that
+  owns the instrument. It defaults to the SDK's own 2000; what it buys is a budget an operator
+  chose, per stream, raisable for the streams that need it — on the tool streams, for a
+  deployment with more registrations than its collector affords. Pinned by
+  `TelemetryControlsTests`, which registers six distinct tools, calls them under a limit of two
+  and asserts the fold, then asserts the default holds all six.
 - **Production:** run a collector and set `Telemetry:Otlp=true` (leave `OtlpEndpoint` unset to
   honour the standard `OTEL_EXPORTER_OTLP_*` environment variables), and `VITE_OTLP_TRACES_URL`
   on the browser side, so the bridge's span and the container's land in one trace. Two legs
