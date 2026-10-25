@@ -19,6 +19,20 @@ public sealed record CatalogTool
     public JsonElement? OutputSchema { get; init; }
     public ToolAnnotations? Annotations { get; init; }
     public IReadOnlyList<IconDefinition> Icons { get; init; } = [];
+
+    /// <summary>
+    /// [MCP Apps] The <c>ui://</c> resource this tool's results render through, when the tool
+    /// declared a view AND the client can render one. Null otherwise. Minted from the PRIMARY
+    /// provider's app and view, like every other merged field, so same-named tools across desks
+    /// present through the primary desk's view.
+    /// </summary>
+    public string? ViewUri { get; init; }
+
+    /// <summary>
+    /// [MCP Apps] Who may call the tool, as declared. Present only for a client that renders
+    /// views. Null means the spec default of model and app.
+    /// </summary>
+    public IReadOnlyList<string>? Visibility { get; init; }
 }
 
 public sealed record ToolCallOutcome
@@ -66,7 +80,16 @@ public sealed record ToolCallOutcome
 /// </summary>
 public interface IToolCatalog
 {
-    IReadOnlyList<CatalogTool> List();
+    /// <summary>
+    /// The tool surface for one client. <paramref name="clientRendersViews"/> is the neutral
+    /// form of "this client declared the MCP Apps extension with the HTML profile". It is the
+    /// one per-client difference in the listing. A client that renders views gets each tool's
+    /// view link and visibility, including app-only tools, which its host keeps from the model.
+    /// A client that does not render views gets plain tools and no app-only ones: "If host does
+    /// not support MCP Apps, tool behaves as standard tool (text-only fallback)" (apps.mdx), and
+    /// an app-only tool has no text-only form. Defaults to false, the conservative direction.
+    /// </summary>
+    IReadOnlyList<CatalogTool> List(bool clientRendersViews = false);
 
     /// <summary>
     /// Execute a tool call, surfacing interim hop narration through
@@ -96,7 +119,13 @@ public interface IToolCatalog
     /// MCP's <c>_meta</c>), so the bridge's tool-call span continues the agent's trace;
     /// default when the request carried none.
     /// </param>
-    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default);
+    /// <param name="clientRendersViews">
+    /// Whether the calling client renders views (see <see cref="List"/>). A client that does not
+    /// is refused an app-only tool, because it has no views and so every call it makes is the
+    /// model's. The model is the one caller "app" visibility rules out, and for such a client
+    /// no host is there to enforce it.
+    /// </param>
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false);
 }
 
 public sealed class ToolCatalog(
@@ -142,52 +171,82 @@ public sealed class ToolCatalog(
     // inheriting MCP's vocabulary.
     private readonly IProviderResolver _resolver = resolver;
 
-    public IReadOnlyList<CatalogTool> List()
+    public IReadOnlyList<CatalogTool> List(bool clientRendersViews = false)
     {
-        return _resolver.Groups().Select(group =>
-        {
-            var name = group.Name;
-            var providers = group.Providers;
-            var primary = group.Primary;
-            var latents = group.Latents;
-            if (providers.Count == 1 && latents.Count == 0)
-            {
-                return new CatalogTool
-                {
-                    Name = name,
-                    Title = primary.Tool.Title,
-                    Description = primary.Tool.Description,
-                    InputSchema = primary.Tool.InputSchema,
-                    OutputSchema = primary.Tool.OutputSchema,
-                    // Annotations/icons are the primary provider's — hints and branding
-                    // are properties of the capability, and a single provider owns it.
-                    Annotations = primary.Tool.Annotations,
-                    Icons = primary.Tool.Icons ?? [],
-                };
-            }
+        return _resolver.Groups()
+            .Where(group => clientRendersViews || ModelMayCall(group.Primary.Tool))
+            .Select(group => Present(Project(group), group.Primary, clientRendersViews))
+            .ToList();
+    }
 
-            var appIds = providers.Select(p => p.App.AppId).Concat(latents.Select(l => l.AppId)).ToList();
-            var described = string.Join(", ", providers
-                .Select(p => $"{p.App.AppId} ({p.App.AppTitle ?? p.App.AppId}, running)")
-                .Concat(latents.Select(l => $"{l.AppId} ({l.Title ?? l.AppId}, not running — will be launched on demand)")));
+    /// <summary>
+    /// "visibility defaults to ["model", "app"] if omitted" (apps.mdx, <i>Visibility</i>), so
+    /// only a declared list that leaves the model out makes a tool app-only.
+    /// </summary>
+    private static bool ModelMayCall(ToolDefinition tool) =>
+        tool.Visibility is not { } visibility || visibility.Contains(ToolVisibility.Model);
+
+    /// <summary>
+    /// Add the presentation fields for a client that can use them. Kept apart from
+    /// <see cref="Project"/> so the merge rules stay one function and the per-client decision is
+    /// visibly a single, separate step.
+    /// </summary>
+    private static CatalogTool Present(CatalogTool tool, LiveProvider primary, bool clientRendersViews) =>
+        clientRendersViews
+            ? tool with
+            {
+                ViewUri = primary.Tool.View is { } view ? McpAppsProtocol.ViewUri(primary.App.AppId, view) : null,
+                Visibility = primary.Tool.Visibility,
+            }
+            : tool;
+
+    /// <summary>
+    /// One capability name as one MCP tool, the same for every client: a single provider's tool
+    /// as registered, or several providers merged behind a <c>targetAppId</c> argument.
+    /// </summary>
+    private static CatalogTool Project(ProviderGroup group)
+    {
+        var name = group.Name;
+        var providers = group.Providers;
+        var primary = group.Primary;
+        var latents = group.Latents;
+        if (providers.Count == 1 && latents.Count == 0)
+        {
             return new CatalogTool
             {
                 Name = name,
                 Title = primary.Tool.Title,
-                Description =
-                    $"{primary.Tool.Description}\n\nMultiple apps can handle this tool: {described}. " +
-                    $"Pass '{TargetAppIdArg}' to choose which app handles the call.",
-                InputSchema = InjectTargetAppId(primary.Tool.InputSchema, appIds),
+                Description = primary.Tool.Description,
+                InputSchema = primary.Tool.InputSchema,
                 OutputSchema = primary.Tool.OutputSchema,
+                // Annotations/icons are the primary provider's — hints and branding
+                // are properties of the capability, and a single provider owns it.
                 Annotations = primary.Tool.Annotations,
-                // Branding follows the capability, so the merged tool carries every
-                // desk's icons — live providers AND launchable latents. That is the
-                // point of pushing app-registry icons into the LaunchDirectory: a
-                // launchable desk's monogram appears on the shared tool before its
-                // window ever opens.
-                Icons = MergeIcons(group),
+                Icons = primary.Tool.Icons ?? [],
             };
-        }).ToList();
+        }
+
+        var appIds = providers.Select(p => p.App.AppId).Concat(latents.Select(l => l.AppId)).ToList();
+        var described = string.Join(", ", providers
+            .Select(p => $"{p.App.AppId} ({p.App.AppTitle ?? p.App.AppId}, running)")
+            .Concat(latents.Select(l => $"{l.AppId} ({l.Title ?? l.AppId}, not running — will be launched on demand)")));
+        return new CatalogTool
+        {
+            Name = name,
+            Title = primary.Tool.Title,
+            Description =
+                $"{primary.Tool.Description}\n\nMultiple apps can handle this tool: {described}. " +
+                $"Pass '{TargetAppIdArg}' to choose which app handles the call.",
+            InputSchema = InjectTargetAppId(primary.Tool.InputSchema, appIds),
+            OutputSchema = primary.Tool.OutputSchema,
+            Annotations = primary.Tool.Annotations,
+            // Branding follows the capability, so the merged tool carries every
+            // desk's icons — live providers AND launchable latents. That is the
+            // point of pushing app-registry icons into the LaunchDirectory: a
+            // launchable desk's monogram appears on the shared tool before its
+            // window ever opens.
+            Icons = MergeIcons(group),
+        };
     }
 
     /// <summary>
@@ -195,7 +254,7 @@ public sealed class ToolCatalog(
     /// its several exits — <see cref="ToolCallOutcome.IsError"/> already carries the verdict, so
     /// there is exactly one place that needs to read it.
     /// </summary>
-    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default)
+    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false)
     {
         // ActivityKind.Server, parented to the caller's context when it sent one: from the
         // agent's point of view the bridge is the server that took its request, and its trace
@@ -208,7 +267,7 @@ public sealed class ToolCatalog(
         var unknownTool = false;
         try
         {
-            var result = await CallCoreAsync(name, arguments, progress, gate, ct, taskAugmented).ConfigureAwait(false);
+            var result = await CallCoreAsync(name, arguments, progress, gate, ct, taskAugmented, clientRendersViews).ConfigureAwait(false);
             outcome = result.IsError ? DiagnosticOutcomes.Error : DiagnosticOutcomes.Ok;
             unknownTool = result.UnknownTool;
             activity?.SetTag(DiagnosticTags.TargetAppId, result.AnsweredBy);
@@ -235,7 +294,7 @@ public sealed class ToolCatalog(
         }
     }
 
-    private async Task<ToolCallOutcome> CallCoreAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented)
+    private async Task<ToolCallOutcome> CallCoreAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented, bool clientRendersViews)
     {
         // targetAppId is MCP's way of naming a target — an injected argument rather than a
         // field of the call — so it is peeled off here and the remainder handed to the
@@ -253,6 +312,21 @@ public sealed class ToolCatalog(
                 }
                 args[key] = JsonNode.Parse(value.GetRawText());
             }
+        }
+
+        // An app-only tool is decided BEFORE resolution for a client that cannot render views.
+        // Resolution can stop at an ambiguity, and handling that asks the user which desk should
+        // answer, or tells the model to retry with targetAppId. For a tool this client was never
+        // shown, either one reveals it and asks a question whose only right answer is "neither".
+        // The rule here is the group's: refuse when no live provider lets the model call it. A
+        // group where only SOME providers are app-only gets past this check, and the resolved
+        // provider is judged after resolution below. A refused call never reaches the resolver, so
+        // it records no resolution verdict, which is correct: nothing was asked to resolve.
+        if (!clientRendersViews
+            && _resolver.Groups().FirstOrDefault(g => g.Name == name) is { } group
+            && !group.Providers.Any(p => ModelMayCall(p.Tool)))
+        {
+            return AppOnlyRefusal(name, answeredBy: null);
         }
 
         var resolution = _resolver.Resolve(name, args, targetAppId);
@@ -302,6 +376,15 @@ public sealed class ToolCatalog(
                     $"arguments failed the tool's registered schema: {v.Detail}"),
                 _ => UnknownToolError(name),
             };
+        }
+
+        // Visibility is judged again on the RESOLVED provider's declaration, not the listed
+        // primary's: the desk that would run the call is the one whose rule applies. This catches
+        // the mixed group the pre-resolution check lets through. It runs before any launch-consent
+        // dialog or dispatch, so a refused call costs the user nothing and the desk never sees it.
+        if (!clientRendersViews && !ModelMayCall(resolved.Tool))
+        {
+            return AppOnlyRefusal(name, answeredBy: resolved.Invocation.TargetAppId);
         }
 
         var invocation = resolved.Invocation;
@@ -532,6 +615,13 @@ public sealed class ToolCatalog(
         log.LogWarning("tools/call named {Tool}, which no app registers", name);
         return Error($"unknown tool '{name}' — it may have been unregistered (app closed?)") with { UnknownTool = true };
     }
+
+    /// <summary>One wording for both places an app-only tool is refused, so the two cannot drift.</summary>
+    private static ToolCallOutcome AppOnlyRefusal(string name, string? answeredBy) =>
+        Error(
+            $"'{name}' is callable only from an MCP Apps view (visibility: app), and this client " +
+            $"did not declare that it renders views ({McpAppsProtocol.ExtensionId}).")
+            with { AnsweredBy = answeredBy };
 
     private static ToolCallOutcome Error(string message) => new()
     {

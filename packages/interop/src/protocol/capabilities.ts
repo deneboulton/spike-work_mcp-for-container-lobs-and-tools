@@ -159,6 +159,22 @@ export const ToolBindingSchema = z.discriminatedUnion('type', [
 ]);
 export type ToolBinding = z.infer<typeof ToolBindingSchema>;
 
+/**
+ * WHO may call a tool. These are the two members of MCP Apps' `McpUiToolMeta.visibility`: *"model":
+ * Tool visible to and callable by the agent* and *"app": Tool callable by the app from this
+ * server only* (`spec/mcp-apps/v2.0.3/specification/2026-01-26/apps.mdx`, *Resource Discovery*).
+ * Mirrors `ToolVisibility` in Capabilities.cs.
+ */
+export const TOOL_VISIBILITY = ['model', 'app'] as const;
+export type ToolVisibility = (typeof TOOL_VISIBILITY)[number];
+
+/** A non-empty list drawn from `members`, each at most once — the shape of both vocabularies below. */
+const uniqueSubsetOf = <T extends readonly [string, ...string[]]>(members: T) =>
+  z
+    .array(z.enum(members))
+    .min(1)
+    .refine((list) => new Set(list).size === list.length, { message: 'must not repeat a member' });
+
 export const ToolDefinitionSchema = z.object({
   name: z.string().regex(TOOL_NAME_PATTERN),
   title: z.string().min(1).optional(),
@@ -172,6 +188,22 @@ export const ToolDefinitionSchema = z.object({
   /** Optional branding icons, surfaced on the built Tool (SEP-973). */
   icons: z.array(IconSchema).optional(),
   binding: ToolBindingSchema,
+  /**
+   * The `name` of a view in the SAME registration through which a front end that can render one
+   * presents this tool's results. A name, not a URI, because the address is the serving
+   * protocol's: MCP mints `ui://mcp-bridge/{appId}/{name}` in its projection, and an app never writes one.
+   * The bridge refuses a tool whose view is not declared beside it.
+   */
+  view: z.string().regex(TOOL_NAME_PATTERN).optional(),
+  /**
+   * Who may call the tool. Omitted means both, which is the spec's default: *"`visibility`
+   * defaults to `["model", "app"]` if omitted"*. Independent of `view`: an app-only tool is
+   * typically a button INSIDE some view and needs no presentation of its own. The host
+   * enforces it, and the bridge withholds app-only tools from clients that cannot render views.
+   * An empty list is refused rather than read as the default, because it would describe a tool
+   * nobody may call.
+   */
+  visibility: uniqueSubsetOf(TOOL_VISIBILITY).optional(),
 });
 export type ToolDefinition = z.infer<typeof ToolDefinitionSchema>;
 
@@ -235,6 +267,81 @@ export const ResourceTemplateDefinitionSchema = z.object({
 });
 export type ResourceTemplateDefinition = z.infer<typeof ResourceTemplateDefinitionSchema>;
 
+/**
+ * The browser capabilities a view may ask for: exactly the four members of the Stable spec's
+ * `McpUiResourcePermissions`, each a Permission Policy feature. Our wire carries them as a list of
+ * names; the MCP projection writes the spec's object-of-empty-objects (`{ camera: {} }`), so a
+ * host sees the spec's shape. Advisory only: *"Apps SHOULD NOT assume permissions are granted;
+ * use JS feature detection as fallback."* Mirrors `ViewPermissions` in Capabilities.cs.
+ */
+export const VIEW_PERMISSIONS = ['camera', 'microphone', 'geolocation', 'clipboardWrite'] as const;
+export type ViewPermission = (typeof VIEW_PERMISSIONS)[number];
+
+/**
+ * The external origins a view needs, by CSP directive. Member names are the spec's own
+ * (`McpUiResourceCsp`): they are CSP concepts, not MCP ones. Omitting the whole object means
+ * none, and the host then applies the spec's restrictive default (`connect-src 'none'`).
+ */
+/** A CSP origin: any string with a non-blank character. Blank is refused, as the C# registry refuses it. */
+const CspOrigin = z.string().regex(/\S/, 'a CSP origin must not be blank');
+
+export const ViewCspSchema = z.object({
+  /** fetch/XHR/WebSocket → `connect-src`. */
+  connectDomains: z.array(CspOrigin).optional(),
+  /** scripts, images, styles, fonts, media; wildcard subdomains allowed. */
+  resourceDomains: z.array(CspOrigin).optional(),
+  /** nested iframes → `frame-src` (absent = `'none'`). */
+  frameDomains: z.array(CspOrigin).optional(),
+  /** document base URIs → `base-uri` (absent = `'self'`). */
+  baseUriDomains: z.array(CspOrigin).optional(),
+});
+export type ViewCsp = z.infer<typeof ViewCspSchema>;
+
+/**
+ * A renderable HTML view an app serves: the neutral half of MCP Apps (SEP-1865). The section
+ * comment above `ViewDefinition` in Capabilities.cs is the long-form reasoning. In short:
+ * - **Neutral:** that a capability has a presentation, served from a topic, under a stated
+ *   content policy. Any UI-rendering front end needs that.
+ * - **MCP's, added in its projection:** the `ui://` URI, `_meta.ui` and the
+ *   `text/html;profile=mcp-app` profile.
+ * - **No mime type** (the spec admits exactly one).
+ * - **No `domain`** (its format is host-specific).
+ * Reads are requests answered by the app on `readTopic` with a {@link ViewContentSchema}, the same
+ * path a resource-template read takes, so both topologies work unchanged.
+ */
+export const ViewDefinitionSchema = z.object({
+  /** Unique per registration; a path segment of the minted URI, hence the tool-name pattern. */
+  name: z.string().regex(TOOL_NAME_PATTERN),
+  title: z.string().min(1).optional(),
+  description: z.string().optional(),
+  /** Request/response topic a read dispatches to. The app answers with `{ html }`. */
+  readTopic: z.string().min(1),
+  /** Bridge-enforced deadline for one read round trip. */
+  timeoutMs: z.number().int().positive().max(120_000).optional(),
+  csp: ViewCspSchema.optional(),
+  permissions: uniqueSubsetOf(VIEW_PERMISSIONS).optional(),
+  /** Ask the host for a border and background; omitted lets the host decide. */
+  prefersBorder: z.boolean().optional(),
+});
+export type ViewDefinition = z.infer<typeof ViewDefinitionSchema>;
+
+/**
+ * What the app receives on a view's `readTopic`: the view's name. The topic is already per-view;
+ * the name lets one handler serve several views and gives a log line something to say. No
+ * `ui://` URI, because that address belongs to the MCP projection and an app keyed on it would be
+ * coupled to one front end.
+ */
+export const ViewReadRequestSchema = z.object({ name: z.string().min(1) });
+export type ViewReadRequest = z.infer<typeof ViewReadRequestSchema>;
+
+/**
+ * An app's answer to a view read: one complete HTML5 document (*"Content MUST be valid HTML5
+ * document"*). An object, not a bare string, so a second encoding (the spec also allows base64
+ * `blob`) can arrive as an optional field rather than a new shape.
+ */
+export const ViewContentSchema = z.object({ html: z.string() });
+export type ViewContent = z.infer<typeof ViewContentSchema>;
+
 export const CapabilityRegistrationSchema = z.object({
   appId: z.string().min(1),
   instanceId: z.string().min(1),
@@ -249,6 +356,12 @@ export const CapabilityRegistrationSchema = z.object({
    * kernel topology with no kernel change.
    */
   resourceTemplates: z.array(ResourceTemplateDefinitionSchema).optional(),
+  /**
+   * Renderable views (optional; absence means none). They are declared beside the tools rather
+   * than inside one, because several tools may present through one view and an app-only tool
+   * may have none.
+   */
+  views: z.array(ViewDefinitionSchema).optional(),
 });
 export type CapabilityRegistration = z.infer<typeof CapabilityRegistrationSchema>;
 

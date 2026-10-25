@@ -25,6 +25,7 @@ import {
   connectPlatform,
   templateCompletionTopic,
   templateReadTopic,
+  viewReadTopic,
   toolRequestTopic,
   type PlatformClient,
 } from '../src/index.js';
@@ -743,6 +744,87 @@ describe('PlatformClient registration', () => {
     await expect(
       bridge.bus.request(templateReadTopic('fx-trader', 'FX order'), { uri: 'fx://orders/ORD-9', variables: { orderId: 'ORD-9' } }),
     ).rejects.toMatchObject({ code: 'HANDLER_ERROR' });
+  });
+
+  it('registers a view, serves its html on the read topic, and links the tools that present through it', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    client.registerView({
+      name: 'ticket',
+      title: 'FX order ticket',
+      csp: { connectDomains: ['https://api.example.com'] },
+      permissions: ['clipboardWrite'],
+      prefersBorder: true,
+      html: () => '<!DOCTYPE html><html><body>ticket</body></html>',
+    });
+    client.registerIntentTool({
+      name: 'create-fx-order',
+      description: 'Populate the order ticket',
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+      view: 'ticket',
+    });
+    client.registerRequestTool({
+      name: 'approve-order',
+      description: 'Approve from inside the ticket',
+      input: z.object({ orderId: z.string() }),
+      visibility: ['app'],
+      handler: () => ({ approved: true }),
+    });
+    await client.whenRegistered();
+
+    // The registration carries the view with the platform-owned read topic, and each tool's
+    // presentation fields exactly as declared.
+    const reg = bridge.registrations.at(-1)!;
+    expect(reg.views).toEqual([
+      {
+        name: 'ticket',
+        title: 'FX order ticket',
+        readTopic: viewReadTopic('fx-trader', 'ticket'),
+        csp: { connectDomains: ['https://api.example.com'] },
+        permissions: ['clipboardWrite'],
+        prefersBorder: true,
+      },
+    ]);
+    expect(reg.tools.find((t) => t.name === 'create-fx-order')?.view).toBe('ticket');
+    expect(reg.tools.find((t) => t.name === 'approve-order')?.visibility).toEqual(['app']);
+
+    // The bridge reads a view as a request carrying only its neutral name; the app answers { html }.
+    const read = await bridge.bus.request(viewReadTopic('fx-trader', 'ticket'), { name: 'ticket' });
+    expect(read).toEqual({ html: '<!DOCTYPE html><html><body>ticket</body></html>' });
+
+    // Unregistering removes it from the next registration and stops answering reads.
+    client.unregisterView('ticket');
+    client.unregisterTool('create-fx-order');
+    await client.whenRegistered();
+    expect(bridge.registrations.at(-1)!.views).toBeUndefined();
+    await expect(bridge.bus.request(viewReadTopic('fx-trader', 'ticket'), { name: 'ticket' }, { timeoutMs: 100 })).rejects.toBeDefined();
+  });
+
+  it('wires nothing for a view it refuses, so a corrected retry under the same name starts clean', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+
+    expect(() => client.registerView({ name: 'ticket', permissions: ['telepathy' as never], html: () => '<!DOCTYPE html><html>first</html>' })).toThrow();
+    client.registerView({ name: 'ticket', html: () => '<!DOCTYPE html><html>second</html>' });
+    await client.whenRegistered();
+
+    // Exactly one handler answers the read, and it is the corrected one.
+    expect(await bridge.bus.request(viewReadTopic('fx-trader', 'ticket'), { name: 'ticket' })).toEqual({
+      html: '<!DOCTYPE html><html>second</html>',
+    });
+  });
+
+  it('refuses a second view under one name, since one name is one ui:// address', async () => {
+    const hub = new MemoryHub();
+    const client = await makeClient(hub);
+    client.registerView({ name: 'ticket', html: () => '<!DOCTYPE html><html></html>' });
+    expect(() => client.registerView({ name: 'ticket', html: () => '<!DOCTYPE html><html></html>' })).toThrow(/already registered/);
   });
 
   it('deregistering a resource disposes its host (producer stops)', async () => {

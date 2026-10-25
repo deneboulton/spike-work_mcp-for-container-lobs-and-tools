@@ -31,6 +31,12 @@ import {
   type ResourceDefinition,
   type ResourceLink,
   type ResourceTemplateDefinition,
+  type ToolVisibility,
+  type ViewContent,
+  type ViewCsp,
+  type ViewDefinition,
+  type ViewPermission,
+  ViewDefinitionSchema,
   type SamplingCreateMessage,
   type SamplingMessage,
   type SamplingResult,
@@ -75,6 +81,50 @@ interface ToolSpecBase<In extends z.ZodType> {
   annotations?: ToolAnnotations;
   /** Optional branding icons (SEP-973); absence = no icon. */
   icons?: Icon[];
+  /**
+   * The `name` of a view this app registers with {@link PlatformClient.registerView}, through
+   * which a front end that can render views (an MCP Apps host) presents this tool's results.
+   * Omit for a plain-data tool, which every front end can show. The bridge refuses a tool whose
+   * view this app did not register, and the refusal shows in the registration ack.
+   */
+  view?: string;
+  /**
+   * Who may call the tool: `'model'` (the agent) and/or `'app'` (an MCP Apps view). Omitted means
+   * both, which is MCP Apps' default. `['app']` makes an iframe-only action, for example the
+   * approve button inside a ticket view. A host keeps such a tool from its model, and the bridge
+   * withholds it entirely from clients that cannot render views. Note what "app" does NOT mean:
+   * the spec scopes it to "the same server connection", and the bridge is one server for every
+   * desk, so another desk's view could call it too. If that matters, check in the handler. Every
+   * call still passes the same input validation as everyone else's.
+   */
+  visibility?: ToolVisibility[];
+}
+
+/**
+ * A renderable HTML view (MCP Apps, SEP-1865): one complete HTML5 document this app serves on
+ * request, which a UI-capable front end shows in place of a tool's plain result. Register it once
+ * and point tools at it with `view: name`. The bridge mints its address (`ui://mcp-bridge/{appId}/{name}` for
+ * MCP) and reads the HTML from this app live on every read. Nothing is cached bridge-side, so the
+ * document can reflect current state.
+ */
+export interface ViewSpec {
+  /** Unique within this app; becomes the last segment of its URI, so it obeys the tool-name pattern. */
+  name: string;
+  title?: string;
+  description?: string;
+  /**
+   * External origins the view needs, by CSP directive. Omit for none: the host then applies the
+   * spec's restrictive default, which allows no network connections at all.
+   */
+  csp?: ViewCsp;
+  /** Browser capabilities requested. Advisory: feature-detect in the page, because a host MAY refuse. */
+  permissions?: ViewPermission[];
+  /** Ask the host for a border and background; omit to let it decide. */
+  prefersBorder?: boolean;
+  /** Bridge-enforced deadline for one read. */
+  timeoutMs?: number;
+  /** The document. Must be valid HTML5. Called on every read. */
+  html: () => Promise<string> | string;
 }
 
 /**
@@ -241,6 +291,14 @@ function assertIconsSafe(icons: Icon[] | undefined, label: string): void {
   }
 }
 
+/** A tool spec's presentation fields, copied onto the wire only when declared (absence carries meaning). */
+function presentationOf(spec: { view?: string; visibility?: ToolVisibility[] }): Pick<ToolDefinition, 'view' | 'visibility'> {
+  return {
+    ...(spec.view !== undefined ? { view: spec.view } : {}),
+    ...(spec.visibility !== undefined ? { visibility: spec.visibility } : {}),
+  };
+}
+
 /**
  * Build a tool result that carries MCP resource_link content blocks alongside the
  * structured result. Return this from an intent listener or request-tool handler when
@@ -337,6 +395,13 @@ export interface PlatformClient {
    * this app over the standard invocation path.
    */
   registerResourceTemplate<T extends string>(spec: ResourceTemplateSpec<T>): void;
+  /**
+   * Register a renderable HTML view (MCP Apps). Its reads are served live by this app over the
+   * standard invocation path; tools present through it by naming it in `view`.
+   */
+  registerView(spec: ViewSpec): void;
+  /** Ad-hoc deregistration of a view. Tools still naming it are refused by the bridge until they change. */
+  unregisterView(name: string): void;
 
   /**
    * Ad-hoc deregistration: removes the tool from the capability set and re-syncs.
@@ -391,6 +456,11 @@ export function templateReadTopic(appId: string, templateName: string): string {
   return `platform/templates/${appId}/${templateName}/read`;
 }
 
+/** Topic an app answers a view read on (request/response, answered with `{ html }`). */
+export function viewReadTopic(appId: string, viewName: string): string {
+  return `platform/views/${appId}/${viewName}/read`;
+}
+
 /** Topic an app answers `completion/complete` for one template variable on. */
 export function templateCompletionTopic(appId: string, templateName: string, variable: string): string {
   return `platform/templates/${appId}/${templateName}/complete/${variable}`;
@@ -420,6 +490,8 @@ class PlatformClientImpl implements PlatformClient {
   private readonly tools = new Map<string, ToolDefinition>();
   private readonly resources = new Map<string, ResourceDefinition>();
   private readonly resourceTemplates = new Map<string, ResourceTemplateDefinition>();
+  private readonly views = new Map<string, ViewDefinition>();
+  private readonly viewDisposers = new Map<string, Unsubscribe>();
   /** Keyed so ad-hoc deregistration can unwind exactly one capability's wiring. */
   private readonly toolDisposers = new Map<string, Unsubscribe>();
   private readonly resourceHandles = new Map<string, ResourceHostHandle<never>>();
@@ -614,6 +686,7 @@ class PlatformClientImpl implements PlatformClient {
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
       ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
+      ...presentationOf(spec),
       binding: {
         type: 'intent',
         intent: spec.intent,
@@ -729,6 +802,7 @@ class PlatformClientImpl implements PlatformClient {
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.annotations !== undefined ? { annotations: spec.annotations } : {}),
       ...(spec.icons !== undefined ? { icons: spec.icons } : {}),
+      ...presentationOf(spec),
       binding: { type: 'request', topic },
     });
     // Serve the handler behind local validation: bad payloads never reach app code.
@@ -819,6 +893,46 @@ class PlatformClientImpl implements PlatformClient {
     if (plane) this.resourcePlanes.set(spec.uri, plane as NativeResourcePlane<never>);
     this.markDirty();
     return composed;
+  }
+
+  registerView(spec: ViewSpec): void {
+    this.assertOpen();
+    if (this.views.has(spec.name)) {
+      throw new PlatformError(ErrorCodes.ValidationFailed, `view already registered: ${spec.name}`);
+    }
+    const readTopic = viewReadTopic(this.appId, spec.name);
+    // Parse rather than assemble: the wire schema is the single statement of what a view may say
+    // (the name pattern, the four permissions, no repeats), so a bad spec fails HERE with a
+    // field-level message instead of reaching the bridge and coming back as a refused tool. It
+    // is parsed BEFORE anything is wired, so a refused spec leaves no handler behind and a
+    // corrected retry under the same name starts clean.
+    const def = ViewDefinitionSchema.parse({
+      name: spec.name,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      ...(spec.description !== undefined ? { description: spec.description } : {}),
+      readTopic,
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+      ...(spec.csp !== undefined ? { csp: spec.csp } : {}),
+      ...(spec.permissions !== undefined ? { permissions: spec.permissions } : {}),
+      ...(spec.prefersBorder !== undefined ? { prefersBorder: spec.prefersBorder } : {}),
+    });
+    // Served exactly like a template read: a request handler the bridge dispatches to through the
+    // ordinary invocation path, so it works in both topologies and the bridge never holds the HTML.
+    this.viewDisposers.set(
+      spec.name,
+      this.interop.bus.handleRequests(readTopic, async (): Promise<ViewContent> => ({ html: await spec.html() })),
+    );
+    this.views.set(spec.name, def);
+    this.markDirty();
+  }
+
+  unregisterView(name: string): void {
+    this.assertOpen();
+    if (!this.views.delete(name)) return;
+    this.viewDisposers.get(name)?.();
+    this.viewDisposers.delete(name);
+    this.log.info('view deregistered', { name });
+    this.markDirty();
   }
 
   registerResourceTemplate<T extends string>(spec: ResourceTemplateSpec<T>): void {
@@ -946,6 +1060,8 @@ class PlatformClientImpl implements PlatformClient {
     this.resourcePlanes.clear();
     for (const off of this.toolDisposers.values()) off();
     this.toolDisposers.clear();
+    for (const off of this.viewDisposers.values()) off();
+    this.viewDisposers.clear();
     this.nativeIntentWirings.clear();
     for (const off of this.disposers.splice(0)) off();
     // Polite best-effort goodbye so the bridge drops us before the TTL sweep.
@@ -1039,6 +1155,7 @@ class PlatformClientImpl implements PlatformClient {
       resources: [...this.resources.values()],
       // Optional on the wire: omit when empty so today's registrations are byte-unchanged.
       ...(this.resourceTemplates.size > 0 ? { resourceTemplates: [...this.resourceTemplates.values()] } : {}),
+      ...(this.views.size > 0 ? { views: [...this.views.values()] } : {}),
     };
     const message: RegisterCapabilities = { type: 'capabilities.register', registration };
     const raw = await this.interop.bus.request(Topics.control, message, {
