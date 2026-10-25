@@ -98,7 +98,13 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   interface in `Platform.Core` with the implementation above it (`ISamplingBroker`
   and `IInteractionGate` are that pattern). Never add the reverse reference.
 - **Educational comments**: justify design reasoning, teach the pattern; never
-  narrate the next line.
+  narrate the next line. **The bar is "rebuildable elsewhere"** (Dene, 2026-10-25): the
+  production libraries are a reference implementation, so a reader who comes back to one file
+  with no other context should be able to re-implement the same behaviour in another codebase
+  from its comments — what the spec requires (quoted, with its `spec/` path), what the design
+  chose where the spec left room, the alternatives rejected and why, and the edge that would
+  bite a reimplementation. Applies to `Platform.Core`, `Mcp.Core`, `Mcp.Server`, `Fdc3.Core`,
+  `Fdc3.Server` and the app SDK packages; demo apps need only ordinary comments.
 - **Docs ship with the feature**: FLOWS.md diagram + README worked example +
   ARCHITECTURE.md decision note land in the same commit. The audience docs
   (`docs/APP-TEAMS.md`, `docs/USING-WITH-CLAUDE.md`, `docs/SPEC-COVERAGE.md`)

@@ -22,8 +22,8 @@ Read in this order:
 
 **The work that is ready to be picked up** is in
 [Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09): one
-self-contained brief still open — **Brief 2, MCP Apps (`ui://`)**, whose step 0 is vendoring the
-extension's spec. The other two are done and their entries are now the record of the decisions:
+self-contained brief still open — **Brief 2, MCP Apps (`ui://`)**. Its step 0 (vendoring the
+extension's spec) is done, and the decisions that vendoring forced are recorded at its head. The other two are done and their entries are now the record of the decisions:
 Brief 1, trace context on our own envelope (both phases merged in PR #68 on 2026-09-10,
 `97f3c43`, live-verified, with two small follow-ons under
 [Smaller than a brief](#smaller-than-a-brief-open-2026-09-11)), and Brief 3, bounding the metric
@@ -2010,6 +2010,36 @@ zero warnings.
 
 ### Brief 2 — MCP Apps (`ui://` embedded UI)
 
+**Decisions added 2026-10-25, after vendoring — these supersede the bullets they name below.**
+
+- [x] **Step 0 done.** `spec/mcp-apps/v2.0.3/` (ext-apps tag `v2.0.3`, commit `82221c0`): the
+  Stable spec `specification/2026-01-26/apps.mdx` (SEP-1865) is the revision implemented against;
+  `specification/draft/apps.mdx` is vendored beside it for diffing; `src/spec.types.ts` is the
+  TypeScript source of truth and `src/generated/schema.json` its JSON Schema. 5 files, all blob
+  SHAs verified.
+- **Both eras, not `[MCP 2026-07-28]`** (Dene). The Stable spec negotiates the extension in
+  `initialize` — its own example sends `"protocolVersion": "2024-11-05"` with
+  `capabilities.extensions["io.modelcontextprotocol/ui"]` (apps.mdx, *Client\<\>Server Capability
+  Negotiation*) — so a session-era host is a real MCP Apps host. The surface is gated on the
+  CLIENT having declared the extension, read from the session's capabilities for 2025-11-25 and
+  from the request's `_meta` client capabilities for 2026-07-28 (the `DeclaresTasksExtension`
+  pattern). SPEC-COVERAGE's Era column says "both".
+- **`visibility` is in scope now** (Dene). *"`"app"`: Tool is callable by the app from the same
+  server connection only"* and *"Host MUST NOT include tools in the agent's tool list when their
+  visibility does not include `"model"`"* (apps.mdx, *Visibility*). It rides the tool's link to
+  its view on the neutral wire. Enforcement is the HOST's; what the bridge owes is the
+  degradation: a client that did not declare the extension gets no `_meta.ui`, no `ui://`
+  resource, and **no app-only tool** — otherwise a host that cannot render the view would hand
+  an iframe-only action to the model.
+- **No `ModelContextProtocol.Extensions.Apps` dependency.** Both 2.2.0 and 2.3.0 serialize the
+  resource CSP's base-URI list as `baseUris` and permissions as `allow: string[]`; the Stable spec
+  and `spec.types.ts` say `baseUriDomains` and an object of `{ camera?: {}, microphone?: {},
+  geolocation?: {}, clipboardWrite?: {} }`. Shipping the package's types would put a
+  non-conformant shape on the wire, so `McpSurfaceMap` writes `_meta.ui` itself from the vendored
+  spec. Revisit when a package version matches; the decision and the evidence belong in
+  ARCHITECTURE.md with the feature.
+
+
 **Step 0, and it is a real blocker: vendor the spec.** `spec/mcp/2026-07-28/docs/extensions/apps/`
 has the overview and the getting-started guide, and both defer the actual protocol to
 `apps.extensions.modelcontextprotocol.io` / the `modelcontextprotocol/ext-apps` repository. The
@@ -2029,11 +2059,11 @@ registration wire**, exactly as tools, resources and templates do:
   MCP-motivated field belongs on the neutral wire when the *registration wire* carries it.
 - `Mcp.Core` mints the `ui://` URI and projects `_meta.ui.resourceUri` on the tool — the `ui://`
   namespace is MCP's, so it is created in the MCP projection and never on the neutral wire.
-- `Mcp.Server` maps to the SDK in `McpSurfaceMap` only. `ModelContextProtocol.Extensions.Apps`
-  **2.2.0** exists on nuget, the same version line as the two packages already pinned.
+- `Mcp.Server` maps to the SDK in `McpSurfaceMap` only. *(Superseded: no Apps package — see the
+  2026-10-25 decisions above.)*
 - The desks supply the HTML. The bridge never holds app content — same as every other resource.
-- Label it `[MCP 2026-07-28]`: the extension is modern-era only, so `docs/SPEC-COVERAGE.md` gains
-  an Era row.
+- ~~Label it `[MCP 2026-07-28]`~~ *(superseded: both eras — see above)*; `docs/SPEC-COVERAGE.md`
+  still gains an Era row, reading "both".
 
 **Two things to know before promising a demo.**
 
