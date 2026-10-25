@@ -1,0 +1,36 @@
+{
+  "spec": "MCP Apps extension (SEP-1865, io.modelcontextprotocol/ui)",
+  "revision": "2026-01-26",
+  "source": "https://github.com/modelcontextprotocol/ext-apps",
+  "tag": "v2.0.3",
+  "commit": "82221c0c8ce7661efa6771c9d461511b1650495f",
+  "retrieved": "2026-10-25",
+  "note": "Verbatim copies from the ext-apps repository at tag v2.0.3. specification/2026-01-26/apps.mdx is the Stable revision and the one implemented against; specification/draft/apps.mdx is the in-progress revision, vendored so a diff between the two is the review of what is still moving. src/spec.types.ts is the TypeScript source of truth (its LATEST_PROTOCOL_VERSION is 2026-01-26) and src/generated/schema.json the JSON Schema generated from it. LICENSE is the repository's licence notice. The SDK, examples, docs site and generated zod schemas are deliberately not vendored (implementation, not specification). Every file verified byte-for-byte against its git blob SHA at vendoring time.",
+  "files": [
+    {
+      "path": "LICENSE",
+      "size": 12227,
+      "sha": "4a93985763241755401a10678395303de4e720ba"
+    },
+    {
+      "path": "specification/2026-01-26/apps.mdx",
+      "size": 59181,
+      "sha": "43fef209d449c5456808ec82da8fb012c3b9b678"
+    },
+    {
+      "path": "specification/draft/apps.mdx",
+      "size": 90146,
+      "sha": "f2523f25e81d064da0845b3152b67c0b14234252"
+    },
+    {
+      "path": "src/generated/schema.json",
+      "size": 221363,
+      "sha": "246ed7d9b09b04af053e1c59c2e2d37484decaf6"
+    },
+    {
+      "path": "src/spec.types.ts",
+      "size": 29430,
+      "sha": "0c45396378b0e4ae5911563ec048e95906a04c1e"
+    }
+  ]
+}

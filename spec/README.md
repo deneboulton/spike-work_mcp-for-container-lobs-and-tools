@@ -18,6 +18,7 @@ would have become code.
 | FDC3 | `v2.2.3` | 2026-07-26 | [finos/FDC3@v2.2.3](https://github.com/finos/FDC3/tree/v2.2.3) |
 | MCP | `2025-11-25` | 2026-07-28 | [modelcontextprotocol@c4c367f](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/c4c367f9f58296a7053f5c78a52fd02bfbb56a49) |
 | MCP | `2026-07-28` (tag) | 2026-09-06 | [modelcontextprotocol@5f5440b](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/5f5440bb26a62e2cf3440b92da5a667efa03b267) |
+| MCP Apps (`io.modelcontextprotocol/ui`) | `2026-01-26` (Stable), at `v2.0.3` | 2026-10-25 | [ext-apps@82221c0](https://github.com/modelcontextprotocol/ext-apps/tree/82221c0c8ce7661efa6771c9d461511b1650495f) |
 
 Two MCP revisions are vendored because a migration is in progress: **2025-11-25 is the one
 implemented** (docs/SPEC-COVERAGE.md is the anchor) and **2026-07-28 is the current, final
@@ -26,10 +27,10 @@ migration review.
 
 Each version directory carries a `MANIFEST.json` recording every file with its size and **git
 blob SHA**; every file was verified byte-for-byte against those SHAs at vendoring time (274 FDC3
-files, 27 + 44 MCP files). Re-verify at any time:
+files, 27 + 44 MCP files, 5 MCP Apps files). Re-verify at any time:
 
 ```bash
-# swap the root for spec/mcp/2025-11-25 or spec/mcp/2026-07-28 to check the others
+# swap the root for spec/mcp/2025-11-25, spec/mcp/2026-07-28 or spec/mcp-apps/v2.0.3 to check the others
 node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const root='spec/fdc3/v2.2.3';const m=JSON.parse(fs.readFileSync(p.join(root,'MANIFEST.json'),'utf8'));let bad=0;for(const f of m.files){const b=fs.readFileSync(p.join(root,f.path));const h=cp.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');if(h!==f.sha){bad++;console.log('MISMATCH',f.path)}}console.log('checked',m.files.length,'mismatches:',bad)"
 ```
 
@@ -69,6 +70,15 @@ node -e "const fs=require('fs'),cp=require('crypto'),p=require('path');const roo
   (`apps/`, `io.modelcontextprotocol/ui`), plus the client support matrix. The per-type
   JSON examples under upstream `schema/2026-07-28/examples/` are deliberately not vendored
   (illustrative, not normative).
+- **`mcp-apps/v2.0.3/`** — the MCP Apps protocol itself, which the extension pages above only
+  introduce and defer to. `specification/2026-01-26/apps.mdx` (SEP-1865, Stable) is the normative
+  prose: the `ui://` resource, `_meta.ui` on a tool, the `text/html;profile=mcp-app` mime type, CSP
+  and permissions, and the iframe↔host JSON-RPC dialect. `src/spec.types.ts` is the TypeScript
+  source of truth (`LATEST_PROTOCOL_VERSION = "2026-01-26"`) and `src/generated/schema.json`
+  the JSON Schema generated from it. `specification/draft/apps.mdx` is the revision still moving —
+  diff it against the Stable one before relying on anything that is only in the draft. Vendored
+  under its repository tag rather than inside `mcp/2026-07-28/`, because the extension versions
+  independently of the core protocol and a vendored directory is never mutated.
 
 ## The rule
 
