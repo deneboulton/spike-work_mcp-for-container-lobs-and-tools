@@ -20,20 +20,66 @@ Read in this order:
    not own, and where its gaps are. Written to be trusted, so it is also the file most likely to
    need updating when you change a boundary.
 
-**The work that is ready to be picked up.** All three briefs in
+**All three briefs** in
 [Ready to hand to a Fable agent](#ready-to-hand-to-a-fable-agent-written-2026-09-09) are
 implemented, and each entry is now the record of its decisions:
 - **Brief 1**, trace context on our own envelope (PR #68).
 - **Brief 3**, bounding the metric tag value (PR #70).
-- **Brief 2**, MCP Apps.
+- **Brief 2**, MCP Apps (PR #74).
 
-What is left of Brief 2 is the orchestrator's live demonstration on a rendering host, plus
-a desk or gallery view for that host to render. Brief 1's two small follow-ons are under
-[Smaller than a brief](#smaller-than-a-brief-open-2026-09-11).
+### Next up (ranked, 2026-10-26)
 
-After that, what remains is not ready to brief: Stage 6 Phase 3 (stateless-only) waits on the
-client population, the Stage 4+ candidates and the ARCHITECTURE design-feedback queue wait on a
-decision.
+The single list of what to do next. It is ranked library-first, per the ranking rule in
+CLAUDE.md. Tick an item here in the same commit that does the work, and move its detail into
+the section it belongs to.
+
+**Ready now: library and repo hygiene, no decision needed**
+
+1. [ ] **Registry: a JSON `null` in a required member is refused per item, not thrown.**
+   `CapabilityRegistry.ValidateTool` calls `ToolNamePattern().IsMatch(tool.Name)`, and a tool
+   whose `"name"` arrives as `null` makes that throw. The exception fails the whole
+   registration instead of refusing one tool in the ack. A `null` `binding` would throw in the
+   same way. Resources and templates have the same exposure on their required members. Views
+   were hardened in PR #74 (`ViewRegistrationTests.A_view_whose_name_arrives_as_json_null…`), so
+   that is the pattern to copy. Test-first, one case per required member, in
+   `CapabilityRegistryTests`.
+2. [ ] **`.gitattributes`: put `spec/** -text` after `* text=auto eol=lf`.** In gitattributes the
+   later matching line wins, so today `git check-attr -a spec/…` reports `text: auto` and the
+   rule protecting vendored bytes does nothing. No vendored file has CRLF line endings yet, so
+   nothing has broken. Verify with `git check-attr` (expect `text: unset`), the MANIFEST
+   SHA-verify one-liner in `spec/README.md` for every `spec/*/*/MANIFEST.json`, and
+   `git add --renormalize spec`, which should show no changes.
+3. [ ] **A kernel-topology test for view reads.** `McpAppsTests` run app-direct only. A view
+   read takes the same `KernelIngressDispatcher` path as a template read, but nothing pins that
+   for views. One assembled-host case under `--Bridge:Topology=kernel` with a fake kernel seat,
+   or a `ViewCatalog` unit test over `KernelIngressDispatcher`, closes it.
+4. [ ] **Dependency refresh, recurring.** Check `dotnet list dotnet/Platform.slnx package
+   --outdated` and `npm outdated` at the start of each working session, and follow the
+   stay-current rule and its recipe in CLAUDE.md.
+
+**Needs you (Dene)**
+
+5. [ ] **Demonstrate MCP Apps on a rendering host** (orchestrator's half of Brief 2). Use Claude
+   Desktop, claude.ai or MCPJam; Claude Code is not one. It needs a machine with that host and
+   the bridge reachable. Until then the docs say "implemented, not demonstrated".
+6. [ ] **Decide how app handlers receive trace context.** Either extend `meta`, or add a third
+   handler argument. It is an app-facing contract change, so it is the app SDK's call. Once
+   decided, it is a small change with one vitest in `packages/platform` (detail under
+   [Smaller than a brief](#smaller-than-a-brief-open-2026-09-11)).
+7. [ ] **Point the browser OTLP export at a real collector** (OTel Collector or Jaeger on
+   `:4318`). Check that one trace holds the bridge's and the container's spans. This is a live
+   check, and the day a collector is available is the day to run it.
+
+**Demo, ranked below library work**
+
+8. [ ] **Something for an MCP Apps host to render.** A gallery rung 10, plus the fx-trader ticket
+   as a view with its approve button still on the desk (the demo-policy note in Brief 2).
+
+**Waiting on outside events or a decision**
+
+9. Stage 6 Phase 3 (stateless-only) waits on the client population. The Stage 4+ candidates
+   (the wider OpenFin feature mapping) and the ARCHITECTURE design-feedback queue wait on a
+   decision.
 
 Gates before any commit: `dotnet test dotnet` and `npm test`. Build gotchas — a running bridge
 locks DLLs, and a zero-byte `rpswa.dswa.cache.json` breaks every later build — are in `CLAUDE.md`.
