@@ -54,7 +54,7 @@ flowchart LR
     R -- "intent.raise<br/>platform/intents/*" --> T & S
     R -. "launch when not running" .-> S
     K & R -. fetch .-> REG
-    T & S <-- "channel data plane (direct, never via kernel)<br/>platform/channels/*" --> B
+    T & S <-- "channel data, bus plane (direct)<br/>platform/channels/*" --> B
 ```
 
 Key invariant in both: **apps only ever speak the platform API** — same topics, same
@@ -221,8 +221,9 @@ sequenceDiagram
     Note over K: handleFiredIntent → setIntentTarget({uuid: appId, name: appId})<br/>no resolver UI — programmatic
     K->>App: fired intent delivered to the app's addIntentListener
     Note over App: SAME validate-then-run handler as the bus path
-    App-->>K: IntentResolution
-    K-->>R: getResult() → structured result
+    K-->>R: IntentResolution {source: fx-sales} (handleFiredIntent's return)
+    App-->>R: handler result, IAB publish on the raise's result topic (not via the broker)
+    Note over R: getResult() resolves from that topic
     Note over R: normalise result / faults through PlatformError (deadline-raced)
     R-->>K: response [bus]
     K-->>B: response [bus]
@@ -240,8 +241,12 @@ bus ingress gate is, now container-native.
 
 What to notice: the app's producer runs the SAME `start`/stop contract as bus mode, but
 its demand edge is the container's own **PrivateChannel lifecycle** — `onAddContextListener`
-is the 0→1, `onUnsubscribe`/`onDisconnect` the →0. The **router** is the native consumer
-(the data plane stays off the kernel window): it watches the bridge-authored bus
+is the 0→1, `onUnsubscribe`/`onDisconnect` the →0. Every datum crosses the kernel window: the
+interop broker there (the runtime's `InteropBroker`, which `KernelInteropBroker` extends) runs
+each PrivateChannel's provider, and a broadcast is a dispatch to it. The handover's result does
+not: the PrivateChannel's id reaches the router the way every intent result does, published by
+the app on the raise's own IAB result topic. The kernel's own code never handles a datum. The
+**router** is the native consumer: it watches the bridge-authored bus
 `channel.listeners` count — the bridge stays the only MCP-side subscriber authority — and
 translates it into one PC per channel, republishing the PC's data back onto the bus
 channel, so the bridge's cache and `notifications/resources/updated` are untouched and the
@@ -255,27 +260,33 @@ sequenceDiagram
     participant MCP as MCP client
     participant B as Bridge (.NET)
     participant R as Router (NativeResourceBridge)
-    participant K as Kernel (broker + registry)
-    participant App as gallery (PC provider)
+    participant K as Kernel window (broker, registry, PrivateChannelProvider)
+    participant App as gallery (PC creator)
 
     MCP->>B: resources/subscribe gallery://ticks
     Note over B: MCP subscriber count 0→1
     B-->>R: channel.listeners {count: 1} [bus]
     R->>K: fdc3.raiseIntent(platform.GetResourceStream:gallery.ticks,<br/>{type: platform.resource.request}) — UNTARGETED
     Note over K: handleFiredIntent: registry.ownerOfResourceChannel<br/>→ setIntentTarget(capability-gallery)
-    K->>App: fired intent → app mints a PrivateChannel
-    App-->>R: getResult() → the PrivateChannel
-    R->>App: pc.addContextListener(platform.resource.data)
-    Note over App: onAddContextListener → DEMAND 0→1<br/>SAME start(publish) producer as bus mode
+    K->>App: fired intent
+    App->>K: fdc3.createPrivateChannel() → createPrivateChannelProvider
+    Note over K: Channel.create(id) + PrivateChannelProvider,<br/>run by the broker in this window
+    App-->>R: handler result {type: private, id}, IAB publish on the raise's result topic (not via the broker)
+    R->>K: getResult() → Channel.connect(id): joins the provider as a client
+    R->>K: pc.addContextListener(platform.resource.data)
+    K-->>App: onAddContextListener
+    Note over App: DEMAND 0→1<br/>SAME start(publish) producer as bus mode
     loop while subscribed
-        App->>R: pc.broadcast({type: platform.resource.data, data})
+        App->>K: pc.broadcast({type: platform.resource.data, data})
+        K->>R: provider forwards to the router's listener
         R-->>B: channel.publish {data} [bus]
         B-->>MCP: notifications/resources/updated
     end
     MCP->>B: resources/unsubscribe
     B-->>R: channel.listeners {count: 0} [bus]
-    R->>App: listener.unsubscribe() + pc.disconnect()
-    Note over App: onUnsubscribe/onDisconnect → DEMAND →0<br/>producer stops
+    R->>K: listener.unsubscribe() + pc.disconnect()
+    K-->>App: onUnsubscribe / onDisconnect
+    Note over App: DEMAND →0<br/>producer stops
 ```
 
 Degradation is honest in both directions: a failed handover (app not native-attached, no
@@ -765,9 +776,11 @@ ARCHITECTURE "Sampling: the inverted arrow").
 
 ## Resource lifecycle (demand-driven streaming)
 
-What to notice: the **data plane never touches the kernel** — listener counts,
-channel data and snapshot reads are point-to-point between bridge and app in both
-topologies. Producers do zero work while nobody is subscribed.
+What to notice: on the bus plane drawn here the **data plane never touches the kernel** —
+listener counts, channel data and snapshot reads are point-to-point between bridge and app in
+both topologies. (Under OpenFin's native plane the data instead rides a PrivateChannel through
+the kernel's interop broker to the router; see "Native resource streaming".) Producers do zero
+work while nobody is subscribed.
 
 ```mermaid
 sequenceDiagram

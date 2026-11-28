@@ -226,11 +226,24 @@ recorded with the why). Nothing here is a bug.
   because the bridge serves them snapshot-first, cache only as fallback.
 
   Three design edges worth stating. (1) **The ROUTER, not the kernel, is the native
-  consumer** — the data plane stays OFF the kernel window (the standing "control through the
-  orchestrator, data point-to-point" split): a `NativeResourceBridge` in the router window
-  translates the bridge's MCP demand into PC lifecycle and republishes the PC's data back
-  onto the bus channel, so the bridge's cache + `notifications/resources/updated` machinery
-  is entirely untouched — the MCP side cannot tell the native plane exists. (2) **Demand
+  consumer** — the kernel's own code never handles a datum: a `NativeResourceBridge` in the
+  router window translates the bridge's MCP demand into PC lifecycle and republishes the PC's
+  data back onto the bus channel, so the bridge's cache + `notifications/resources/updated`
+  machinery is entirely untouched — the MCP side cannot tell the native plane exists. The
+  kernel WINDOW is still a hop on every datum, because FDC3's Desktop Agent is the "message
+  router (broker)" for its apps (`spec/fdc3/v2.2.3/website/docs/api/spec.md`) and this
+  container's Desktop Agent is the interop broker in the kernel window. In the runtime used
+  (44.146.101.5, read from its bundled `app.asar`), `fdc3.createPrivateChannel()` asks the
+  broker to `createPrivateChannelProvider`; the runtime's `InteropBroker` base class, which
+  `KernelInteropBroker` extends without touching this, calls `Channel.create(id)` and runs a
+  `PrivateChannelProvider` in the kernel window; the app and the router connect to it as
+  clients, and a `broadcast` is a dispatch to that provider, which checks the context and
+  forwards it to every listener. The handover's result is the one leg that skips the broker:
+  the PrivateChannel's `{type: "private", id}` reaches the router as every intent result does,
+  published by the handling app on the raise's own IAB result topic that `getResult()`
+  subscribes to. So the stream's traffic is FDC3 channel traffic through the kernel window's
+  broker; what the router placement keeps off the kernel is its registry, ingress and
+  control-plane code, not its window's event loop. (2) **Demand
   arbitration is EXCLUSIVE** — under the native plane the router is itself a bus subscriber
   (it joins the bus channel to republish), so the app host reacts to the native PC events
   ONLY; the bridge-authored bus listener count is logged and ignored, because reacting to
@@ -1800,12 +1813,15 @@ popup-blocked, so the router surfaces a click-to-launch card and the MCP error s
 exactly that; under OpenFin (`fin.Window.create`) the single-call automatic path
 just works.
 
-**What didn't move**: the data plane. Channel data, snapshot reads and
-listener-count announcements stay point-to-point on the fabric — control plane
-through the orchestrator, data plane direct — so the kernel can never become a
-throughput bottleneck for streaming resources, and every resource-resilience
-behaviour (subscription survival, listener replay, demand-driven producers) works
-unchanged one tier up.
+**What didn't move**: the data plane's contract. Channel data, snapshot reads and
+listener-count announcements never pass the kernel's control plane (registry,
+ingress), so every resource-resilience behaviour (subscription survival, listener
+replay, demand-driven producers) works unchanged one tier up. On the bus plane they
+are point-to-point between app and bridge, and the kernel is no hop at all. Under
+OpenFin's native plane the stream itself is a PrivateChannel whose provider the runtime
+runs in the kernel window's interop broker (see "Native resource streaming (Stage 4B)"
+under "Decided"), so there the kernel window carries every datum and is a hop on the
+stream's throughput; snapshot reads and listener counts stay point-to-point on the bus.
 
 ## Tool annotations, icons, resource links
 

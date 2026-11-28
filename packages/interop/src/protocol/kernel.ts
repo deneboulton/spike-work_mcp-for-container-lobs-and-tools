@@ -26,10 +26,11 @@ import { IconSchema } from './capabilities.js';
  *                              registration authority) which live instances handle
  *                              an intent, rather than keeping its own shadow registry.
  *
- * Data-plane traffic (channel data, snapshots, listener counts) deliberately does
- * NOT route through the kernel: it stays direct on the fabric. Control plane through
- * the orchestrator, data plane point-to-point — the classic split; the kernel never
- * becomes a throughput bottleneck for streaming resources.
+ * Data-plane traffic (channel data, snapshots, listener counts) has no topic here: it never
+ * passes the kernel's control plane. On the bus plane it is point-to-point between app and
+ * bridge on `platform/channels/<id>`. Under OpenFin's native plane a stream is a
+ * PrivateChannel, and the runtime runs its provider inside the kernel's interop broker, so
+ * there every datum crosses the kernel window (not its code) on the way to the router.
  */
 
 export const KernelTopics = {
