@@ -323,7 +323,7 @@
         <p class="dim" style="font-size:13.5px">
           Apps speak one platform API and <em>cannot tell which topology they run in</em>. In app-direct
           mode the kernel and router columns disappear; the bridge answers the control plane itself.
-          The data plane — channel snapshots and streaming updates — never touches the kernel by design.
+          The data plane — channel snapshots and streaming updates — never passes the kernel&rsquo;s registry or ingress. On the bus it skips the kernel entirely; under OpenFin a stream rides a PrivateChannel whose provider runs in the kernel window&rsquo;s interop broker, on its way to the router.
         </p>
       </div>
     </div>

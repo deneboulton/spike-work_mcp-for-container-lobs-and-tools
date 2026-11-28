@@ -96,12 +96,13 @@ era column and the file pointers; both eras are gated by the assembled-host suit
 | Registration | each app ↔ bridge | apps → **kernel** → one link → bridge |
 | Invocation | bridge raises intents itself | bridge → **validated kernel ingress** → **Interop Router** → app |
 | Launch-on-intent | — | router opens registry-declared apps on demand |
-| Data plane (channels/snapshots) | direct | direct — never routed through the kernel |
+| Data plane (channels/snapshots) | direct | bus plane: direct. Native plane (OpenFin): each datum rides a PrivateChannel whose provider runs in the kernel window's interop broker, to the router, which republishes it to the bridge; snapshots and listener counts stay direct on the bus. Never through the kernel's registry, ingress or control-plane code |
 | App code | identical | identical (apps can't tell which topology they're in) |
 
-The kernel and Interop Router mirror the production container's always-on hidden
-windows. In the demo they're visible diagnostic windows so you can watch the
-orchestration happen.
+Under OpenFin the kernel is the platform provider, hidden by its manifest
+(`platform.autoShow: false`); in the dev-browser demo `kernel.html` is an ordinary tab with
+its own activity feed. The Interop Router is a separate application, visible in both, with
+an activity feed, so you can watch delivery happen.
 
 ## Layout
 
@@ -600,9 +601,11 @@ fx-sales has no window.
   router's own tab instead of opening a new one — just reopen router.html.)
 
 Also worth watching: every intent flows bridge → kernel ingress (stubbed API-key
-gate) → router → app, visible hop-by-hop in the two feeds; and the data plane
-does NOT — subscribe `fx://blotter` and note the kernel feed stays silent while
-updates stream.
+gate) → router → app, visible hop-by-hop in the two feeds; and resource data never
+passes the kernel's own code — subscribe `fx://blotter` and note the kernel feed stays
+silent while updates stream. (Under OpenFin each update still crosses the hidden kernel
+window, inside the PrivateChannelProvider the runtime's interop broker runs there —
+runtime code, not the kernel's.)
 
 #### Watching progress during a launch-on-intent call
 

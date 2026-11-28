@@ -69,8 +69,14 @@ flowchart TB
     seat -- "platform/kernel/ingress: kernel.ingress" --> kernel
     kernel -- "platform/router/route" --> router
     router -- "platform/kernel/query: kernel.query.handlers" --> kernel
-    router -- "platform/intents/… on the bus, or native fdc3.raiseIntent" --> apps
-    apps <-. "platform/channels/… data plane, direct, never via the kernel" .-> seat
+    router -- "bus plane: platform/intents/…" --> apps
+    router ==>|"native plane: fdc3.raiseIntent"| kernel
+    kernel ==>|"KernelInteropBroker: handleFiredIntent → setIntentTarget"| apps
+    apps ==>|"native plane: intent result, on the raise's IAB result topic"| router
+    apps <-. "platform/channels/… bus plane: direct" .-> seat
+    apps ==>|"native plane: PrivateChannel broadcast (provider runs in the kernel window's broker)"| kernel
+    kernel ==>|"PrivateChannel → NativeResourceBridge"| router
+    router -. "republished on platform/channels/…" .-> seat
     kernel <-- "platform/fdc3/remote: fdc3.remote.*" --> seat
     kernel -. fetch .-> registry
     router -. fetch .-> registry
@@ -92,11 +98,11 @@ flowchart TB
 | `Mcp.Server` / `Fdc3.Server` | `dotnet/src/{Mcp,Fdc3}.Server` | the HTTP or socket edge, session lifecycle, SDK mapping | each other, by the assembly graph |
 | `Mcp.Core` / `Fdc3.Core` | `dotnet/src/{Mcp,Fdc3}.Core` | a **projection** of the one registry into that protocol's vocabulary, and that protocol's own validation and error mapping | the other's vocabulary — `Fdc3.Core` cannot reference `Mcp.Core` |
 | `Platform.Core` | `dotnet/src/Platform.Core` | what a bridge would need if neither protocol existed: registry with liveness, resolution (targeting, ambiguity, input schema), dispatch, the bus, the wire records | any protocol vocabulary; it cannot see the assemblies that hold them |
-| Kernel window | `packages/kernel` + `apps/platform-services` | registration authority, satellite ingress (validated by `IngressGate`), liveness queries, the container's Desktop Agent (`KernelInteropBroker`), the `fdc3.remote.*` leg | delivery — it forwards a validated invocation to the router and never calls an app |
+| Kernel window | `packages/kernel` + `apps/platform-services` | registration authority, satellite ingress (validated by `IngressGate`), liveness queries, the container's Desktop Agent (`KernelInteropBroker`, whose runtime base class also runs every PrivateChannel's provider), the `fdc3.remote.*` leg | delivery of bus invocations — it forwards them to the router; on the native plane its broker targets what a raise names (or, for a resource stream, the registry's owner) via `setIntentTarget`, never a resolver |
 | Interop Router window | `packages/kernel` + `apps/platform-services` | delivery: bus `intent.raise` or native `fdc3.raiseIntent`, launch-on-intent, the native resource handover | registration — it asks the kernel who is live |
 | App windows | `apps/*` over `packages/platform` and `packages/interop` | their own capabilities, declared once and served on both planes | topology — the same code runs in both |
 
-### The boundaries, and why they are drawn as three kinds of line
+### The boundaries, and why they are drawn as four kinds of line
 
 - **Solid arrows cross a process boundary over a loopback socket.** `/mcp` (HTTP), `/fdc3`
   (WebSocket), and in dev `/bus` (WebSocket). Loopback is **not** an authorisation boundary — any
@@ -108,6 +114,11 @@ flowchart TB
   it is the same envelopes over the `/bus` hub. What rides it is only ever *our* envelope protocol
   (`Envelope { v, id, kind, topic, correlationId?, source, ts, payload }`), never MCP and never
   FDC3 — the rule "the satellite never speaks FDC3" is a statement about exactly these lines.
+- **Thick arrows are the container's own interop fabric** — native FDC3 under OpenFin, brokered
+  by the interop broker in the kernel window. A raise goes through `handleFiredIntent`; a
+  PrivateChannel's provider runs in that broker, so every broadcast on it crosses the kernel
+  window; an intent's result is the exception, published by the handling app straight to the
+  raiser on the raise's own IAB result topic. No thick arrow reaches the .NET host.
 - **Plain adjacency is in-process.** The .NET assemblies are one process with the arrow of
   reference pointing one way; the TypeScript packages are libraries linked into each window. A
   crash on one side of a solid line is a *liveness event* for the other (a dropped socket is the
@@ -116,9 +127,15 @@ flowchart TB
 
 **The one inward door.** Everything from the .NET side into the container lands on
 `platform/kernel/ingress`, is judged by the kernel's `IngressGate`, and is forwarded on
-`platform/router/route`. There is no arrow from the host to an app window. The data plane
-(`platform/channels/…`) is the deliberate exception: a resource stream is app ↔ bridge directly,
-because the kernel is a control plane and must not become a hop on every quote.
+`platform/router/route`. There is no arrow from the host to an app window, with one deliberate
+exception: the data plane, which never passes the kernel's control plane (registry, ingress), so
+that control plane is never a hop on every datum. On the bus plane a resource stream is
+app ↔ bridge directly on `platform/channels/…`. Under OpenFin's native plane it is a
+PrivateChannel, which is the Desktop Agent's (FDC3's Desktop Agent is the "message router
+(broker)" for its apps): the runtime runs the channel's provider in the kernel window's interop
+broker, so each datum goes app → kernel window → router, and the router
+republishes it on `platform/channels/…` for the bridge. Snapshot reads and listener counts stay
+direct on the bus in both.
 
 ## Diagram 2 — how FDC3 concerns are mapped inside the container
 
@@ -148,7 +165,7 @@ flowchart TB
         end
 
         subgraph kernel["Kernel provider window — the only translator on this edge"]
-            broker["KernelInteropBroker (interopOverride)<br/>handleFiredIntent · handleInfoForIntent"]
+            broker["KernelInteropBroker (interopOverride)<br/>handleFiredIntent · handleInfoForIntent<br/>PrivateChannel providers (runtime base class)"]
             proxy["proxy intent listener<br/>(settles a remote getResult)"]
         end
 
@@ -170,7 +187,8 @@ flowchart TB
     broker -->|"setIntentTarget"| natL
     broker <-->|"T2 · fdc3.remote.* on the bus"| core
     proxy -.->|"returns the relayed remote result"| broker
-    router <-->|"native FDC3 + PrivateChannel"| natL
+    router <-->|"native raise · PrivateChannel client"| broker
+    natL -->|"intent result, on the raise's IAB result topic"| router
     busL <-->|"T1 · our envelopes (Invocation)"| router
     router <-->|"kernel.ingress — our envelopes only"| core
     agent <-->|"T3 · bridged FDC3 over /fdc3"| fdc3core
@@ -226,8 +244,9 @@ asymmetry is why the container-initiated leg needed its own message pair rather 
 bridging wire, and why its two-phase raise collapses into one response — see
 [FDC3-COVERAGE.md](FDC3-COVERAGE.md).
 
-**Resources take the same shape as intents.** `NativeResourceBridge` hands a PrivateChannel back
-as an intent result over the native fabric, and the router bridges it onto the resource plane —
+**Resources take the same shape as intents.** The app's native resource plane hands a
+PrivateChannel back as an intent result, `NativeResourceBridge` in the router takes it from
+`getResult()` and joins it through the broker, and the router bridges it onto the resource plane —
 the same T1 pattern (native FDC3 in the container, our envelopes outward) applied to streams
 instead of calls.
 

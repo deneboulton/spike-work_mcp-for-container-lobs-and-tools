@@ -54,8 +54,12 @@ interface WatchState {
 
 /**
  * The ROUTER-side half of native resource streaming. It translates the bridge's MCP demand into
- * a container-native PrivateChannel per channel, keeping the data plane OFF the kernel window:
- * the router is the native consumer, the kernel only brokers the handover.
+ * a container-native PrivateChannel per channel. The router is the native consumer, so the
+ * kernel's own code never handles a datum — but the kernel WINDOW carries every one: a
+ * PrivateChannel is the Desktop Agent's, and the interop broker in the kernel window runs its
+ * provider, so each broadcast goes app → kernel window → this listener. Only the handover's
+ * result skips the broker: the PC's id arrives as an intent result, which the app publishes on
+ * the raise's own IAB result topic.
  *
  * Per channel, watching the SAME bus `channel.listeners` count the app host watches today:
  * - 0→1: raise `platform.GetResourceStream:<channelId>` UNTARGETED — the kernel broker resolves

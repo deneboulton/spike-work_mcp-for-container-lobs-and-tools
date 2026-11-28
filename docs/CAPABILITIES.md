@@ -982,6 +982,8 @@ references the OpenTelemetry SDK.
 - The bus wiring behind those hooks → `apps/platform-services/src/kernel/boot.ts` (`askBridge` on `platform/fdc3/remote`, the `platform/fdc3/remote/channel` subscription, and the `connected{reconnected}` edge that calls `linkLost`).
 - Loop protection → the bridge (`Fdc3:MaxRemoteHops`, `IRaiseLoopGuard`). The broker only supplies `source.appId` for the guard.
 - Authorisation. `callerAppId` reads `name` before `uuid` and is explicitly *attribution, not authorisation*; the authorisation-grade version is the control plane's attested-registration check.
+- PrivateChannel hosting → the runtime's `InteropBroker` base class (runtime 44.146.101.5). It answers `createPrivateChannelProvider` by running a `PrivateChannelProvider` in this window, for every container PrivateChannel, resource streams included, so every broadcast on one crosses this window; nothing here overrides it.
+- Intent results → the handling app's listener wrapper publishes them on the raise's own IAB result topic and the raiser's `getResult()` subscribes to it, so a local intent result never passes this broker.
 
 **Gaps and deviations**
 
@@ -997,7 +999,7 @@ references the OpenTelemetry SDK.
 
 ### NativeResourceBridge
 
-`packages/kernel/src/nativeResourceBridge.ts` — the **router-side** half of native resource streaming. It lives in the router, not the kernel, because the data plane must stay off the kernel window: control through the orchestrator, data point-to-point.
+`packages/kernel/src/nativeResourceBridge.ts` — the **router-side** half of native resource streaming. It lives in the router, not the kernel, so the kernel's own code (registry, ingress, control plane) never handles a datum. The kernel window is still a hop on every datum: the interop broker in the kernel window hosts each PrivateChannel's provider (see "Kernel interop broker" above), so app → kernel window → router is the native data path (ARCHITECTURE "Native resource streaming (Stage 4B)").
 
 **Owns**
 

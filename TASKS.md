@@ -138,7 +138,7 @@ delegated-trust ControlPlane, LaunchDirectory absorbing `kernel.registry`,
 `IInvocationDispatcher` seam, launchable `targetAppId` candidates — registry/coordinator/
 resource lifecycle untouched); and the platform-services diagnostic app. Verified live
 in kernel topology (registration through the kernel, bridge→ingress→router→app
-invocation, launch-on-intent, data plane staying off the kernel, TTL+resync recovery).
+invocation, launch-on-intent, bus-plane resource data staying off the kernel, TTL+resync recovery).
 A .NET lifetime/interface audit (timer/handler disposal, idempotent BusConnection
 disposal, per-session transport guards, interfaces at every Core seam, documented
 deliberate `SemaphoreSlim` non-disposals) and the Serilog logging swap (zero Core
@@ -333,7 +333,8 @@ kernel-side attestation at handover.
   result; its lifecycle drives the app's SAME `start`/stop contract via an
   injectable `DemandSource` (exclusive arbitration — bus counts logged and
   ignored under the native plane); the ROUTER is the native consumer
-  (`NativeResourceBridge`: data plane stays off the kernel; the bridge stays
+  (`NativeResourceBridge`: the kernel's own code never handles a datum, though each one
+  crosses the kernel window inside the broker-run PrivateChannel provider; the bridge stays
   the only MCP-side subscriber-count authority) and republishes the single bus
   copy per datum. Restart-healing discovery (unseen heartbeat → `bridge.resync`).
   Verified live under real OpenFin: subscribe `gallery://ticks` → router
