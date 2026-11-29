@@ -323,9 +323,9 @@ sequenceDiagram
     participant P as Other connected agents
 
     C->>B: WebSocket upgrade (step 1)
-    Note over B: socket accepted; a session exists but has no name
+    Note over B: socket accepted#59; a session exists but has no name
     B->>C: hello {desktopAgentBridgeVersion, supportedFDC3Versions, authRequired, authToken?}
-    Note over C: verify type === "hello" && payload.desktopAgentBridgeVersion<br/>check supportedFDC3Versions; note authRequired
+    Note over C: verify type === "hello" && payload.desktopAgentBridgeVersion<br/>check supportedFDC3Versions#59; note authRequired
     C->>B: handshake {implementationMetadata, requestedName, channelsState, authToken?}<br/>meta{requestUuid: H, timestamp}
     Note over B: steps 3-6 run as ONE atomic unit:<br/>authenticate → assign a name → merge channel state → announce
     B->>C: connectedAgentsUpdate {addAgent: "<assigned>", allAgents, channelsState?}<br/>meta{requestUuid: H, responseUuid, timestamp}
@@ -1180,7 +1180,7 @@ sequenceDiagram
         B->>S: findIntentRequest meta{requestUuid: S1, source{desktopAgent: "acme"}}
         Note over S: …silent…
     end
-    Note over B: stamp desktopAgent on zenith's apps;<br/>slowpoke → errorSources + "ResponseToBridgeTimedOut"
+    Note over B: stamp desktopAgent on zenith's apps#59;<br/>slowpoke → errorSources + "ResponseToBridgeTimedOut"
     B-->>C: findIntentResponse {appIntent{apps: container + zenith}}<br/>meta{requestUuid: R, sources: [...], errorSources: [slowpoke], errorDetails: ["ResponseToBridgeTimedOut"]}
 ```
 

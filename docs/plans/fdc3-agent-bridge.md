@@ -705,7 +705,9 @@ sequenceDiagram
     W->>E: intentRequest
     E-->>W: intentResult
     W-->>D: result → back along both correlations
-    D-->>R-->>K-->>A: result
+    D-->>R: result
+    R-->>K: result
+    K-->>A: result
 ```
 
 The one genuinely new thing is that delivery must reach a socket rather than a bus peer —
