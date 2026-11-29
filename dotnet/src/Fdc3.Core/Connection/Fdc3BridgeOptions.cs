@@ -55,8 +55,9 @@ public sealed record Fdc3BridgeOptions
     public bool AuthRequired { get; init; }
 
     /// <summary>
-    /// Browser origins permitted to open <c>/fdc3</c>. Empty (the default) applies no origin
-    /// restriction at all, matching the dev-open posture of <see cref="AuthRequired"/>.
+    /// Browser origins permitted to open <c>/fdc3</c>. Empty (the default) admits no browser
+    /// origin at all; native agents, which send no <c>Origin</c>, are admitted either way. The rule
+    /// itself is <see cref="Platform.Core.Admission.OriginPolicy"/>, shared with <c>/mcp</c>.
     ///
     /// <para>This exists because a Desktop Agent need not be a desktop process. The shape we
     /// expect is a web portal page hosting its own JavaScript Desktop Agent on behalf of the
@@ -64,8 +65,9 @@ public sealed record Fdc3BridgeOptions
     /// not contain that: <c>ws://localhost</c> is a potentially-trustworthy origin, so a page
     /// served over <c>https</c> reaches us without tripping mixed-content blocking (measured),
     /// and a WebSocket handshake is not subject to CORS — the browser sends <c>Origin</c> but
-    /// enforces nothing on it. Without a list configured, every page the user visits can
-    /// therefore complete the connection protocol and raise intents across the desktop.</para>
+    /// enforces nothing on it. If an empty list admitted every origin, every page the user visits
+    /// could complete the connection protocol and raise intents across the desktop until someone
+    /// remembered to configure one, which is why empty means none.</para>
     ///
     /// <para><b>Native agents are never affected.</b> The rule is applied only to a request that
     /// CARRIES an <c>Origin</c> header, which is a browser behaviour; a native Desktop Agent
@@ -239,19 +241,4 @@ public sealed record Fdc3BridgeOptions
     /// </summary>
     [Range(1_000, 600_000)]
     public int ForwardRaiseTimeoutMs { get; init; } = 60_000;
-
-    /// <summary>
-    /// How long a chain of remote raises may get before the bridge refuses to extend it
-    /// (<c>RemoteRaiseIntentRequest.route</c>). Loop protection has to live on OUR messages and on
-    /// bridge-internal state, never as extra fields on FDC3 bridging frames — those shapes are
-    /// spec-fixed, and a non-standard field would break conformance for every agent that validates
-    /// them. So this bounds the part of a chain the bridge can see; the cycle it cannot see from a
-    /// route (an app raising back at the agent whose raise it is currently handling) is
-    /// <c>IRaiseLoopGuard</c>'s job instead.
-    ///
-    /// Small by default because a legitimate desktop workflow does not hop between Desktop Agents
-    /// four times: a high ceiling would only make a runaway chain take longer to stop.
-    /// </summary>
-    [Range(1, 32)]
-    public int MaxRemoteHops { get; init; } = 4;
 }

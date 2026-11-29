@@ -134,6 +134,19 @@ public static class ErrorCodes
     public const string Unauthorized = "UNAUTHORIZED";
 
     public const string Internal = "INTERNAL";
+
+    private static readonly HashSet<string> Known = new(StringComparer.Ordinal)
+    {
+        Timeout, ValidationFailed, NoHandler, AmbiguousHandler, Disconnected, HandlerError, Aborted, ProtocolError,
+        Unauthorized, Internal,
+    };
+
+    /// <summary>
+    /// A code this build knows, or <see cref="Internal"/> for one it does not. The same rule as
+    /// <c>fromSerialized</c> in errors.ts, so both languages read one wire the same way: a newer
+    /// peer's new code degrades to the generic one instead of reaching a switch that cannot name it.
+    /// </summary>
+    public static string Normalize(string code) => Known.Contains(code) ? code : Internal;
 }
 
 /// <summary>An error that crossed the platform bus (or should be sent across it).</summary>
@@ -151,6 +164,7 @@ public sealed class PlatformBusException : Exception
 
     public ErrorPayload ToPayload() => new() { Code = Code, Message = Message, Retryable = Retryable };
 
+    /// <summary>Read an error received from a peer; an unknown code reads as <see cref="ErrorCodes.Internal"/>.</summary>
     public static PlatformBusException From(ErrorPayload payload) =>
-        new(payload.Code, payload.Message, payload.Retryable);
+        new(ErrorCodes.Normalize(payload.Code), payload.Message, payload.Retryable);
 }

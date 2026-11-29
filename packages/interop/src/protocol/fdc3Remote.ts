@@ -193,17 +193,6 @@ export type Fdc3IntentResult = z.infer<typeof Fdc3IntentResultSchema>;
 
 // --- requests ----------------------------------------------------------------
 
-/**
- * Hop history for a chain of remote raises, oldest first. Bounded by the bridge's
- * `Fdc3:MaxRemoteHops`; a target already on the route is refused outright.
- *
- * Its limit is worth stating: a bridging frame's shape is fixed by the spec, so a route can never
- * be carried ACROSS the socket to a peer agent — adding a field to a conformant frame would break
- * every agent that validates one. It therefore bounds the chain THIS bridge can see. The cycle a
- * route cannot see (an app raising back at the agent whose raise it is currently handling) is
- * caught by bridge-internal in-flight state instead.
- */
-export const RemoteRouteSchema = z.array(z.string()).optional();
 
 /**
  * The container app asking, as the kernel's broker learnt it from the runtime's client identity.
@@ -220,7 +209,6 @@ export const RemoteFindIntentSchema = z.object({
   context: Fdc3ContextSchema.optional(),
   resultType: z.string().optional(),
   source: RemoteSourceSchema,
-  route: RemoteRouteSchema,
 });
 export type RemoteFindIntent = z.infer<typeof RemoteFindIntentSchema>;
 
@@ -229,7 +217,6 @@ export const RemoteFindIntentsByContextSchema = z.object({
   context: Fdc3ContextSchema,
   resultType: z.string().optional(),
   source: RemoteSourceSchema,
-  route: RemoteRouteSchema,
 });
 export type RemoteFindIntentsByContext = z.infer<typeof RemoteFindIntentsByContextSchema>;
 
@@ -250,7 +237,6 @@ export const RemoteRaiseIntentSchema = z.object({
    * being handled.
    */
   source: Fdc3AppIdentifierSchema.optional(),
-  route: RemoteRouteSchema,
 });
 export type RemoteRaiseIntent = z.infer<typeof RemoteRaiseIntentSchema>;
 

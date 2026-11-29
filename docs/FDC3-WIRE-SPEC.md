@@ -280,7 +280,7 @@ supports an operator-configured origin allowlist (`Fdc3:AllowedOrigins`):
 
 | Situation | What happens |
 |---|---|
-| No allowlist configured (**the default**) | Every origin admitted. |
+| No allowlist configured (**the default**) | No browser origin admitted: any request that carries an `Origin` header is refused. |
 | Allowlist configured, your origin on it | Admitted. |
 | Allowlist configured, your origin not on it | **`403 Forbidden` on the HTTP handshake**, body `origin not allowed`. No socket, so no close code and no `hello` — see [1.9](#19-connection-failure-variants). |
 | No `Origin` header sent at all | Admitted regardless of the allowlist. This is how native agents are unaffected; browsers cannot use it, since they always send the header. |
@@ -2379,7 +2379,6 @@ file?". Read them at startup if your behaviour depends on them.
 | Outbound queue depth per session | **256 frames** | `Fdc3:OutboundQueueDepth` | What the bridge will hold for a client that is not reading | **Bridge** (local) |
 | In-flight socket-origin requests per agent | **64** | `Fdc3:MaxInFlightRequestsPerAgent` | Concurrent requests you may have outstanding | **Bridge** (local) |
 | Socket-origin requests/second per agent | **200** | `Fdc3:MaxRequestsPerSecondPerAgent` | Fixed one-second window | **Bridge** (local) |
-| Remote-raise chain length | **4 hops** | `Fdc3:MaxRemoteHops` | Loop protection on chained raises. Invisible to you — carried on the bridge's own internal messages, never as a field on an FDC3 frame | **Bridge** (local) |
 | **Your** wait for a collated response | **you choose; 3 s recommended** | — | Your own request deadline | **You**, per the standard's *"recommended maximum timeout of 3000ms"* |
 | **Your** reconnect backoff | **≥ 5 s** | — | Between connection attempts | **You**, per the standard's *"minimum wait period of 5 seconds"* |
 
@@ -2500,7 +2499,7 @@ is the point: you address container apps the same way you address a peer's.
   `allowedOrigins` as postures. Every one of those is overridable on the command line, which is
   exactly how the numbers and somebody's belief about them come apart. `allowedOrigins` is the
   origin allowlist in force ([1.1](#11-the-endpoint-and-its-binding)); an **empty array is the
-  operationally interesting answer**, because it means browser clients are unrestricted.
+  default**, and means no browser client is admitted (native agents send no `Origin` and are unaffected).
 
 Two things to know about the verdict:
 

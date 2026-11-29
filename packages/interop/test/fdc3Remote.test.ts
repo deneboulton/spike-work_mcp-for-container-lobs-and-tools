@@ -18,18 +18,16 @@ import {
  * two suites fails — which is the whole point of maintaining the shape twice.
  */
 describe('remote-intent wire — golden parity with the C# records', () => {
-  it('parses a findIntent request with a context, resultType, source and route', () => {
+  it('parses a findIntent request with a context, resultType and source', () => {
     const request = RemoteFindIntentSchema.parse({
       type: 'fdc3.remote.findIntent',
       intent: 'ViewChart',
       context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       resultType: 'fdc3.chart',
       source: { appId: 'fx-trader' },
-      route: ['openfin-container'],
     });
     expect((request.context?.id as Record<string, unknown>).ticker).toBe('AAPL');
     expect(request.source?.appId).toBe('fx-trader');
-    expect(request.route).toEqual(['openfin-container']);
   });
 
   it('parses a collated findIntent response with the provenance trio', () => {
@@ -63,7 +61,7 @@ describe('remote-intent wire — golden parity with the C# records', () => {
       type: 'fdc3.remote.findIntentsByContext',
       context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
     });
-    expect(request.route).toBeUndefined();
+    expect(request.context.type).toBe("fdc3.instrument");
 
     const response = RemoteFindIntentsByContextResponseSchema.parse({
       appIntents: [
@@ -74,14 +72,13 @@ describe('remote-intent wire — golden parity with the C# records', () => {
     expect(response.appIntents[0]?.intent.name).toBe('ViewChart');
   });
 
-  it('parses a raise request carrying the target agent, the raiser and the route', () => {
+  it('parses a raise request carrying the target agent and the raiser', () => {
     const request = RemoteRaiseIntentSchema.parse({
       type: 'fdc3.remote.raiseIntent',
       intent: 'ViewChart',
       context: { type: 'fdc3.instrument', id: { ticker: 'AAPL' } },
       app: { appId: 'blotter', desktopAgent: 'zenith' },
       source: { appId: 'fx-trader', instanceId: 'inst-1' },
-      route: ['openfin-container'],
     });
     expect(request.app.desktopAgent).toBe('zenith'); // what makes the raise remote
     expect(request.source?.appId).toBe('fx-trader'); // the loop guard's input, not addressing

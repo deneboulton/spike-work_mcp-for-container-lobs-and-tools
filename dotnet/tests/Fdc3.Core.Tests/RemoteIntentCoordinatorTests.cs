@@ -3,6 +3,7 @@ using System.Text.Json;
 using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
+using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
@@ -60,7 +61,7 @@ public sealed class RemoteIntentCoordinatorTests
         await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
         await using var kernelBus = await ConnectAsync(hub, "platform-kernel");
         var gateway = new RecordingGateway();
-        using var coordinator = new RemoteIntentCoordinator(bridgeBus, gateway, NullLogger<RemoteIntentCoordinator>.Instance);
+        using var coordinator = new RemoteIntentCoordinator(bridgeBus, gateway, new BridgeOptions(), NullLogger<RemoteIntentCoordinator>.Instance);
         coordinator.Attach();
 
         // The kernel relays the desk's context verbatim, so what arrives here is the container's
@@ -106,7 +107,7 @@ public sealed class RemoteIntentCoordinatorTests
         await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
         await using var kernelBus = await ConnectAsync(hub, "platform-kernel");
         var gateway = new RecordingGateway();
-        using var coordinator = new RemoteIntentCoordinator(bridgeBus, gateway, NullLogger<RemoteIntentCoordinator>.Instance);
+        using var coordinator = new RemoteIntentCoordinator(bridgeBus, gateway, new BridgeOptions(), NullLogger<RemoteIntentCoordinator>.Instance);
         coordinator.Attach();
 
         Assert.Null(Activity.Current);
@@ -114,5 +115,30 @@ public sealed class RemoteIntentCoordinatorTests
 
         var seen = Assert.Single(gateway.Seen);
         Assert.Equal(default, seen.Trace);
+    }
+
+    /// <summary>
+    /// Only the container's provider asks these questions: its broker is the one producer of
+    /// `fdc3.remote.*` requests. Answering any other bus participant would let it drive discovery
+    /// and raises at connected peer agents under whatever source app it chose to name. The check
+    /// compares the envelope's claimed source with the trusted registrar, the same rule (and the
+    /// same honest limit: a claim, where the transport does not attest) as "only the provider may
+    /// register".
+    /// </summary>
+    [Fact]
+    public async Task A_remote_request_from_anyone_but_the_provider_is_refused_unauthorized()
+    {
+        var hub = new BusHub(NullLogger<BusHub>.Instance);
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var stranger = await ConnectAsync(hub, "some-desk");
+        var gateway = new RecordingGateway();
+        using var coordinator = new RemoteIntentCoordinator(bridgeBus, gateway, new BridgeOptions(), NullLogger<RemoteIntentCoordinator>.Instance);
+        coordinator.Attach();
+
+        var refusal = await Assert.ThrowsAsync<PlatformBusException>(() =>
+            stranger.RequestAsync(Fdc3RemoteTopics.Remote, new RemoteFindIntentRequest { Intent = "ViewChart" }, null, CancellationToken.None));
+
+        Assert.Equal(ErrorCodes.Unauthorized, refusal.Code);
+        Assert.Empty(gateway.Seen);
     }
 }

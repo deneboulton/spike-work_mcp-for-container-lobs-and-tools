@@ -141,8 +141,11 @@ public sealed class ControlPlane : IControlPlane
         var ack = _registry.Register(registration, SessionId);
 
         // Tell a (re)registered producer the current subscriber counts so it can
-        // resume streams that MCP clients are still subscribed to.
-        await _resources.ReannounceListenerCountsAsync(registration, ct).ConfigureAwait(false);
+        // resume streams that MCP clients are still subscribed to. From the registry's stored
+        // copy, not the message: the stored copy holds only the items that were accepted, and a
+        // refused one (a null binding, say) must cost the app that item, not its whole ack.
+        var accepted = _registry.FindInstance(registration.InstanceId) ?? registration with { Resources = [] };
+        await _resources.ReannounceListenerCountsAsync(accepted, ct).ConfigureAwait(false);
 
         return ack;
     }
@@ -207,7 +210,7 @@ public sealed class ControlPlane : IControlPlane
                         break;
                     }
                     var key = IDeferredInvocationRegistry.Key(msg.AppId, msg.DeferralId);
-                    var resolved = _deferrals.TryResolve(key, msg.Result);
+                    var resolved = _deferrals.TryResolve(key, PlatformJson.NullIfAbsent(msg.Result));
                     _log.Log(resolved ? LogLevel.Information : LogLevel.Debug,
                         "task.complete for {AppId}/{DeferralId}: {Outcome}",
                         msg.AppId, msg.DeferralId, resolved ? "delivered to awaiting task" : "no awaiting task (dropped)");

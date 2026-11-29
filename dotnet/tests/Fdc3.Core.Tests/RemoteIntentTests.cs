@@ -57,9 +57,9 @@ public sealed class RemoteIntentTests
         IRaiseLoopGuard Guard,
         RecordingResultChannels Channels);
 
-    private static Harness Build(int peerTimeoutMs = 5000, int maxHops = 4)
+    private static Harness Build(int peerTimeoutMs = 5000, int forwardRaiseTimeoutMs = 60_000)
     {
-        var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs, MaxRemoteHops = maxHops };
+        var options = TestOptions.Default with { PeerRequestTimeoutMs = peerTimeoutMs, ForwardRaiseTimeoutMs = forwardRaiseTimeoutMs };
         var broker = new PeerIntentBroker(options, TimeProvider.System, NullLogger<PeerIntentBroker>.Instance);
         var guard = new RaiseLoopGuard();
         var router = new IntentRequestRouter(new EmptyCatalog(), broker, guard, Contexts.Standard, options, TimeProvider.System, NullLogger<IntentRequestRouter>.Instance);
@@ -387,46 +387,11 @@ public sealed class RemoteIntentTests
     }
 
     [Fact]
-    public async Task A_raise_is_refused_once_the_route_reaches_the_hop_limit()
-    {
-        var h = Build(maxHops: 2);
-        await using var registry = h.Registry;
-        await Frames.ConnectAsync(registry, "zenith", "req-b");
-
-        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
-        {
-            Intent = "ViewChart",
-            Context = Context("fdc3.instrument"),
-            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
-            Route = ["acme", "openfin-container"],
-        }, CancellationToken.None);
-
-        Assert.Equal(ResolveError.IntentDeliveryFailed, response.Error);
-        Assert.Contains("hop limit", response.ErrorDetail);
-    }
-
-    [Fact]
-    public async Task A_raise_at_an_agent_already_on_the_route_is_refused()
-    {
-        var h = Build();
-        await using var registry = h.Registry;
-        await Frames.ConnectAsync(registry, "zenith", "req-b");
-
-        var response = await h.Gateway.RaiseIntentAsync(new RemoteRaiseIntentRequest
-        {
-            Intent = "ViewChart",
-            Context = Context("fdc3.instrument"),
-            App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
-            Route = ["zenith"],
-        }, CancellationToken.None);
-
-        Assert.Equal(ResolveError.IntentDeliveryFailed, response.Error);
-    }
-
-    [Fact]
     public async Task An_app_cannot_raise_back_at_the_agent_whose_raise_it_is_handling()
     {
-        var h = Build();
+        // A short forwarding budget: the "other app" raise below is meant to reach the forwarding
+        // path, and zenith never answers it, so it fails on that deadline rather than on the guard.
+        var h = Build(forwardRaiseTimeoutMs: 1_000);
         await using var registry = h.Registry;
         await Frames.ConnectAsync(registry, "zenith", "req-b");
 
@@ -452,7 +417,6 @@ public sealed class RemoteIntentTests
                 Context = Context("fdc3.instrument"),
                 App = new AppIdentifier { AppId = "blotter", DesktopAgent = "zenith" },
                 Source = new AppIdentifier { AppId = "fx-sales" },
-                Route = ["zenith"], // refused for a DIFFERENT reason, so the call returns promptly
             }, CancellationToken.None);
             Assert.DoesNotContain("already handling", other.ErrorDetail);
         }

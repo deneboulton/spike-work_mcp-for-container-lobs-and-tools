@@ -33,8 +33,7 @@ public sealed class RemoteIntentWireGoldenTests
           "intent": "ViewChart",
           "context": { "type": "fdc3.instrument", "ticker": "AAPL" },
           "resultType": "fdc3.chart",
-          "source": { "appId": "fx-trader" },
-          "route": [ "openfin-container" ]
+          "source": { "appId": "fx-trader" }
         }
         """;
 
@@ -44,7 +43,6 @@ public sealed class RemoteIntentWireGoldenTests
         Assert.Equal("fdc3.instrument", request.Context!.Value.GetProperty("type").GetString());
         Assert.Equal("fdc3.chart", request.ResultType);
         Assert.Equal("fx-trader", request.Source!.AppId);
-        Assert.Equal("openfin-container", Assert.Single(request.Route!));
     }
 
     [Fact]
@@ -85,7 +83,6 @@ public sealed class RemoteIntentWireGoldenTests
         """;
         var request = Bind<RemoteFindIntentsByContextRequest>(requestJson);
         Assert.Equal("fdc3.instrument", request.Context.GetProperty("type").GetString());
-        Assert.Null(request.Route);
 
         const string responseJson = """
         {
@@ -108,15 +105,13 @@ public sealed class RemoteIntentWireGoldenTests
           "intent": "ViewChart",
           "context": { "type": "fdc3.instrument", "ticker": "AAPL" },
           "app": { "appId": "blotter", "desktopAgent": "zenith" },
-          "source": { "appId": "fx-trader", "instanceId": "inst-1" },
-          "route": [ "openfin-container" ]
+          "source": { "appId": "fx-trader", "instanceId": "inst-1" }
         }
         """;
 
         var request = Bind<RemoteRaiseIntentRequest>(json);
         Assert.Equal("zenith", request.App.DesktopAgent); // what makes the raise remote
         Assert.Equal("fx-trader", request.Source!.AppId); // the loop guard's input, not addressing
-        Assert.Equal("openfin-container", Assert.Single(request.Route!));
     }
 
     [Fact]
@@ -272,9 +267,8 @@ public sealed class RemoteIntentWireGoldenTests
         var element = PlatformJson.ToElement(request);
         Assert.Equal("fdc3.remote.raiseIntent", element.GetProperty("type").GetString());
         Assert.Equal("zenith", element.GetProperty("app").GetProperty("desktopAgent").GetString());
-        // Nulls are omitted, so an absent raiser/route is absent rather than explicitly null.
+        // Nulls are omitted, so an absent raiser is absent rather than explicitly null.
         Assert.False(element.TryGetProperty("source", out _));
-        Assert.False(element.TryGetProperty("route", out _));
 
         var failure = PlatformJson.ToElement(RemoteRaiseIntentResponse.Failed(
             ResolveError.DesktopAgentNotFound, "no connected agent 'ghost'", RemoteRaisePhase.Resolution));

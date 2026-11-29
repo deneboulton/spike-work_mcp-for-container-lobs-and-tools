@@ -1187,8 +1187,8 @@ sequenceDiagram
 
     D->>K: fdc3.raiseIntent('ViewChart', ctx, {appId: blotter, desktopAgent: zenith})
     Note over K: target names another agent → out, not at a container window
-    K->>BR: fdc3.remote.raiseIntent {app, source: fx-trader, route}
-    Note over BR: refuse if self-targeted / hop limit / agent on route /<br/>this app is already handling a raise FROM zenith
+    K->>BR: fdc3.remote.raiseIntent {app, source: fx-trader}
+    Note over BR: refuse if self-targeted /<br/>this app is already handling a raise FROM zenith
     BR->>Z: raiseIntentRequest [forwarded]
     Z-->>BR: raiseIntentResponse {intentResolution}
     Z-->>BR: raiseIntentResultResponse {intentResult}
@@ -1206,11 +1206,15 @@ the kernel's activity feed); a raise at an unconnected agent answers `DesktopAge
 remote handler's rejection arrives as its own FDC3 error literal, which the broker re-throws so
 `fdc3.raiseIntent` rejects exactly as it would locally.
 
-**Loop protection lives on our messages and in bridge state, never on FDC3 frames** — a bridging
+**Loop protection lives in bridge state, never on FDC3 frames** — a bridging
 frame's shape is spec-fixed, so a hop counter added to one would break every conforming agent. So:
-a bounded `route` on the bus message (`Fdc3:MaxRemoteHops`), a self-target refusal, and — for the
-cycle a route cannot see, because it crosses the socket — bridge-internal in-flight state that
-refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled.
+a self-target refusal, and — for the cycle that crosses the socket — bridge-internal in-flight state
+that refuses app *X* raising at agent *A* while *A*'s raise into *X* is still being handled. There
+is no route on the bus message either: only the container's provider sends these requests, so a
+route could only ever hold the container itself, which the self-target refusal already covers. A
+cycle through two cooperating peer agents is bounded only by the per-agent quotas.
+The topic is answered in every topology, with bridging on or off, and a request whose envelope
+source is not `Bridge:KernelAppId` is refused `UNAUTHORIZED`.
 
 ## Per-agent quota refusal (Stage 5 batch 4c — shedding, not evicting)
 
@@ -1263,7 +1267,7 @@ sequenceDiagram
 | `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister` (from an app on graceful close, **and from the kernel on eviction** so the router releases native demand), `bridge.resync`, `task.complete` (deferred terminal result) |
 | `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct; owned by the kernel and forwarded to the bridge link in kernel topology |
 | `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
-| `platform/fdc3/remote` | request | container → bridge remote intents: `fdc3.remote.findIntent` / `fdc3.remote.findIntentsByContext` (peer fan-out, answered with the `sources`/`errorSources`/`errorDetails` trio) and `fdc3.remote.raiseIntent` (forwarded to the owning agent; **both** raise phases come back on the one response) |
+| `platform/fdc3/remote` | request | container → bridge remote intents: `fdc3.remote.findIntent` / `fdc3.remote.findIntentsByContext` (peer fan-out, answered with the `sources`/`errorSources`/`errorDetails` trio; a `findIntentsByContext` that finds nothing and had no failing peer is `NoAppsFound`, the same rule as `findIntent`) and `fdc3.remote.raiseIntent` (forwarded to the owning agent; **both** raise phases come back on the one response) |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
 | `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |

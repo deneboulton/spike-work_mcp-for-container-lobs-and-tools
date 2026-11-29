@@ -62,11 +62,11 @@ internal sealed class BridgeHost : WebApplicationFactory<Program>
     /// </param>
     /// <param name="overrides">
     /// Last-resort service substitution, for the states a configured host cannot be driven into.
-    /// Used by two scenarios, both of them READINESS VERDICTS rather than data paths: the
-    /// disconnected bus (which otherwise needs a real OpenFin runtime to be absent in a way
-    /// TestServer cannot arrange) and the draining host (the generic host refuses to have
-    /// IHostApplicationLifetime replaced, and StopApplication() on a TestServer disposes the
-    /// provider before a request can land). Nothing in the FDC3 data path is ever stubbed through
+    /// Used by scenarios that are about the HOST rather than data paths: the disconnected bus
+    /// (which otherwise needs a real OpenFin runtime to be absent in a way TestServer cannot
+    /// arrange), the draining host (the generic host refuses to have IHostApplicationLifetime
+    /// replaced, and StopApplication() on a TestServer disposes the provider before a request can
+    /// land), and the start order (a recording registry and a last-registered probe service). Nothing in the FDC3 data path is ever stubbed through
     /// here — the isolation, slow-consumer, failure and shutdown suites all drive the real
     /// composition, which is what makes them evidence.
     /// </param>

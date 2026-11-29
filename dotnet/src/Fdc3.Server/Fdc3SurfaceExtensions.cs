@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Platform.Core.Admission;
 using Platform.Hosting;
 
 namespace Fdc3.Server;
@@ -252,7 +253,7 @@ internal sealed class Fdc3ProtocolSurface(
             ["enabled"] = options.Enabled,
             ["authRequired"] = options.AuthRequired,
             // The origin policy in force, not merely whether one exists. An empty list is the
-            // operationally interesting answer — it means browser clients are unrestricted — and
+            // operationally interesting answer — it means no browser client is admitted at all — and
             // an operator debugging a portal that cannot connect needs to compare the exact
             // strings this process bound against the origin their browser is actually sending.
             // Origins are public by construction (the browser puts them on the wire), so this
@@ -264,7 +265,6 @@ internal sealed class Fdc3ProtocolSurface(
             ["outboundQueueDepth"] = options.OutboundQueueDepth,
             ["maxInFlightRequestsPerAgent"] = options.MaxInFlightRequestsPerAgent,
             ["maxRequestsPerSecondPerAgent"] = options.MaxRequestsPerSecondPerAgent,
-            ["maxRemoteHops"] = options.MaxRemoteHops,
             ["handshakeTimeoutMs"] = options.HandshakeTimeoutMs,
             ["agentTtlMs"] = options.AgentTtlMs,
             ["degradedGraceMs"] = options.DegradedGraceMs,

@@ -83,6 +83,23 @@ public class TaskStoreTests
         Assert.Equal(TaskState.Cancelled, after!.State);
     }
 
+    [Theory]
+    [InlineData(TaskState.Completed, TaskState.Failed)]
+    [InlineData(TaskState.Failed, TaskState.Completed)]
+    public void The_first_settlement_wins_and_a_second_result_never_overwrites_it(TaskState first, TaskState second)
+    {
+        var (store, _) = NewStore();
+        store.Create("t1", "sess-1", null);
+        store.StoreResult("t1", first, JsonOf("""{ "attempt": 1 }"""));
+
+        // A client polling tasks/get must never see a settled task change its answer: the
+        // terminal record is the one the client may already have acted on.
+        var after = store.StoreResult("t1", second, JsonOf("""{ "attempt": 2 }"""));
+
+        Assert.Equal(first, after!.State);
+        Assert.Equal(1, store.GetResult("t1")!.Value.GetProperty("attempt").GetInt32());
+    }
+
     [Fact]
     public void Retention_sweep_drops_terminal_tasks_after_the_window_but_keeps_working_ones()
     {

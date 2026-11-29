@@ -105,9 +105,11 @@ flowchart TB
 ### The boundaries, and why they are drawn as four kinds of line
 
 - **Solid arrows cross a process boundary over a loopback socket.** `/mcp` (HTTP), `/fdc3`
-  (WebSocket), and in dev `/bus` (WebSocket). Loopback is **not** an authorisation boundary — any
+  (WebSocket), and in dev `/bus` (WebSocket, mapped only with the dev transport
+  `Bridge:Transport=wshub`). Loopback is **not** an authorisation boundary — any
   local process can reach these — which is why every one of them has a bulkhead of its own:
-  per-agent quotas and frame ceilings on `/fdc3`, origin admission before the upgrade, the
+  per-agent quotas and frame ceilings on `/fdc3`, `Origin` admission on `/mcp` and `/fdc3` (a
+  browser origin must be listed; native clients send none), the
   ingress gate on the kernel side.
 - **Dotted arrows are the platform bus.** Inside the container it is the OpenFin
   Inter-Application Bus (one transport per window, the bridge on its own seat); in the dev browser

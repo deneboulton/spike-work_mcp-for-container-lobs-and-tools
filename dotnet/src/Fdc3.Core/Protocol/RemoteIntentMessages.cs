@@ -21,7 +21,7 @@ namespace Fdc3.Core.Protocol;
 // The vocabulary is deliberately FDC3's own (AppIntent, AppMetadata, IntentResolution,
 // IntentResult, AppIdentifier with `desktopAgent`, the ResolveError/ResultError literals), so a
 // reader who knows the standard recognises the payloads even though the envelope is ours. What
-// is NOT FDC3 is `route` and the responses' provenance trio — see the notes on each.
+// is NOT FDC3 is the responses' provenance trio — see the notes on each.
 // ============================================================================
 
 /// <summary>Bus topics the FDC3 surface owns. Not an FDC3 concept — our fabric's addressing.</summary>
@@ -85,7 +85,6 @@ public sealed record RemoteFindIntentRequest
     [JsonPropertyName("context")] public JsonElement? Context { get; init; }
     [JsonPropertyName("resultType")] public string? ResultType { get; init; }
     [JsonPropertyName("source")] public AppIdentifier? Source { get; init; }
-    [JsonPropertyName("route")] public IReadOnlyList<string>? Route { get; init; }
 }
 
 /// <summary>
@@ -98,7 +97,6 @@ public sealed record RemoteFindIntentsByContextRequest
     [JsonPropertyName("context")] public required JsonElement Context { get; init; }
     [JsonPropertyName("resultType")] public string? ResultType { get; init; }
     [JsonPropertyName("source")] public AppIdentifier? Source { get; init; }
-    [JsonPropertyName("route")] public IReadOnlyList<string>? Route { get; init; }
 }
 
 /// <summary>
@@ -115,13 +113,12 @@ public sealed record RemoteFindIntentsByContextRequest
 /// it — it is what lets the bridge refuse the one cycle it can actually see: app X raising at
 /// agent A while A's raise INTO X is still being handled (see <c>IRaiseLoopGuard</c>).</para>
 ///
-/// <para><see cref="Route"/> is the bounded hop history, and its limit is honest: FDC3 bridging
-/// frames are spec-fixed, so a route can never be carried ACROSS the socket to a peer agent —
-/// adding a field to a bridging frame would break conformance and every conforming agent. It
-/// therefore bounds the chain this bridge can see (container → bridge → …), and exists so that a
-/// future relay path cannot recurse unboundedly. <c>Fdc3BridgeOptions.MaxRemoteHops</c> is the
-/// ceiling; a target already in the route is refused outright. What it cannot bound — a cycle
-/// through two cooperating peer agents — is recorded in docs/PRODUCTION-READINESS.md.</para>
+/// <para>There is deliberately no hop history on these requests. Only the container's provider
+/// sends them, and FDC3 bridging frames are spec-fixed, so no route could ever be carried ACROSS the
+/// socket to a peer agent: a hop list here could only ever hold the container itself, a case the
+/// self-target refusal already covers. The cycle a route could not see either way, an app raising
+/// back at the agent whose raise it is handling, is <c>IRaiseLoopGuard</c>'s; a cycle through two
+/// cooperating peer agents is bounded by per-agent quotas (docs/PRODUCTION-READINESS.md).</para>
 /// </summary>
 public sealed record RemoteRaiseIntentRequest
 {
@@ -130,7 +127,6 @@ public sealed record RemoteRaiseIntentRequest
     [JsonPropertyName("context")] public required JsonElement Context { get; init; }
     [JsonPropertyName("app")] public required AppIdentifier App { get; init; }
     [JsonPropertyName("source")] public AppIdentifier? Source { get; init; }
-    [JsonPropertyName("route")] public IReadOnlyList<string>? Route { get; init; }
 }
 
 /// <summary>

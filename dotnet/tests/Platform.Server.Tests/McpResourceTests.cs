@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 
 namespace Platform.Server.Tests;
@@ -26,6 +27,24 @@ public sealed class McpResourceTests
         app.HostChannel(Registrations.BlotterChannel, () => Blotter(status));
         await app.RegisterAsync(Registrations.For(app, tools: [Registrations.OrderTool()], resources: [Registrations.Blotter]));
         return app;
+    }
+
+    /// <summary>
+    /// [MCP 2025-11-25] The session-era code for the same fact the modern suite pins as -32602:
+    /// "Resource not found: `-32002`" (spec/mcp/2025-11-25/docs/specification/2025-11-25/server/
+    /// resources.mdx). One handler serves both eras, so the code is the era decision.
+    /// </summary>
+    [Fact]
+    public async Task A_read_of_a_uri_no_app_serves_is_resource_not_found_on_a_session()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var client = await McpHarness.ConnectClientAsync(host);
+
+        var refusal = await Assert.ThrowsAsync<McpProtocolException>(async () =>
+            await client.ReadResourceAsync("app://nobody/serves-this"));
+
+        Assert.Equal(McpErrorCode.ResourceNotFound, refusal.ErrorCode);
+        Assert.Contains("NO_HANDLER", refusal.Message, StringComparison.Ordinal);
     }
 
     [Fact]

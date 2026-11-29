@@ -148,6 +148,20 @@ public sealed record BridgeOptions
     public int TaskPollIntervalMs { get; init; } = 1_000;
 
     /// <summary>
+    /// Browser origins permitted to call <c>/mcp</c>. Empty (the default) admits no browser origin;
+    /// a native MCP client sends no <c>Origin</c> and is admitted either way. Values are whole
+    /// origins (scheme, host and port), compared case-insensitively with a trailing slash
+    /// tolerated, and there is no wildcard. The rule is <see cref="Admission.OriginPolicy"/>, shared
+    /// with <c>/fdc3</c>; the MCP surface applies it because the transport requires it.
+    ///
+    /// <para>Listing an origin is necessary, not sufficient, for a browser page: the bridge sends no
+    /// CORS headers, so an ordinary browser's preflight for a JSON POST fails and the call never
+    /// reaches the endpoint. A listed origin admits a client that sends <c>Origin</c> without enforcing
+    /// CORS, such as a proxy forwarding a page's request.</para>
+    /// </summary>
+    public IReadOnlyList<string> McpAllowedOrigins { get; init; } = [];
+
+    /// <summary>
     /// Minimum gap between two <c>notifications/progress</c> the bridge relays to one MCP
     /// session (latest-wins throttle). A second line of defence on top of the router's own
     /// throttling, so a chatty upstream can never flood a session. Progress is advisory, so

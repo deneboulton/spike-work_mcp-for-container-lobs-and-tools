@@ -228,7 +228,10 @@ client.registerIntentTool({
   remains available when the listener genuinely lives far from registration.
 - **`timeoutMs`** (optional) is the deadline the bridge enforces on the whole round trip.
   If your handler doesn't answer in time the call fails as a structured error — never a
-  hang.
+  hang. It must be a positive integer no larger than 120 000 (two minutes); the same bound is
+  checked by the SDK's schema and again by the bridge, per item, so a tool with an
+  out-of-range value is dropped from the registration rather than half-honoured.
+  A handler that returns nothing is fine: the bridge reads the missing reply as JSON `null`.
 
 > **Under the container, the same `handler` is ALSO reachable over native FDC3** — no app
 > code change. In kernel topology under OpenFin, the platform wires your intent listener
@@ -464,7 +467,10 @@ Four things worth knowing before you use it:
   an object with no `type`, the `X` from `channel<X>` is stamped on — which is what makes a
   subscriber's typed `addContextListener(X, …)` match. Publish a typed context and yours is kept.
 - **Use a channel id nothing else owns.** It must not collide with a `registerResource`
-  `channelId`, or MCP subscribers and FDC3 holders will fight over one producer's demand count.
+  `channelId`, or MCP subscribers and FDC3 holders would fight over one producer's demand
+  count (both publish an absolute `channel.listeners` count on that channel). The bridge
+  refuses a tool whose `resultChannelId` equals a resource's channel id in the same
+  registration.
 
 Nothing streams until a caller actually subscribes: the demand edge is the consumer's context
 listener, not the handover. `unregisterTool(name)` (and `close()`) stops the producer.

@@ -218,7 +218,9 @@ public sealed class BusConnection : IBusConnection
                             ?? new ErrorPayload { Code = ErrorCodes.Internal, Message = "malformed error payload" };
                 throw PlatformBusException.From(error);
             }
-            return reply.Payload;
+            // A TypeScript handler that returns nothing replies with no `payload` member at all.
+            // Every reply passes this one seam, so "no payload" becomes JSON null here once.
+            return PlatformJson.NullIfAbsent(reply.Payload);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_lifetime.IsCancellationRequested)
         {

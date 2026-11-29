@@ -1,6 +1,6 @@
-using Fdc3.Core.Connection;
+using Platform.Core.Admission;
 
-namespace Fdc3.Core.Tests;
+namespace Platform.Core.Tests;
 
 /// <summary>
 /// The <c>Origin</c> admission rule. Two of these cases are the whole point of the feature and
@@ -11,12 +11,20 @@ public class OriginPolicyTests
 {
     private static readonly string[] Portal = ["https://portal.example.com"];
 
-    // --- the two allow cases, which are different in kind ---------------------
+    // --- the default, and the native-client guarantee --------------------------
 
     [Fact]
-    public void No_policy_configured_admits_any_origin()
+    public void No_list_configured_refuses_every_browser_origin()
     {
-        Assert.True(OriginPolicy.IsAllowed("https://anything.test", []));
+        // The safe default: a browser origin is the case this rule exists for, so an empty list
+        // admits none rather than all.
+        Assert.False(OriginPolicy.IsAllowed("https://anything.test", []));
+    }
+
+    [Fact]
+    public void No_list_configured_still_admits_a_client_that_sends_no_origin()
+    {
+        Assert.True(OriginPolicy.IsAllowed(null, []));
     }
 
     [Theory]

@@ -20,8 +20,9 @@ namespace Fdc3.Core.Intents;
 // while separately handling something from A — is accepted deliberately: a refusal names itself
 // loudly, and a livelock does not.
 //
-// Reentrancy, not depth: this bounds a cycle through the container, whereas the route/hop ceiling
-// on RemoteRaiseIntentRequest bounds chain LENGTH. Neither subsumes the other.
+// Reentrancy, not depth: this bounds a cycle through the container. There is no chain-length bound
+// on remote raises: only the provider sends them and bridging frames cannot carry a hop list
+// across a peer, so a cycle through two cooperating peer agents is bounded by per-agent quotas.
 // ============================================================================
 
 /// <summary>Tracks in-flight inbound raises so the outbound path can refuse to close the loop.</summary>

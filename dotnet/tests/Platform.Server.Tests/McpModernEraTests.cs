@@ -299,6 +299,25 @@ public sealed class McpModernEraTests
         Assert.Contains("FILLED", contents.Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// "If the requested resource does not exist, servers **MUST** return a JSON-RPC error with
+    /// code `-32602` (Invalid Params)" (spec/mcp/2026-07-28/docs/specification/2026-07-28/server/
+    /// resources.mdx). A URI no live app serves is that case; the message keeps the platform code
+    /// so a human reading it learns why.
+    /// </summary>
+    [Fact]
+    public async Task A_read_of_a_uri_no_app_serves_is_invalid_params()
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        await using var client = await McpHarness.ConnectModernClientAsync(host);
+
+        var refusal = await Assert.ThrowsAsync<McpProtocolException>(async () =>
+            await client.ReadResourceAsync("app://nobody/serves-this"));
+
+        Assert.Equal(McpErrorCode.InvalidParams, refusal.ErrorCode);
+        Assert.Contains("NO_HANDLER", refusal.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_resource_template_is_read_and_completed_by_the_providing_app()
     {
