@@ -288,7 +288,7 @@ sequenceDiagram
     B->>K: Envelope kind=request (IAB or /bus)
     Note over K: bind payload (malformed ⇒ ProtocolError)<br/>IngressGate.validate (⇒ Unauthorized)
     K->>W: request platform/router/route: router.route {invocation}
-    Note over W: request-backed ⇒ bus.request(binding.topic)<br/>intent-backed ⇒ kernel.query.handlers on platform/kernel/query;<br/>none live ⇒ AppLauncher.launch, poll until live
+    Note over W: request-backed ⇒ bus.request(binding.topic)<br/>intent-backed ⇒ kernel.query.handlers on platform/kernel/query#59;<br/>none live ⇒ AppLauncher.launch, poll until live
     W->>A: native fdc3.raiseIntent(intent, context, {appId})<br/>or request platform/intents/name: intent.raise
     Note over A: zod-validate input (the one body both planes share)<br/>run the handler
     A-->>W: result · progress frames · deferred envelope · toolResult{resourceLinks}
@@ -328,7 +328,7 @@ sequenceDiagram
     Note over H: accumulate to MaxFrameBytes + 1
     H->>Reg: DeliverAsync(session, bytes)
     Note over Reg: BridgingFrameCodec.Decode<br/>(not JSON / no type / too large ⇒ close 1002 or 1009)<br/>schema verdict: warn ⇒ InboundSchemaReporter, off the loop<br/>refuse ⇒ SchemaRefusals, on the loop
-    Note over Reg: state switch: Connecting ⇒ handshake only;<br/>Active ⇒ response → its waiter, request → router
+    Note over Reg: state switch: Connecting ⇒ handshake only#59;<br/>Active ⇒ response → its waiter, request → router
     Reg->>Rt: HandleAsync(session, frame)
     Note over Rt: Quota.TryAdmit (⇒ ResolverUnavailable)<br/>Fdc3Json.TryBind (⇒ MalformedMessage)<br/>target = meta.destination.desktopAgent ?? payload.app.desktopAgent
     alt target is another connected agent
