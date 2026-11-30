@@ -136,7 +136,7 @@ listener, the resource plane's channel creation); both now answer no result inst
   result channel for instance id = app id, which `FindInstance` never finds, so the channel closes at the next registry
   change. Fix: wait for (or look up again) the launched instance before minting, or re-key the channel once it
   registers. Test-first in `IntentCatalogTests`.
-- [ ] **The bus delivers by topic, not by recipient, so nothing on it is private (found 2026-11-30).** Both transports
+- [x] **The bus delivers by topic, not by recipient, so nothing on it is private (found 2026-11-30).** Both transports
   are topic fan-out with no check on who subscribes: `OpenFinTransport` (TS) publishes with `iab.publish(topic, …)` and
   subscribes with `iab.subscribe({ uuid: '*' }, topic, …)`; the .NET transport uses `Publish`/`Subscribe(topic)`; the
   dev hub (`BusHub.MutateTopics`) adds any member's `sub` unchecked. So any realm participant (any local process on
@@ -146,8 +146,19 @@ listener, the resource plane's channel creation); both now answer no result inst
   republishes each datum as `channel.data` on the topic. `/mcp` being unauthenticated is the same exposure at the
   other end and is tracked separately.
   The fix is **Brief 5** under *"Ready to hand to a Fable agent"*: a bus hub in the platform provider window that
-  delivers per recipient under a policy. **Status (2026-11-30):** built, through four Opus review rounds; all unit
-  suites green. Not ticked until the orchestrator's live run in a fresh container passes (Brief 5's "Done when").
+  delivers per recipient under a policy. **Delivered (2026-11-30, PR #82):**
+  - built through four Opus review rounds, with all unit suites green;
+  - the live run in a fresh container passed all six checks:
+    - the hub runs;
+    - MCP tools, resources, streams and an approval task work end to end;
+    - a desk's subscribe to another desk's inbox is refused;
+    - a foreign desk subscribed to a channel received nothing in 14 s while the bridge got updates, and its snapshot
+      request was refused;
+    - a wrong bus key is refused;
+    - apps keep registering with the bridge down;
+    - launch-on-intent works through the ledger;
+  - the router window's runtime identity is `{ uuid: "interop-router", name: "interop-router" }`, matching D4's
+    default. The script is `design-transfer/local-only/live-brief5.mjs`.
 
 ## Core build → tagged `v0.1-app-direct`
 
@@ -2411,7 +2422,7 @@ at registration, like the icon rule. Tests in `packages/platform/test`.
 `findIntentsByContext` from a desk is filtered; a raise at a desk with no native listener times out and does NOT run
 when the listener appears; a resource handover forced to fail recovers without the subscriber re-subscribing.
 
-### Brief 5 — a bus that delivers per recipient (written 2026-11-30)
+### Brief 5 — a bus that delivers per recipient (written 2026-11-30) — DELIVERED (PR #82, live run passed 2026-11-30)
 
 *Library work in `packages/kernel` (the hub and its policy), `packages/interop` (the TS transport and the wire),
 `dotnet/src/Platform.Core` (the wire twin) and `dotnet/src/Platform.Server/OpenFin` (the .NET transport), plus the
@@ -2703,6 +2714,17 @@ Follow-ons from Brief 1 that are recorded as honest gaps in `docs/CAPABILITIES.m
   orchestrator live check the day a collector (e.g. an OTel Collector or Jaeger on `:4318`) is
   available: point both `Telemetry:Otlp` and `VITE_OTLP_TRACES_URL` at it and confirm one trace
   shows the bridge's and the container's spans together.
+- [ ] **`tasks/get` is refused without an `Mcp-Name` header (found in the Brief 5 live run, 2026-11-30).** A raw
+  2026-07-28 `tasks/get` got `-32020 "Missing required Mcp-Name header."`. The vendored spec's header table
+  (`spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/transports/streamable-http.mdx:291`) requires `Mcp-Name`
+  only for `tools/call`, `resources/read` and `prompts/get` requests, and the vendored tasks extension
+  (`docs/extensions/tasks/overview.mdx`) says nothing about headers. So the requirement comes from the SDK
+  (`ModelContextProtocol.AspNetCore` / `.Extensions.Tasks` 2.3.0), not from us. To do: confirm in the SDK source, then
+  either a narrow fix at our seam or an upstream report, and an assembled-host test in `McpModernEraTests`. Related: the
+  TS client SDK throws `UNSUPPORTED_RESULT_TYPE` on a `resultType: "task"` reply, so the live script drives tasks with
+  raw POSTs (`design-transfer/local-only/live-brief5.mjs`).
+- [ ] **The kernel's header keeps showing the last bridge id while no bridge is connected** (same live run). Demo UI
+  only.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
