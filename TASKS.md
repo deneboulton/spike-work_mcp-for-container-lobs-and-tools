@@ -135,13 +135,31 @@ listener, the resource plane's channel creation); both now answer no result inst
   `IntentCatalog` (launch path) names the instance `liveInstance ?? appId`; with no live instance yet it mints the
   result channel for instance id = app id, which `FindInstance` never finds, so the channel closes at the next registry
   change. Fix: wait for (or look up again) the launched instance before minting, or re-key the channel once it
-  registers. Test-first in `IntentCatalogTests`. `ResultChannelRegistry.ReconcileCreators`
-  treats only `LiveByApp()`'s one visible instance per app as live, so when a second window registers, channels the
-  first window created are torn down although it is still alive. Fix: judge a creator by its own instance
-  (`FindInstance`), not by which instance is visible. Test-first in `ResultChannelTests`.
-
-After this lands: bring `design-transfer/mcp-bridge-build-guide.md` (untracked) up to the fixed code — its sections
-5.2, 8.3, 8.8, 9.1–9.3, A.2 and 20 describe the Brief 4 defects as built.
+  registers. Test-first in `IntentCatalogTests`.
+- [ ] **The bus delivers by topic, not by recipient, so nothing on it is private (found 2026-11-30).** Both transports
+  are topic fan-out with no check on who subscribes: `OpenFinTransport` (TS) publishes with `iab.publish(topic, …)` and
+  subscribes with `iab.subscribe({ uuid: '*' }, topic, …)`; the .NET transport uses `Publish`/`Subscribe(topic)`; the
+  dev hub (`BusHub.MutateTopics`) adds any member's `sub` unchecked. So any realm participant (any local process on
+  the hub) can subscribe to `platform/replies/<instanceId>` and read another participant's tool arguments, results and
+  progress, or to `platform/channels/<channelId>` (the id is public in every registration) and read resource data.
+  That includes a PrivateChannel stream: it is private from the app to the router, then the native resource bridge
+  republishes each datum as `channel.data` on the topic. `/mcp` being unauthenticated is the same exposure at the
+  other end and is tracked separately.
+  **Facts for the design, from the adapter and runtime as shipped:** `OpenFin.Net.Adapter` 44.146.0's
+  `IInterApplicationBus` has `Publish(topic, message)` and `Subscribe`/`Unsubscribe` only, so a directed IAB send
+  cannot be the .NET answer. Its Channel API is point-to-point: `IChannels.CreateProvider`/`CreateClient`,
+  `IChannelProvider.DispatchAsync(ChannelEndpoint, topic, payload)` to one connected client, client
+  `DispatchAsync` to the provider, and `ClientConnected`/`ClientDisconnected` events whose `Client.RemoteEndpoint` is a
+  `ChannelEndpoint` (`Uuid`, `ChannelName`, `ChannelID`). The .NET surface exposes the client's uuid, not its window
+  name; whether that suffices to tell two windows of one app apart is an **open question** to settle against the
+  runtime bundle before relying on it. **Direction:** carry the OpenFin bus over a Channel whose provider is a routing hub with the same
+  subscribe/route model as `BusHub`, so one routing policy serves both transports: an inbox topic is subscribable only
+  by the connection that owns that instance id, a channel topic's `channel.data` goes to the parties the policy names,
+  and each envelope's sender is the connection's attested identity (which also closes "the bridge attests nothing").
+  **Open decision before any code: who hosts the hub in the container.** The bridge (one hub implementation in
+  `Platform.Core`, but app-to-app bus traffic stops when the bridge is down) or the platform provider window (always
+  up for the session, but a second hub implementation in TypeScript, and app-direct has no provider). Test-first in
+  `BusHub` tests for the policy, then the transports.
 
 ## Core build → tagged `v0.1-app-direct`
 
