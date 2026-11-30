@@ -24,6 +24,32 @@ public class CapabilityRegistryTests
         Assert.Single(registry.LiveByApp());
     }
 
+    /// <summary>
+    /// Two live instances of one app (two windows of it) must not alternate as the app's visible
+    /// surface. Heartbeats, and the re-registration every app sends on each bridge hello, refresh
+    /// an instance without making it newer: the instance that FIRST registered most recently wins,
+    /// so a restarted app still replaces its dying predecessor, and nothing flips afterwards.
+    /// </summary>
+    [Fact]
+    public void Two_live_instances_of_one_app_do_not_alternate_with_heartbeats_or_re_registration()
+    {
+        var time = new FakeTimeProvider();
+        var registry = NewRegistry(time);
+
+        registry.Register(FxTraderRegistration("inst-old"), "s1");
+        time.Advance(TimeSpan.FromSeconds(1));
+        registry.Register(FxTraderRegistration("inst-new"), "s1");
+        Assert.Equal("inst-new", Assert.Single(registry.LiveByApp()).InstanceId);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        registry.Heartbeat("fx-trader", "inst-old");
+        Assert.Equal("inst-new", Assert.Single(registry.LiveByApp()).InstanceId);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        registry.Register(FxTraderRegistration("inst-old"), "s1"); // the hello re-send
+        Assert.Equal("inst-new", Assert.Single(registry.LiveByApp()).InstanceId);
+    }
+
     [Fact]
     public void Stores_resource_templates_and_strips_an_invalid_one()
     {

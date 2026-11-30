@@ -10,6 +10,14 @@ public sealed record RegisteredApp
 {
     public required CapabilityRegistration Registration { get; init; }
     public required DateTimeOffset LastSeen { get; init; }
+
+    /// <summary>
+    /// When this INSTANCE first registered, kept across its re-registrations. Which instance of an
+    /// app is visible is decided by this, not by <see cref="LastSeen"/>: heartbeats and the
+    /// re-registration every app sends on each bridge hello refresh liveness, and if they also chose
+    /// the visible instance, two live windows of one app would alternate at every heartbeat.
+    /// </summary>
+    public required DateTimeOffset RegisteredAt { get; init; }
 }
 
 public sealed record RegistryChange(bool ToolsChanged, bool ResourcesChanged);
@@ -158,10 +166,13 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         var isNoOp = _byInstance.TryGetValue(registration.InstanceId, out var existing)
                      && RegistrationsEquivalent(existing.Registration, sanitized);
 
+        var now = _time.GetUtcNow();
         _byInstance[registration.InstanceId] = new RegisteredApp
         {
             Registration = sanitized,
-            LastSeen = _time.GetUtcNow(),
+            LastSeen = now,
+            // Kept only for the SAME app: an instance id reused by another app is a new instance to it.
+            RegisteredAt = existing is { } prior && prior.Registration.AppId == registration.AppId ? prior.RegisteredAt : now,
         };
 
         if (isNoOp)
@@ -238,14 +249,16 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
     }
 
     /// <summary>
-    /// Live registrations, newest instance per appId winning (a restarted app briefly
-    /// coexists with its dying predecessor until the TTL sweep catches up).
+    /// Live registrations, one instance per appId: the one that first registered most recently. A
+    /// restarted app therefore replaces its dying predecessor at once (they coexist until the TTL
+    /// sweep), and two live instances of one app (two windows) do not alternate, because
+    /// heartbeats and hello re-registrations refresh an instance without making it newer.
     /// </summary>
     public IReadOnlyList<CapabilityRegistration> LiveByApp()
     {
         return _byInstance.Values
             .GroupBy(a => a.Registration.AppId)
-            .Select(g => g.OrderByDescending(a => a.LastSeen).First().Registration)
+            .Select(g => g.OrderByDescending(a => a.RegisteredAt).ThenBy(a => a.Registration.InstanceId, StringComparer.Ordinal).First().Registration)
             .ToList();
     }
 
