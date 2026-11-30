@@ -87,6 +87,63 @@ public sealed class McpModernEraTests
 
     // ---- tools -----------------------------------------------------------------
 
+    /// <summary>
+    /// A spec-following client is not refused for omitting a header the spec does not ask for.
+    /// The transport page's table requires <c>Mcp-Name</c> only for "`tools/call`,
+    /// `resources/read`, `prompts/get` requests" (spec/mcp/2026-07-28
+    /// basic/transports/streamable-http.mdx), and the tasks extension page says nothing about
+    /// headers. The SDK's tasks extension (2.3.0) nevertheless registers tasks/get, tasks/update
+    /// and tasks/cancel with a routing parameter of <c>taskId</c>, which makes its HTTP layer
+    /// demand <c>Mcp-Name</c> on them; the bridge clears that at its composition root. Written
+    /// against a task id nobody issued, and asserting the HANDLER's own answer — not merely the
+    /// absence of the header refusal, which a different refusal (Accept, protocol version, Origin)
+    /// would also satisfy. tasks/get on an unknown id is the extension's -32602 "Unknown task";
+    /// tasks/update and tasks/cancel on one succeed, because the bridge's store treats both as
+    /// no-ops for an id it does not hold.
+    /// </summary>
+    [Theory]
+    [InlineData("tasks/get", "\"code\":-32602,\"message\":\"Unknown task")]
+    [InlineData("tasks/update", "\"result\"")]
+    [InlineData("tasks/cancel", "\"result\"")]
+    public async Task Task_methods_do_not_require_an_Mcp_Name_header_the_spec_does_not_ask_for(string method, string handlerAnswer)
+    {
+        using var host = BridgeHost.Create(McpHarness.Settings());
+        using var http = host.CreateClient();
+        var body = new
+        {
+            jsonrpc = "2.0",
+            id = 7,
+            method,
+            @params = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["taskId"] = "no-such-task",
+                ["_meta"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    [MetaKeys.ProtocolVersion] = ListenStream.ModernRevision,
+                    [MetaKeys.ClientInfo] = new { name = "header-conformance", version = "1.0.0" },
+                    [MetaKeys.ClientCapabilities] = new
+                    {
+                        extensions = new Dictionary<string, object> { ["io.modelcontextprotocol/tasks"] = new { } },
+                    },
+                },
+            },
+        };
+        var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("MCP-Protocol-Version", ListenStream.ModernRevision);
+        request.Headers.Add("Mcp-Method", method);
+        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        using var response = await http.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain("Mcp-Name", text, StringComparison.Ordinal);
+        Assert.True(text.Contains(handlerAnswer, StringComparison.Ordinal), $"expected the handler's answer ({handlerAnswer}); got: {text}");
+    }
+
     [Fact]
     public async Task Tools_list_advertises_the_same_live_registration_and_is_ordered_deterministically()
     {

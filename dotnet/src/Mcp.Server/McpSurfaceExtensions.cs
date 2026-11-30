@@ -518,6 +518,42 @@ public static class McpSurfaceExtensions
             // tasks/cancel trips, and its CallToolResult becomes the task's result.
             .WithTasks(taskStore);
 #pragma warning restore MCP9005
+
+        // [MCP 2026-07-28] Accept tasks/* without an Mcp-Name header. The transport page requires
+        // `Mcp-Name` only for "`tools/call`, `resources/read`, `prompts/get` requests"
+        // (spec/mcp/2026-07-28 docs/specification/2026-07-28/basic/transports/streamable-http.mdx,
+        // "Standard Request Headers"), and the tasks extension page
+        // (docs/extensions/tasks/overview.mdx) defines no header of its own. The SDK's tasks
+        // extension (2.3.0) registers tasks/get, tasks/update and tasks/cancel with a routing
+        // parameter of `taskId`, which makes its HTTP layer refuse those requests with -32020
+        // "Missing required Mcp-Name header" unless the header is sent. Its own client sends one,
+        // so an SDK-to-SDK test never notices; a client written from the spec alone is refused.
+        // Clearing the routing parameter keeps every other check (Mcp-Method still must match)
+        // and only stops demanding a header the spec does not. PostConfigure, because WithTasks
+        // adds its handlers in an ordinary Configure step, which a PostConfigure always follows.
+        // Rejected: forwarding the request through our own handler (it would duplicate the
+        // extension's task semantics), or leaving it and documenting it (it refuses conformant
+        // clients, which is a defect, not a deviation).
+        services.PostConfigure<McpServerOptions>(AcceptTasksWithoutMcpName);
+    }
+
+    private static readonly HashSet<string> TaskMethods = new(StringComparer.Ordinal) { "tasks/get", "tasks/update", "tasks/cancel" };
+
+    // RoutingNameParameter is init-only, so each tasks handler is replaced by a copy without it.
+    // The type has exactly three members (Method, RoutingNameParameter, Handler), so the copy
+    // loses nothing; if a later SDK adds one, this is the place a reimplementation must revisit.
+    private static void AcceptTasksWithoutMcpName(McpServerOptions options)
+    {
+        var handlers = options.RequestHandlers;
+        if (handlers is null) return;
+        for (var i = 0; i < handlers.Count; i++)
+        {
+            var handler = handlers[i];
+            if (handler.Method is { } method && TaskMethods.Contains(method) && handler.RoutingNameParameter is not null)
+            {
+                handlers[i] = new McpServerRequestHandler { Method = handler.Method, Handler = handler.Handler };
+            }
+        }
     }
 }
 
