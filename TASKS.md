@@ -129,7 +129,13 @@ listener, the resource plane's channel creation); both now answer no result inst
   heartbeat (found live: a tool listed, then "which no app registers" four seconds later). Decision: pick the most
   recently REGISTERED instance (a registration time on `RegisteredApp`), so a restarted app still wins over its dying
   predecessor but two live windows no longer alternate. Test-first in `CapabilityRegistryTests`.
-- [ ] **A second window of an app closes the first window's result channels.** `ResultChannelRegistry.ReconcileCreators`
+- [x] **A second window of an app closes the first window's result channels.** (Fixed: a creator is judged by its own
+  instance, `FindInstance`, still registered as the same app.)
+- [ ] **A channel minted on the launch path before the registry catches up is filed under the app id.**
+  `IntentCatalog` (launch path) names the instance `liveInstance ?? appId`; with no live instance yet it mints the
+  result channel for instance id = app id, which `FindInstance` never finds, so the channel closes at the next registry
+  change. Fix: wait for (or look up again) the launched instance before minting, or re-key the channel once it
+  registers. Test-first in `IntentCatalogTests`. `ResultChannelRegistry.ReconcileCreators`
   treats only `LiveByApp()`'s one visible instance per app as live, so when a second window registers, channels the
   first window created are torn down although it is still alive. Fix: judge a creator by its own instance
   (`FindInstance`), not by which instance is visible. Test-first in `ResultChannelTests`.

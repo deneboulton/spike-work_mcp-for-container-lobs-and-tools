@@ -1054,7 +1054,11 @@ point: not two systems, and not one system with a lowest common denominator.
 thing on this surface that can leak. Holder disconnect, holder unsubscribe, the holder's socket
 closing, the creating agent's socket closing, and the creating app being evicted each end it
 deterministically — the last driven off the registry's *level* rather than a lifecycle event, so a
-missed notification cannot strand a channel on a dead instance. The table is in
+missed notification cannot strand a channel on a dead instance. The level read is the creating
+INSTANCE's own registration, not which instance is visible for its app: one instance per app is
+visible on the surface, and a second window opening is not the first one going away. The edge this leaves, on
+purpose: a restarted app's dying predecessor keeps its channels until the TTL sweep removes it, and meanwhile they
+carry the new instance's data, because fan-out keys on the bus channel. The table is in
 docs/FDC3-COVERAGE.md, *"What closes a result channel"*.
 
 **A channel is identified by its creator and its id, and the sender supplies the half the frame

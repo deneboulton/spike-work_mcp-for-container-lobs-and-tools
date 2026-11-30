@@ -351,6 +351,32 @@ public sealed class ResultChannelTests
         Assert.Equal("openfin-container", goodbye.GetProperty("meta").GetProperty("source").GetProperty("desktopAgent").GetString());
     }
 
+    /// <summary>
+    /// A second window of the same app is not the first window going away. Only one instance per app
+    /// is VISIBLE on the surface, but a channel is the creating instance's, and it lives exactly as
+    /// long as that instance does.
+    /// </summary>
+    [Fact]
+    public async Task A_second_window_of_the_app_does_not_close_the_first_windows_channels()
+    {
+        using var h = Build();
+        RegisterStreamingApp(h.Registry, "inst-1");
+        var (session, channel) = await Frames.ConnectAsync(h.Agents, "acme");
+        var minted = h.Channels.MintForContainerApp("fx-trader", "inst-1", BusChannel, "demo.fx.quote");
+        h.Channels.BindHolder(minted.Key, session, HolderApp);
+
+        RegisterStreamingApp(h.Registry, "inst-2"); // a second window of fx-trader opens
+
+        // Synchronous evidence the channel still exists: the registry still routes its frames. (A
+        // goodbye frame travels through the session's asynchronous pump, so "none sent yet" would
+        // prove nothing.)
+        Assert.True(h.Channels.Route(session, Decode(ListenerFrame(PrivateChannelMessageTypes.OnAddContextListener, minted.Channel.Id, null))));
+
+        h.Registry.Unregister("fx-trader", "inst-1"); // the first window closes: now its channel goes
+        var goodbye = await channel.WaitForFrameAsync(PrivateChannelMessageTypes.OnDisconnect);
+        Assert.Equal(minted.Channel.Id, goodbye.GetProperty("payload").GetProperty("channelId").GetString());
+    }
+
     // --- agent-created channels (the relay direction) ------------------------
 
     [Fact]
