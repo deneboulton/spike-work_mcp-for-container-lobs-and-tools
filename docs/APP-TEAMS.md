@@ -239,6 +239,22 @@ client.registerIntentTool({
 > over a real `fdc3.raiseIntent`. Your handler runs behind the identical validation and
 > returns the identical result; you can't tell which plane delivered it, and that's the
 > point — you write the handler once and the platform picks the best available transport.
+>
+> Failures behave the same on both planes too. Throw from your handler, or fail
+> validation, and the caller gets your error's code and message: `HANDLER_ERROR` (or the
+> `PlatformError` code you threw) and `VALIDATION_FAILED`. On the native plane the platform
+> catches the error and returns it to the router rather than letting it escape to the
+> container. An escaped error would reach the caller as a bare `IntentHandlerRejected` and
+> make the container stop delivering that intent to your app until the listener registers
+> again. A failed call never costs you the next one.
+>
+> One native-only rule to know: **a call that arrives after its caller gave up is not run.**
+> The container can't cancel a raise. If your listener isn't ready yet, it holds the call and
+> delivers it when you register, which may be after the caller has already been answered
+> `TIMEOUT`. The router stamps each native call with its deadline, and the platform drops a
+> late delivery without calling your handler, so you never act on an order nobody is waiting
+> for. The stamp (`platform.deadline` on the context) is removed before validation, so your
+> schema and handler never see it, and a strict schema doesn't need to allow it.
 
 > **The same is true outbound: `fdc3.findIntent` and `fdc3.raiseIntent` reach the whole
 > desktop, not just this container.** In kernel topology under OpenFin the kernel *is* the
@@ -468,9 +484,11 @@ Four things worth knowing before you use it:
   subscriber's typed `addContextListener(X, …)` match. Publish a typed context and yours is kept.
 - **Use a channel id nothing else owns.** It must not collide with a `registerResource`
   `channelId`, or MCP subscribers and FDC3 holders would fight over one producer's demand
-  count (both publish an absolute `channel.listeners` count on that channel). The bridge
-  refuses a tool whose `resultChannelId` equals a resource's channel id in the same
-  registration.
+  count (both publish an absolute `channel.listeners` count on that channel). The client
+  enforces it at the call: `registerIntentTool` with a resource's `channelId`, or
+  `registerResource` on a channel a result channel already hosts, throws a `PlatformError`
+  with code `VALIDATION_FAILED` (whichever you register second is the one refused), the way a
+  bad icon does. The bridge refuses the same tool per item as well.
 
 Nothing streams until a caller actually subscribes: the demand edge is the consumer's context
 listener, not the handover. `unregisterTool(name)` (and `close()`) stops the producer.

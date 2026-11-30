@@ -736,7 +736,8 @@ references the OpenTelemetry SDK.
 
 - `attachNativeFdc3(brokerUuid, logger)` → `NativeFdc3 | undefined` — connect to a kernel-owned interop broker and obtain an FDC3 2.0 handle.
 - `Fdc3Subset` / `Fdc3PrivateChannel` / `Fdc3Listener` / `Fdc3IntentResolution` / `Fdc3IntentMetadata` — the structurally-typed sliver of OpenFin's FDC3 2.0 surface (the `on*` function forms; no 2.2 `addEventListener`).
-- `NATIVE_RESULT_TYPE` = `platform.nativeResult`, `wrapNativeResult` / `unwrapNativeResult` — the context-shaped envelope every native intent result rides, because FDC3 2.0 drops a result object with no `type` (`getResult()` → `NoResultReturned`).
+- `NATIVE_RESULT_TYPE` = `platform.nativeResult`, `NativeResultEnvelopeSchema`, `wrapNativeResult` / `wrapNativeFault` / `unwrapNativeResult` — the context-shaped envelope every native intent result rides, because FDC3 2.0 drops a result object with no `type` (`getResult()` → `NoResultReturned`). Two arms: `{ type, value? }` and `{ type, fault: SerializedError }`. `unwrapNativeResult` returns the value or **throws** `PlatformError.fromSerialized(fault)`; `wrapNativeFault` maps a non-`PlatformError` to `HANDLER_ERROR`, as the bus does. The arm is `fault`, never `error`: the OpenFin 44.146.101.5 `getResult()` rejects any result with a truthy `error` member as `IntentHandlerRejected` before reading `type`.
+- `NATIVE_DEADLINE_MEMBER` = `platform.deadline` — the reserved context member carrying a native raise's absolute deadline (epoch ms), stamped by the router and stripped by the app's native listener.
 - `RESOURCE_STREAM_INTENT_PREFIX` = `platform.GetResourceStream:`, `resourceStreamIntent(channelId)` / `resourceStreamChannelId(intent)` — the reserved per-channel stream intent.
 - `RESOURCE_REQUEST_CONTEXT` = `platform.resource.request`, `RESOURCE_DATA_CONTEXT` = `platform.resource.data`.
 
@@ -824,7 +825,8 @@ references the OpenTelemetry SDK.
 **Owns**
 
 - The app-facing contract on `Topics.control`: `bridge.hello` (its own `sessionId`, `heartbeatIntervalMs` default 5 000), `capabilities.register` → `RegistrationAck`, `heartbeat`, `capabilities.unregister`, `task.complete`, `bridge.resync`.
-- The kernel↔bridge link on `KernelTopics.kernelBridge`: forwarded registrations (delegated identity, payload untouched), heartbeat relay, `kernel.registry` launch-metadata push, and **replay of every registration on every bridge hello** (the healing path — no dirty flags, no retry queue).
+- **Per-item acceptance** of `capabilities.register`, at the bridge's granularity (`CapabilityRegistry`): the header (type, `appId`, `instanceId`, `appTitle`, each item list being an array) is parsed strictly, then each tool, resource, template and view with its own schema. Only what parsed is stored and forwarded. The ack has a row per tool and resource (a refused one: `{ name, accepted: false, error }`, the first zod issue's message, `name` falling back to `"(unnamed)"` / `"(no uri)"`); a refused template or view is dropped without a row and only clears `accepted`.
+- The kernel↔bridge link on `KernelTopics.kernelBridge`: forwarded registrations (delegated identity; only the items that parsed, refused tools, resources, templates and views stripped), heartbeat relay, `kernel.registry` launch-metadata push, and **replay of every registration on every bridge hello** (the healing path — no dirty flags, no retry queue).
 - Satellite ingress on `KernelTopics.kernelIngress` — the single choke point every invocation passes through, with a −250 ms hop margin (`Math.max(budget, 500)`) so the innermost timeout surfaces first, and progress relayed up the *same* correlation. The ingress runs under the bus's `bus.serve` span (annotated with `platform.intent` / `platform.target.app_id`), and the router request is made with that context so the next hop nests beneath it; the sampling forward passes its context the same way.
 - Liveness queries on `KernelTopics.kernelQuery` (`kernel.query.handlers`).
 - Sampling forwarding on `Topics.sampling` — app → kernel → bridge, relayed back along both correlations. `samplingForwardTimeoutMs` default 65 000, an **outer** bound only.
@@ -836,7 +838,7 @@ references the OpenTelemetry SDK.
 
 **Refuses, and how it says so**
 
-- Malformed `capabilities.register` → `PlatformError(PROTOCOL_ERROR, 'malformed capabilities.register payload')` on the correlated response, first three zod issues in `details`.
+- Malformed `capabilities.register` **header** (wrong `type`, empty `appId`/`instanceId`, an item list that is not an array) → `PlatformError(PROTOCOL_ERROR, 'malformed capabilities.register payload')` on the correlated response, first three zod issues in `details`. A malformed **item** refuses only that item (see Owns): one bad tool costs the app that tool, not its surface, and the client's sync loop is not sent round the same bad set forever.
 - `registration.appId`/`instanceId` ≠ `env.source` → `VALIDATION_FAILED` naming both sides. Honour-system — it only proves the message is internally consistent, because the sender wrote both.
 - A claimed `appId` the container contradicts → `UNAUTHORIZED` "registration of X refused: claimed appId X but the container attests uuid/name", plus an `unauthorized` activity line naming both. Nothing is registered.
 - A registration whose `instanceId` is already held by a **different** app → `KernelRegistry.register` returns `false` → `UNAUTHORIZED` "instanceId already belongs to another app" + `unauthorized` activity. This is the one claim attestation cannot catch, because everything the rogue says about *itself* is true.
@@ -856,7 +858,7 @@ references the OpenTelemetry SDK.
 - Delivering an invocation → `InteropRouterCore` (the kernel hands off on `KernelTopics.routerRoute`).
 - Native FDC3 brokering → `createKernelInteropOverride`, installed separately at the composition root.
 - Listening to `fin.System` → `ContainerLifecycleWatcher`, injected as a `LifecycleSource` so the control plane keeps zero OpenFin dependency.
-- Schema sanitization of registered tools → the .NET bridge.
+- MCP-surface validation beyond the wire schema (absolute URIs, input schemas of `type: "object"`, view links, result-channel collisions) → the .NET bridge, which judges the forwarded items again.
 - Deciding a satellite's credentials → `IngressGate` (a stub here; see below).
 
 **Gaps and deviations**
@@ -878,7 +880,7 @@ references the OpenTelemetry SDK.
 - `heartbeat(instanceId)` → `false` for unknown instances (the caller's cue to ask for a resync).
 - `unregister(appId, instanceId)`, `sweep(ttlMs)`, `evictByContainerIdentity({ uuid, name? })`.
 - `ownerOfResourceChannel(channelId)` — in-process resolution of a `platform.GetResourceStream:<id>` raise; **not a wire shape**.
-- `liveHandlersOf(intent, contextType?, resultType?)` and `liveIntentsForContextType(contextType?)` — the container's own half of FDC3 discovery, each candidate carrying the `resultType` its binding declares. The result-type filter is exact and excludes apps that declared none — the same rule `IntentCatalog` applies to the socket origin, because a container app and an external agent must get the same answer about the same desks.
+- `liveHandlersOf(intent, contextType?, resultType?)` and `liveIntentsForContextType(contextType?, resultType?)` — the container's own half of FDC3 discovery, each candidate carrying the `resultType` its binding declares. Both apply the one result-type rule (`resultTypeMatches`), and the context-first form omits an intent left with no candidate. The result-type filter is exact and excludes apps that declared none — the same rule `IntentCatalog` applies to the socket origin, because a container app and an external agent must get the same answer about the same desks.
 - `LiveInstance` including the stored `attested` identity, which is what makes a later `window-crashed {uuid, name}` able to name which registrations died.
 - The `changed` event with reasons `register` | `unregister` | `evict`.
 
@@ -913,7 +915,7 @@ references the OpenTelemetry SDK.
 - **Launch-on-intent**: `AppLauncher.launch(entry)` then polling `kernel.query.handlers` every `launchPollIntervalMs` (300) until the app's *own live registration* appears. The registry's intent declarations are routing hints, never schema contracts.
 - Progress narration via `ProgressReporter` (`progressThrottleMs` 100, `progressMaxUpdates` 20), emitted unconditionally — the router cannot know whether the far MCP client asked for it, and the bridge relays only if it did. The "waiting" frame is paced to ~1 s rather than per poll tick.
 - The FDC3 context stamp: `{ ...payload, type: invocation.contextType }` — the router is the last hop that knows the binding.
-- Native delivery (`raiseNative`) when `options.native` is present: `fdc3.raiseIntent(intent, context, { appId })` → `getResult()` → `unwrapNativeResult`, raced against the remaining deadline.
+- Native delivery (`raiseNative`) when `options.native` is present: `fdc3.raiseIntent(intent, context, { appId })` → `getResult()` → `unwrapNativeResult`, raced against the remaining deadline. The context carries the invocation's absolute deadline as `platform.deadline`, because the runtime parks a raise at a listener that is not ready and can deliver it after the caller was answered `TIMEOUT`.
 - `RouterActivity` kinds: `route`, `raise`, `launch`, `launch-blocked`, `error`; the `launchBlocked` event carrying `{ entry, error }`.
 - Trace context: the route runs under the bus's `bus.serve` span (annotated with `platform.intent` / `platform.target.app_id`), and that context is threaded explicitly through the liveness query, the launch wait and the raise, so each is a `bus.request` child of the route and the desk's own span nests under the raise.
 
@@ -928,7 +930,7 @@ references the OpenTelemetry SDK.
 - A launched app that does not register before the deadline → `TIMEOUT` "launched 'X' but it did not register within the invocation deadline", `retryable: true`.
 - `BrowserTabLauncher` blocked by a popup blocker (`window.open` returns `null`) → `PlatformError(INTERNAL, …, { retryable: true })` naming the fix, **and** a `launchBlocked` event so the router window can render a click-to-launch card. This is the dev-browser path; under OpenFin window creation is a platform API and cannot be blocked.
 - `OpenFinWindowLauncher` with no `fin` → `INTERNAL` "OpenFin runtime not available in this window".
-- A native raise that overruns → `TIMEOUT` from `withTimeout`; any other fault is normalised through `PlatformError.from` at the raise seam, because `getResult()` is thinner than our taxonomy.
+- A native raise that overruns → `TIMEOUT` from `withTimeout`. A result in the `fault` arm → the handler's own `PlatformError` (`fromSerialized`), so `HANDLER_ERROR` / `VALIDATION_FAILED` / `TIMEOUT` keep code and message. Any other fault (a runtime rejection) is normalised through `PlatformError.from` at the raise seam, because `getResult()` is thinner than our taxonomy.
 - A native raise **never falls back to the bus** per invocation. A partial-attach container (router native, app not) fails the call honestly rather than papering over a broken fabric.
 - `start()` twice → `PlatformError(INTERNAL, 'router already started')`.
 
@@ -954,10 +956,10 @@ references the OpenTelemetry SDK.
 
 **Owns**
 
-- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable. The caller's `resultType` is passed to **both** halves, so the container's own apps are narrowed by exactly what the fan-out narrows peers by.
+- `handleInfoForIntent` / `handleInfoForIntentsByContext` — the **merge**: the kernel's own registry plus the bridge's `findIntent` fan-out across every connected Desktop Agent, as one answer. Remote candidates carry their own `desktopAgent`, which is what makes them addressable. The caller's `resultType` is passed to **both** halves, so the container's own apps are narrowed by exactly what the fan-out narrows peers by. It is read where the runtime's FDC3 2.0 client puts it (OpenFin 44.146.101.5): `findIntent` sends `{ name, context, metadata: { resultType } }` (`metadata` always present, `resultType` possibly `undefined`); `findIntentsByContext` sends the context alone, or `{ context, metadata: { resultType } }` when a result type was given — that wrapper is unwrapped (an object `context` beside a `metadata` member) and the bridge is sent the real context plus `resultType`. Container discovery lists **live** apps only: a container raise cannot launch (`setIntentTarget` parks an intent at a closed app), so a launchable one would be a candidate the caller cannot reach.
 - `handleFiredIntent` — programmatic targeting via `setIntentTarget`, **never a resolver dialog**.
 - The three-level addressing precedence: an explicit `target.desktopAgent` naming another agent → remote; else an explicit `appId` → local; else `resolveIntentTarget(intent)` (the resource-stream case) → local; else an error.
-- `targetIntent` — the `{uuid,name}` → `{uuid}` fallback some runtimes require.
+- `targetIntent` — one `setIntentTarget({ uuid, name })` call. The runtime looks the target up by window **name** only, never rejects for a missing listener, and parks the intent until one registers; there is no uuid-only retry, which would key the intent under an undefined name. A rejection that does occur reaches the raiser.
 - The **proxy listener** that settles a remote raise's `getResult()`: an interop client to its own broker, one memoised intent listener per intent *name*, the raise targeted at the kernel's own identity, and the relayed remote result returned from that listener.
 - The **proxy PrivateChannel** that makes a remote agent's result channel usable: `createPrivateChannel()` on the kernel's own handle, returned from the proxy listener so `getResult()` settles with a real channel; the three `on*` lifecycle getters reported outward as `fdc3.remote.channelEvent`; inbound broadcasts re-broadcast onto it; and inbound `closed` / a refused ack / `linkLost` each retiring it. Keyed on the PAIR `(desktopAgent, channelId)` — an id is unique only within its creator, and `channelKey` joins on `::`, which `AgentNames.Sanitize` guarantees cannot appear in an agent name.
 - `RemoteChannelLink` — the two-way tap (`deliver` / `linkLost`) handed to the composition root at construction, so the broker stays free of bus plumbing.
@@ -1016,13 +1018,14 @@ references the OpenTelemetry SDK.
 - Channel **discovery by snooping** `platform/control` registrations — no new wire shape and no shadow registry.
 - The late-router heal: a heartbeat from an instance whose registration it never saw earns a `bridge.resync` on `Topics.control`, paced by `RESYNC_REASK_MS` (10 000).
 - Reconciliation of a count flap that lands mid-handover (`engaging` / `dirtyWhileEngaging` — deferred, then reconciled **once** against the final level, never level-triggered forever).
+- **Retry of a failed handover** while the channel's last count is above zero: jittered backoff (`backoffDelay`, full jitter) under a ceiling of 1 s doubling to a 15 s cap (`handoverRetryBaseMs` / `handoverRetryCapMs`). Cancelled, with its backoff reset, by the count reaching 0, a disengage, `rebindNative`, `unwatch` or `stop()`; a handover that lands resets it too. A rebind re-raises every channel with demand on the new fabric at once, a channel waiting out a retry included.
 - `handoverTimeoutMs` default 3 000.
 
 **Refuses, and how it says so**
 
-- A handover that times out or throws → `warn` log "native resource handover failed; bus plane still serves this channel"; `pc`/`dataListener` reset. **No error reaches the MCP side** — the bus plane keeps serving, so mixed containers never break. Re-engages on the next real demand edge.
+- A handover that times out or throws (the raise, `getResult()`, or joining the channel) → `warn` log "native resource handover failed; bus plane still serves this channel"; a channel that was handed over but could not be joined is disconnected; `pc`/`dataListener` reset; the retry above is scheduled. **No error reaches the MCP side** — the bus plane keeps serving, so mixed containers never break, and a natively attached app's producer (which takes demand from the native plane only) starts once a retry lands instead of waiting for the count to leave zero.
 - Demand falling to 0 (or `stop()`) while a handover is in flight → the freshly-minted PC is disconnected rather than leaked. Checked twice: after `getResult()` and again after the awaited `addContextListener`.
-- A registration frame that fails `RegisterCapabilitiesSchema` → returned silently, no reconcile.
+- A registration frame whose header the kernel would refuse (`RegistrationHeaderSchema`) → returned silently, no reconcile. A malformed **resource** in an otherwise good frame is skipped alone, so discovery watches exactly the resources the kernel accepted.
 - `start()` twice → a plain `Error('NativeResourceBridge already started')` (not a `PlatformError`).
 
 **Does not own**
@@ -1037,7 +1040,7 @@ references the OpenTelemetry SDK.
 - One asymmetric edge is accepted: an app whose native attach succeeded while the **router's** failed has handed its demand signal to a consumer that never engages — its producer stalls rather than double-runs (the safe direction).
 - Discovery is snoop-only, so correctness depends on the resync heal; a router that restarts and whose resync frames are all lost stays blind to that instance until it re-registers for another reason.
 
-**Proven by** — `packages/kernel/test/nativeResource.test.ts` (unit; incl. the late-router heal and the mid-handover count flap).
+**Proven by** — `packages/kernel/test/nativeResource.test.ts` (unit; incl. the late-router heal, the mid-handover count flap and, under fake timers, the handover retry: backoff, cap, every cancel path, the join failure and the rebind).
 
 ### ContainerLifecycleWatcher
 
@@ -1148,16 +1151,18 @@ references the OpenTelemetry SDK.
 - Heartbeats at the cadence `bridge.hello` advertises (initial default 5 000).
 - `pagehide` → best-effort `capabilities.unregister` **plus suspend**; `pageshow` with `persisted: true` → resume and re-register. Suspension is the anti-zombie measure: without it a bfcached page's stray timer tick emits a heartbeat, earns a resync, and resurrects a surface nobody can see.
 - `assertIconsSafe` — the registration-time icon scheme guard.
-- Dual-wiring: when `interop.native` is present, the **same** `runValidated` body is also wired via `native.fdc3.addIntentListener`, with results wrapped by `wrapNativeResult`.
+- Dual-wiring: when `interop.native` is present, the **same** `runValidated` body is also wired via `native.fdc3.addIntentListener`. That listener **never throws**: a result is returned as `wrapNativeResult`, and any fault (validation included) as `wrapNativeFault`, because a thrown handler reaches the raiser as a bare `IntentHandlerRejected` and makes the runtime's broker mark the listener not ready. It strips `platform.deadline` from the context before validation and the handler.
 
 **Refuses, and how it says so**
 
 - A duplicate tool name → `PlatformError(VALIDATION_FAILED, 'tool already registered: <name>')`, thrown synchronously at the register call.
 - A duplicate resource `uri` or template `uriTemplate` → `VALIDATION_FAILED` "resource already registered" / "resource template already registered".
+- A `resultChannel.channelId` that is a registered resource's `channelId`, or a resource `channelId` that already hosts a result channel → `VALIDATION_FAILED` `<label>: channel "<id>" is already …; a result channel and a resource cannot share a channel id`, thrown at the register call before anything is hosted, in either order. Both publish an absolute `channel.listeners` count on the channel, so they would overwrite each other's demand. The bridge refuses the same tool per item; this puts the error where the mistake was made.
 - A duplicate view name → `VALIDATION_FAILED` 'view already registered: <name>'; a view name outside the tool-name pattern, or a permission outside the four → a zod `ZodError` thrown at `registerView`. A tool whose `view` names no registered view is **not** caught here: the bridge refuses it per tool in the registration ack
 - An `input` schema that is not an object schema → `VALIDATION_FAILED` `tool "<name>": input schema must be an object schema (got type "<x>")`, at **registration** rather than at call time.
 - An icon `src` that is not `https:` or `data:image/*` → `VALIDATION_FAILED` `<label>: icon src must be an https: URL or a data:image/* URI (rejected "<first 40 chars>")`. This closes `javascript:`, `data:text/html`, `http:`, `file:` at the boundary the platform owns. It is **not** sanitization: a `data:image/svg+xml` payload can still carry active content, and rendering it inert stays the consuming MCP client's job.
-- Handler input failing the registered zod schema → `PlatformError(VALIDATION_FAILED, 'invalid input for tool <name>')` with up to **5** `path: message` issue strings. Identical body on both the bus and native planes.
+- Handler input failing the registered zod schema → `PlatformError(VALIDATION_FAILED, 'invalid input for tool <name>')` with up to **5** `path: message` issue strings. Identical body on both the bus and native planes; on the native plane it is returned in the envelope's `fault` arm rather than thrown, and so is a throwing handler's error.
+- A native delivery whose `platform.deadline` has passed → the `fault` arm with `TIMEOUT`, **without running the handler**. The runtime parks a raise at a listener that is not ready and delivers it on registration, so this is the only point where a call whose caller has given up can still be stopped.
 - Any `register*` / `unregisterTool` / `unregisterResource` / `resolveDeferred` / `requestSampling` after `close()` → `PlatformError(DISCONNECTED, 'platform client closed')`. `whenRegistered()` rejects with the same.
 - A registration ack that fails `RegistrationAckSchema` → `PROTOCOL_ERROR` 'malformed registration ack from bridge'; the sync loop treats it as a failed attempt and retries.
 - A registration attempt that fails for any reason → **retried forever** with jittered backoff. The caller sees nothing except a pending `whenRegistered()` and `warn` logs — there is no give-up path.

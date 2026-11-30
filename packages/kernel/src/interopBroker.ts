@@ -202,11 +202,19 @@ export interface KernelBrokerHooks {
    * result types"* (`api/ref/DesktopAgent.md`) — so the container's own half of the answer
    * filters on exactly what the remote half does, and a container app cannot tell from the
    * result set which half a candidate came from.
+   *
+   * LIVE apps only, on purpose: an app the directory could launch is not a candidate here, unlike
+   * on the router's MCP path. A container raise cannot launch anything — `setIntentTarget` parks
+   * an intent at a closed app rather than starting it — so listing launchable apps would
+   * advertise candidates a container caller has no way to reach.
    */
   localAppsForIntent?: (intent: string, contextType?: string, resultType?: string) => Fdc3AppMetadata[];
 
-  /** Every intent some container app handles for a context type, one AppIntent per intent name. */
-  localIntentsForContext?: (contextType?: string) => Fdc3AppIntent[];
+  /**
+   * Every intent some container app handles for a context type, one AppIntent per intent name,
+   * narrowed by the caller's optional result type with the same rule as {@link localAppsForIntent}.
+   */
+  localIntentsForContext?: (contextType?: string, resultType?: string) => Fdc3AppIntent[];
 
   /** Fan a findIntent out to the Desktop Agents connected to the bridge. */
   findRemoteIntent?: (request: RemoteFindIntent) => Promise<RemoteFindIntentResponse>;
@@ -311,7 +319,14 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         const intent: string = options?.name;
         const context = options?.context;
         const contextType: string | undefined = typeof context?.type === 'string' ? context.type : undefined;
-        const resultType: string | undefined = typeof options?.resultType === 'string' ? options.resultType : undefined;
+        // Where the runtime puts the result type, read from its FDC3 2.0 client rather than from
+        // the adapter's declarations (which name only `{ name, context? }`): `findIntent(e,t,n)`
+        // sends `getInfoForIntent({ name: e, context: t, metadata: { resultType: n } })`
+        // (OpenFin 44.146.101.5, `renderer-injectables/out/main.js`). `metadata` is always present
+        // and its `resultType` is `undefined` when the caller passed none, so only a string counts.
+        // There is no top-level `resultType` in that payload, so none is read.
+        const resultType: string | undefined =
+          typeof options?.metadata?.resultType === 'string' ? options.metadata.resultType : undefined;
         const local = hooks?.localAppsForIntent?.(intent, contextType, resultType) ?? [];
 
         let remote: Fdc3AppMetadata[] = [];
@@ -346,8 +361,22 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
       /**
        * `findIntentsByContext` — the same merge, keyed by intent name so one intent offered by
        * both a container app and a remote one comes back as a single AppIntent with both.
+       *
+       * The argument has two shapes, and which one arrives depends on the CALLER's arguments. The
+       * runtime's FDC3 2.0 client builds it as `const n = t ? { context: e, metadata: { resultType:
+       * t } } : e` (OpenFin 44.146.101.5, `renderer-injectables/out/main.js`) — the context itself
+       * when no result type was asked for, a wrapper around it when one was. Reading the argument's
+       * own `type` in the wrapped case would take the context type as `undefined` and the result
+       * type as nothing, which is how a result-typed search used to come back unfiltered. The
+       * wrapper is recognised by an object `context` beside a `metadata` member; a real FDC3 context
+       * may carry other members, but never that pair as its envelope.
        */
-      async handleInfoForIntentsByContext(context: any, clientIdentity: any): Promise<Fdc3AppIntent[]> {
+      async handleInfoForIntentsByContext(argument: any, clientIdentity: any): Promise<Fdc3AppIntent[]> {
+        const wrapped =
+          typeof argument?.context === 'object' && argument.context !== null && argument?.metadata !== undefined;
+        const context = wrapped ? argument.context : argument;
+        const resultType: string | undefined =
+          wrapped && typeof argument.metadata?.resultType === 'string' ? argument.metadata.resultType : undefined;
         const contextType: string | undefined = typeof context?.type === 'string' ? context.type : undefined;
         const byIntent = new Map<string, Fdc3AppMetadata[]>();
         const merge = (appIntents: Fdc3AppIntent[]): void => {
@@ -358,12 +387,13 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
           }
         };
 
-        merge(hooks?.localIntentsForContext?.(contextType) ?? []);
+        merge(hooks?.localIntentsForContext?.(contextType, resultType) ?? []);
         try {
           const source = callerAppId(clientIdentity);
           const answer = await hooks?.findRemoteIntentsByContext?.({
             type: RemoteIntentMessageTypes.findIntentsByContext,
             context,
+            ...(resultType ? { resultType } : {}),
             ...(source ? { source: { appId: source } } : {}),
           });
           merge(answer?.appIntents ?? []);
@@ -417,17 +447,21 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
       }
 
       /**
-       * Point the runtime at the entity that will handle this intent. Some runtimes reject the
-       * paired `{uuid,name}` shape, so the fallback to `{uuid}` alone is part of the contract for
-       * every caller — a container app on the local path and the kernel's own proxy alike.
+       * Point the runtime at the entity that will handle this intent — a container app on the local
+       * path and the kernel's own proxy alike.
+       *
+       * The runtime targets by WINDOW NAME. Its `setIntentTarget(intent, target)` looks the target
+       * up as `intentClientMap.get(target.name)`; the uuid is never read (OpenFin 44.146.101.5,
+       * `renderer-injectables/out/main.js`). So `name` is the field that must be right, which is
+       * why a target always carries one, and there is no `{ uuid }`-only fallback: it would key
+       * the intent under an undefined name, where no listener can ever be found. Note also what the
+       * runtime does NOT do: it never rejects for a missing listener. With no ready listener under
+       * that name it PARKS the intent, and `intentHandlerRegistered` delivers the last parked one
+       * when a listener appears — the reason the router stamps a deadline on native raises (see
+       * `NATIVE_DEADLINE_MEMBER`). A rejection that does reach here is surfaced to the raiser.
        */
-      private async targetIntent(intent: unknown, identity: { uuid: string; name?: string }): Promise<void> {
-        try {
-          await super.setIntentTarget(intent, identity);
-        } catch (err) {
-          activity(`setIntentTarget({uuid,name}) failed for ${identity.uuid} (${String(err)}); retrying {uuid}`);
-          await super.setIntentTarget(intent, { uuid: identity.uuid });
-        }
+      private async targetIntent(intent: unknown, identity: { uuid: string; name: string }): Promise<void> {
+        await super.setIntentTarget(intent, identity);
       }
 
       /**
@@ -543,7 +577,9 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
           context: { ...(intent?.context ?? { type: NOTHING_CONTEXT_TYPE }), [REMOTE_RAISE_TOKEN]: token },
         };
         try {
-          await this.targetIntent(stamped, me);
+          // The runtime targets by name; a window whose identity reports none is its application's
+          // main window, whose name is its uuid.
+          await this.targetIntent(stamped, { uuid: me.uuid, name: me.name ?? me.uuid });
         } catch (err) {
           // Nothing will ever claim the entry, so release it now rather than waiting for the sweep.
           this.claim(token);
@@ -626,9 +662,12 @@ export function createKernelInteropOverride(hooks?: KernelBrokerHooks): (Interop
         const claimed = typeof token === 'string' ? this.claim(token) : undefined;
         if (!claimed) {
           // Either a delivery arrived after its sweep, or something other than a proxied raise was
-          // targeted at the kernel. Throwing is the honest answer: an intent listener that returns
-          // nothing would silently look like a void result.
-          throw new Error(`no remote answer is waiting for this '${intent}' delivery`);
+          // targeted at the kernel. Throwing would be the more honest word, but in the runtime a
+          // listener whose handler throws is marked NOT READY, and this proxy listener is memoised
+          // per intent for the broker's life and never re-registers: one stray delivery would park
+          // every later remote raise of the intent. So no result, and a line in the activity feed.
+          activity(`no remote answer is waiting for this '${intent}' delivery; answering with no result`);
+          return undefined;
         }
         return claimed.result;
       }

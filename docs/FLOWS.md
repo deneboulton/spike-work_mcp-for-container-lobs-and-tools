@@ -197,9 +197,16 @@ real `fdc3.raiseIntent` instead of a bus `intent.raise`. It is brokered by the k
 `interopOverride` (`handleFiredIntent` → `setIntentTarget`, targeting by `appId`; no
 resolver dialog), and it lands on a **real FDC3 intent listener** the platform API wired
 from the same `handler` on the tool spec — so the app is byte-identical to bus mode. The
-router normalises `IntentResolution.getResult()` and any fault through `PlatformError`, so
-validation and the structured error taxonomy stay ours. Dev/browser and app-direct never
-take this path (`interop.native` is undefined) — they are unchanged.
+app's native listener never throws: every outcome comes back as the context-shaped
+`platform.nativeResult` envelope, the value arm `{ type, value }` or the fault arm
+`{ type, fault: SerializedError }`, and the router's unwrap re-throws a fault as
+`PlatformError.fromSerialized(fault)`, so `HANDLER_ERROR` and `VALIDATION_FAILED` reach the MCP
+caller with their own code and message, exactly as on the bus. A thrown handler would instead
+reach `getResult()` as the bare literal `IntentHandlerRejected`, and the runtime's broker would
+mark that listener not ready for every later raise. The arm is named `fault` because the
+runtime's `getResult()` rejects any result carrying a truthy `error` member before it looks at
+`type`. Dev/browser and app-direct never take this path (`interop.native` is undefined) —
+they are unchanged.
 
 ```mermaid
 sequenceDiagram
@@ -217,25 +224,56 @@ sequenceDiagram
     R->>K: kernel.query.handlers {intent} [bus]
     K-->>R: {handlers: [fx-sales/instance]}
     Note over R: interop.native present →<br/>deliver over the container fabric, target by appId
-    R->>K: fdc3.raiseIntent(CreateFxOrder, {…, type: contextType}, {appId: fx-sales})
-    Note over K: handleFiredIntent → setIntentTarget({uuid: appId, name: appId})<br/>no resolver UI — programmatic
+    R->>K: fdc3.raiseIntent(CreateFxOrder, {…, type: contextType, platform.deadline: epoch ms}, {appId: fx-sales})
+    Note over K: handleFiredIntent → setIntentTarget({uuid: appId, name: appId})<br/>the runtime targets by window NAME, no resolver UI
     K->>App: fired intent delivered to the app's addIntentListener
-    Note over App: SAME validate-then-run handler as the bus path
+    Note over App: strip platform.deadline, then<br/>SAME validate-then-run handler as the bus path<br/>never throws: catches every fault
     K-->>R: IntentResolution {source: fx-sales} (handleFiredIntent's return)
-    App-->>R: handler result, IAB publish on the raise's result topic (not via the broker)
-    Note over R: getResult() resolves from that topic
-    Note over R: normalise result / faults through PlatformError (deadline-raced)
+    alt handler answered
+        App-->>R: {type: platform.nativeResult, value}, IAB publish on the raise's result topic (not via the broker)
+        Note over R: getResult() resolves, unwrap → the handler's value
+    else validation or handler failed
+        App-->>R: {type: platform.nativeResult, fault: {code, message}} (never an error member)
+        Note over R: unwrap throws PlatformError.fromSerialized(fault)<br/>HANDLER_ERROR / VALIDATION_FAILED keep code and message
+    end
+    Note over R: raced against the deadline → TIMEOUT if neither arrives
     R-->>K: response [bus]
     K-->>B: response [bus]
     Note over B: validate structured against outputSchema
     B-->>MCP: CallToolResult
 ```
 
-Targeting is by `appId` only in this batch (our manifests set uuid === appId); an
-invocation's `instanceId` has no native mapping yet, so a specific-instance target falls
-back to the app-level fabric. The kernel window is a platform *provider* (headless) whose
+Targeting is by `appId` only (our manifests set uuid === appId, and the runtime's
+`setIntentTarget` looks the target up by window name); an invocation's `instanceId` has no
+native mapping, so a specific-instance target falls back to the app-level fabric. The kernel window is a platform *provider* (headless) whose
 `interopOverride` is the one broker every raise passes through — the same choke point the
 bus ingress gate is, now container-native.
+
+A raise the runtime cannot deliver yet is **parked, not refused**: with no ready listener
+under that name, `setIntentTarget` holds the intent and delivers the last parked one when a
+listener registers. So the router's deadline is stamped on the context as
+`platform.deadline`, and a delivery that arrives after it is refused by the app's listener
+without running the handler. The caller had already been answered `TIMEOUT`, so running it
+would act for nobody:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Bridge (.NET)
+    participant R as Interop Router
+    participant K as Kernel (interop broker)
+    participant App as fx-sales (listener not ready)
+
+    R->>K: fdc3.raiseIntent(CreateFxOrder, {…, platform.deadline: T}, {appId: fx-sales})
+    Note over K: setIntentTarget finds no ready listener<br/>→ the intent is PARKED, nothing rejects
+    Note over R: deadline T passes
+    R-->>B: TIMEOUT (via kernel) [bus]
+    App->>K: addIntentListener (the listener registers late)
+    Note over K: intentHandlerRegistered delivers the parked intent
+    K->>App: fired intent, context still carries platform.deadline: T
+    Note over App: now > T → handler NOT run
+    App-->>K: {type: platform.nativeResult, fault: {code: TIMEOUT}} (to a getResult nobody awaits)
+```
 
 ## Native resource streaming (kernel topology, under OpenFin — Stage 4B)
 

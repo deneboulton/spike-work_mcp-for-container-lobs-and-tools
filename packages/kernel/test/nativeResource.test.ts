@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MemoryHub,
   MemoryTransport,
@@ -64,11 +64,17 @@ class FakeRouterNative implements NativeFdc3 {
   readonly raises: Array<{ intent: string; context: Record<string, unknown>; target?: { appId: string } }> = [];
   pc = new FakeRouterPrivateChannel();
   failNext = false;
+  /** Fail this many raises in a row, then succeed — a handover that recovers on its own. */
+  failTimes = 0;
 
   readonly fdc3: Fdc3Subset = {
     addIntentListener: () => Promise.resolve({ unsubscribe: () => undefined }),
     raiseIntent: (intent, context, target): Promise<Fdc3IntentResolution> => {
       this.raises.push({ intent, context, ...(target ? { target } : {}) });
+      if (this.failTimes > 0) {
+        this.failTimes--;
+        return Promise.reject(new Error('owner not ready'));
+      }
       if (this.failNext) return Promise.reject(new Error('no owner for stream'));
       return Promise.resolve({ getResult: () => Promise.resolve(this.pc as unknown) });
     },
@@ -195,6 +201,31 @@ describe('NativeResourceBridge', () => {
     expect(native.raises[0]?.intent).toBe(resourceStreamIntent('gallery.ticks'));
   });
 
+  it('discovers the good resources of a registration that carries a malformed item', async () => {
+    // The kernel accepts a registration item by item, so a bad tool beside a good resource still
+    // puts the resource on the MCP surface. Discovery must judge the same way, or that resource
+    // would have subscribers and no native stream.
+    const { hub, native, emit } = await harness();
+    const app = bus(hub, 'gallery');
+    await app.start();
+    cleanups.push(() => app.close());
+    const registration = registrationWithChannel('gallery.ticks');
+    app.publish(Topics.control, {
+      type: 'capabilities.register',
+      registration: {
+        ...registration,
+        tools: [{ name: 'broken-tool' }],
+        resources: [...registration.resources, { uri: 'gallery://broken' }],
+      },
+    });
+    await wait(20);
+
+    emit(1);
+    await wait(30);
+    expect(native.raises).toHaveLength(1);
+    expect(native.raises[0]?.intent).toBe(resourceStreamIntent('gallery.ticks'));
+  });
+
   it('unregistration unwatches the channel and disconnects any live stream', async () => {
     const { hub, native, emit } = await harness();
     const app = bus(hub, 'gallery');
@@ -285,6 +316,167 @@ describe('NativeResourceBridge', () => {
   });
 });
 
+/**
+ * A failed handover is retried while demand stands. Without it, a natively attached app's producer
+ * stays stopped until the MCP count happens to leave zero and come back — its resource host takes
+ * demand from the native plane only, so nothing else would ever start it.
+ *
+ * Fake timers drive the backoff; `Math.random` is pinned near 1 so each jittered delay sits just
+ * under its ceiling (1s, 2s, 4s, 8s, then the 15s cap) and the schedule is deterministic.
+ */
+describe('NativeResourceBridge handover retry', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    for (const c of cleanups.splice(0)) await c();
+  });
+
+  async function harness() {
+    const hub = new MemoryHub();
+    const routerBus = bus(hub, 'interop-router');
+    await routerBus.start();
+    const native = new FakeRouterNative();
+    const bridge = new NativeResourceBridge(routerBus, native, { handoverTimeoutMs: 400 });
+    bridge.start();
+    const mcp = bus(hub, 'mcp-bridge');
+    await mcp.start();
+    const emit = (count: number): void =>
+      mcp.publish(Topics.channel('gallery.ticks'), { type: 'channel.listeners', channelId: 'gallery.ticks', count });
+    cleanups.push(async () => {
+      bridge.stop();
+      await routerBus.close();
+      await mcp.close();
+    });
+    // Only the timers: the memory transport delivers on microtasks, which must stay real.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    bridge.watch('gallery.ticks');
+    return { bridge, native, emit };
+  }
+
+  it('retries with doubling backoff while demand stands, and stops once the handover lands', async () => {
+    const { native, emit } = await harness();
+    native.failTimes = 3;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(native.raises).toHaveLength(1);
+
+    // First retry just under 1s, not before.
+    await vi.advanceTimersByTimeAsync(900);
+    expect(native.raises).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(native.raises).toHaveLength(2);
+
+    // Then just under 2s, then just under 4s — and that fourth attempt succeeds.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(native.raises).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(native.raises).toHaveLength(4);
+    expect(native.pc.dataHandler).toBeTypeOf('function');
+
+    // Engaged: nothing further is raised.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.raises).toHaveLength(4);
+  });
+
+  it('caps the backoff at 15s', async () => {
+    const { native, emit } = await harness();
+    native.failNext = true;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    // 1 + retries at ~1s, ~2s, ~4s, ~8s (cumulative ~15s).
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(native.raises).toHaveLength(5);
+    // The next would be 16s uncapped; capped it fires within 15s, and so does the one after it.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(native.raises).toHaveLength(6);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(native.raises).toHaveLength(7);
+  });
+
+  it('cancels a pending retry when demand falls to zero', async () => {
+    const { native, emit } = await harness();
+    native.failNext = true;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(native.raises).toHaveLength(1);
+    emit(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.raises).toHaveLength(1);
+  });
+
+  it('cancels a pending retry on stop', async () => {
+    const { bridge, native, emit } = await harness();
+    native.failNext = true;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    bridge.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.raises).toHaveLength(1);
+  });
+
+  it('starts the backoff afresh when demand returns after a drop', async () => {
+    const { native, emit } = await harness();
+    native.failNext = true;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(3_000); // retries at ~1s and ~3s
+    expect(native.raises).toHaveLength(3);
+    emit(0);
+    await vi.advanceTimersByTimeAsync(10);
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(native.raises).toHaveLength(4);
+    // Back to a ~1s first retry, not ~4s.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(native.raises).toHaveLength(5);
+  });
+
+  it('retries a handover whose channel could not be joined, releasing the channel it got', async () => {
+    const { native, emit } = await harness();
+    const broken = new FakeRouterPrivateChannel();
+    broken.addContextListener = () => Promise.reject(new Error('cannot join'));
+    const good = native.pc;
+    native.pc = broken;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(native.raises).toHaveLength(1);
+    expect(broken.disconnected).toBe(true);
+
+    native.pc = good;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(native.raises).toHaveLength(2);
+    expect(good.dataHandler).toBeTypeOf('function');
+  });
+
+  it('a rebind replaces a pending retry with an immediate raise on the new fabric', async () => {
+    const { bridge, native, emit } = await harness();
+    native.failNext = true;
+
+    emit(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(native.raises).toHaveLength(1);
+
+    const fresh = new FakeRouterNative();
+    bridge.rebindNative(fresh);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fresh.raises).toHaveLength(1);
+    expect(fresh.pc.dataHandler).toBeTypeOf('function');
+
+    // The old fabric's retry was cancelled, not left to fire.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(native.raises).toHaveLength(1);
+    expect(fresh.raises).toHaveLength(1);
+  });
+});
+
 describe('kernel interop broker resolver (Stage 4B)', () => {
   /** Minimal stand-in for the runtime's InteropBroker base class. */
   class FakeInteropBroker {
@@ -329,5 +521,22 @@ describe('kernel interop broker resolver (Stage 4B)', () => {
     );
     expect(result).toEqual({ source: { appId: 'fx-trader' } });
     expect(resolverCalled).toBe(false);
+  });
+
+  it('targets once by window name and never retries with a uuid-only identity', async () => {
+    // The runtime keys its intent targets on `identity.name` alone, so a `{ uuid }` retry would
+    // target a name of `undefined`. A failure of the one real call is surfaced, not papered over.
+    class RejectingBroker extends FakeInteropBroker {
+      override async setIntentTarget(intent: unknown, target: Record<string, unknown>): Promise<void> {
+        await super.setIntentTarget(intent, target);
+        throw new Error('runtime refused');
+      }
+    }
+    const broker = await createKernelInteropOverride()(RejectingBroker);
+
+    await expect(
+      broker.handleFiredIntent({ name: 'CreateFxOrder', metadata: { target: { appId: 'fx-trader' } } }, { name: 'fx-sales' }),
+    ).rejects.toThrow(/runtime refused/);
+    expect(broker.targets).toEqual([{ uuid: 'fx-trader', name: 'fx-trader' }]);
   });
 });

@@ -71,7 +71,16 @@ export function createNativeResourcePlane<T>(
 
   const wire = (): Promise<Fdc3Listener> => {
     const listenerPromise = fabric.fdc3.addIntentListener(intent, async () => {
-      const pc = await fabric.fdc3.createPrivateChannel!();
+      // Never throw from a native listener: the runtime marks a listener whose handler throws as
+      // NOT READY and parks every later raise at it, so one failed channel would leave the stream
+      // unreachable for good. No result reads to the router as a failed handover, which it retries.
+      let pc: Fdc3PrivateChannel;
+      try {
+        pc = await fabric.fdc3.createPrivateChannel!();
+      } catch (err) {
+        log.warn('PrivateChannel creation failed; answering the handover with no result', { err: String(err) });
+        return undefined;
+      }
       if (disposed) {
         pc.disconnect?.();
         return pc;

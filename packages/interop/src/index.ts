@@ -13,6 +13,10 @@ export { OpenFinTransport, isOpenFin, getOpenFin } from './transport/openfin.js'
 export {
   attachNativeFdc3,
   NATIVE_RESULT_TYPE,
+  NATIVE_DEADLINE_MEMBER,
+  NativeResultEnvelopeSchema,
+  type NativeResultEnvelope,
+  wrapNativeFault,
   wrapNativeResult,
   unwrapNativeResult,
   resourceStreamIntent,

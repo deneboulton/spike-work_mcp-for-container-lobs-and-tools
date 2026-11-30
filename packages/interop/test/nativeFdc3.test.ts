@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { attachNativeFdc3, unwrapNativeResult, wrapNativeResult } from '../src/transport/nativeFdc3.js';
+import { attachNativeFdc3, unwrapNativeResult, wrapNativeFault, wrapNativeResult } from '../src/transport/nativeFdc3.js';
+import { ErrorCodes, PlatformError } from '../src/errors.js';
 import { setLogLevel } from '../src/logger.js';
 
 setLogLevel('error');
@@ -27,6 +28,32 @@ describe('native result envelope', () => {
       expect(unwrapNativeResult(wrapNativeResult(value))).toEqual(value);
     }
     expect(unwrapNativeResult(wrapNativeResult(undefined))).toBeUndefined();
+  });
+
+  it('carries a handler fault as `fault`, never `error`, and unwraps it as a thrown PlatformError', () => {
+    const wrapped = wrapNativeFault(new PlatformError(ErrorCodes.HandlerError, 'desk is closed', { details: { pair: 'EURUSD' } }));
+    // The runtime's getResult() rejects any result with a truthy `error` member as
+    // IntentHandlerRejected, so the member name is load-bearing.
+    expect(wrapped).not.toHaveProperty('error');
+    expect(wrapped).toEqual({
+      type: 'platform.nativeResult',
+      fault: { code: 'HANDLER_ERROR', message: 'desk is closed', details: { pair: 'EURUSD' }, retryable: false },
+    });
+    let thrown: unknown;
+    try {
+      unwrapNativeResult(wrapped);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(PlatformError);
+    expect(thrown).toMatchObject({ code: 'HANDLER_ERROR', message: 'desk is closed', details: { pair: 'EURUSD' } });
+  });
+
+  it('maps a thrown non-PlatformError to HANDLER_ERROR with its message, as the bus does', () => {
+    expect(wrapNativeFault(new Error('boom'))).toMatchObject({ fault: { code: 'HANDLER_ERROR', message: 'boom' } });
+    expect(() => unwrapNativeResult({ type: 'platform.nativeResult', fault: { code: 'VALIDATION_FAILED', message: 'bad' } })).toThrow(
+      expect.objectContaining({ code: 'VALIDATION_FAILED', message: 'bad' }),
+    );
   });
 
   it('passes through results that were never wrapped (bus plane, foreign contexts)', () => {

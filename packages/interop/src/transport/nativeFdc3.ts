@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { ErrorCodes, PlatformError } from '../errors.js';
 import { createLogger, type Logger } from '../logger.js';
 import { withTimeout } from '../retry.js';
 import { getOpenFin, isOpenFin } from './openfin.js';
@@ -125,28 +127,93 @@ export interface NativeFdc3 {
 }
 
 /**
- * Context-shaped envelope for a native intent RESULT. FDC3 2.0 intent results must be a
- * Context (or a Channel) — a plain JSON object without a `type` field is dropped by the
- * container's fabric (`getResult()` → "NoResultReturned"). Handlers return arbitrary
- * JSON, so the app-side native listener wraps every result in this envelope and the
- * router unwraps it at the raise seam; neither side of the app/bridge contract sees it.
+ * Context-shaped envelope for a native intent RESULT, with two arms:
+ *
+ *   { type: 'platform.nativeResult', value?: <the handler's return> }   — success (value absent = void)
+ *   { type: 'platform.nativeResult', fault: <SerializedError> }         — the handler failed
+ *
+ * Why an envelope at all: FDC3 2.0 intent results must be a Context (or a Channel), and a plain
+ * JSON object without a `type` is dropped by the container's fabric (`getResult()` →
+ * `NoResultReturned`). Handlers return arbitrary JSON, so the app-side native listener wraps every
+ * result and the router unwraps it at the raise seam; neither side of the app/bridge contract
+ * sees it.
+ *
+ * Why a FAULT ARM rather than letting the handler throw: the runtime's FDC3 2.0 listener wrapper
+ * (OpenFin 44.146.101.5, `renderer-injectables/out/main.js`) turns a thrown handler into
+ * `{ error: true }` on the raise's result topic, so the raiser's `getResult()` rejects with the bare
+ * literal `IntentHandlerRejected` — the platform code and message are gone — and it re-throws into
+ * the broker, whose `setIntentTarget` catches the failed delivery and marks that listener NOT
+ * READY, parking every later raise of the intent at that app until the listener registers again.
+ * A RETURNED value goes through untouched, so the listener returns its fault instead.
+ *
+ * Why the member is `fault` and never `error`: that same `getResult()` reads
+ * `const { error } = result; if (error) throw new Error('IntentHandlerRejected')` BEFORE it
+ * looks at `type`. A result carrying any truthy `error` member is rejected exactly like a thrown
+ * handler, so an envelope spelled `error` would lose the code and message all over again. A
+ * reimplementation on another Desktop Agent should check its own `getResult()` for reserved
+ * members the same way.
  */
 export const NATIVE_RESULT_TYPE = 'platform.nativeResult';
+
+/** The wire form of a {@link PlatformError} inside the fault arm — `PlatformError.toJSON()`'s shape. */
+const SerializedErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  details: z.record(z.string(), z.unknown()).optional(),
+  retryable: z.boolean().optional(),
+});
+
+/** The envelope, both arms. A fault arm is recognised by a well-formed `fault`; anything else is the value arm. */
+export const NativeResultEnvelopeSchema = z.union([
+  z.object({ type: z.literal(NATIVE_RESULT_TYPE), fault: SerializedErrorSchema }),
+  z.object({ type: z.literal(NATIVE_RESULT_TYPE), value: z.unknown().optional() }),
+]);
+export type NativeResultEnvelope = z.infer<typeof NativeResultEnvelopeSchema>;
 
 export function wrapNativeResult(value: unknown): Record<string, unknown> {
   return value === undefined ? { type: NATIVE_RESULT_TYPE } : { type: NATIVE_RESULT_TYPE, value };
 }
 
-export function unwrapNativeResult(result: unknown): unknown {
-  if (
-    typeof result === 'object' &&
-    result !== null &&
-    (result as { type?: unknown }).type === NATIVE_RESULT_TYPE
-  ) {
-    return (result as { value?: unknown }).value;
-  }
-  return result;
+/**
+ * The fault arm. A non-PlatformError becomes `HANDLER_ERROR` with its message, the same mapping
+ * the bus applies to a throwing request handler, so a fault reads identically on both planes.
+ */
+export function wrapNativeFault(err: unknown): Record<string, unknown> {
+  const fault = PlatformError.from(err, ErrorCodes.HandlerError).toJSON();
+  // `details: undefined` would not survive a JSON hop anyway; leave it off so the envelope is what the wire carries.
+  if (fault.details === undefined) delete fault.details;
+  return { type: NATIVE_RESULT_TYPE, fault };
 }
+
+/**
+ * Unwrap a native result: the value arm returns the value, the fault arm THROWS
+ * `PlatformError.fromSerialized(fault)` so the caller gets the handler's own code and message.
+ * Anything that is not the envelope passes through untouched (a foreign context, the bus plane).
+ */
+export function unwrapNativeResult(result: unknown): unknown {
+  if (typeof result !== 'object' || result === null || (result as { type?: unknown }).type !== NATIVE_RESULT_TYPE) {
+    return result;
+  }
+  const fault = SerializedErrorSchema.safeParse((result as { fault?: unknown }).fault);
+  if (fault.success) throw PlatformError.fromSerialized(fault.data);
+  return (result as { value?: unknown }).value;
+}
+
+/**
+ * The reserved context member carrying a native raise's absolute deadline (epoch ms), stamped by
+ * the router and stripped by the app's native listener before validation and the handler.
+ *
+ * It exists because the runtime cannot cancel a raise. Its `setIntentTarget` looks a target up by
+ * window NAME, never rejects, and with no ready listener PARKS the intent; `intentHandlerRegistered`
+ * later delivers the last parked one (OpenFin 44.146.101.5, `renderer-injectables/out/main.js`).
+ * So a raise at an app whose listener is not ready answers TIMEOUT at the router's deadline and
+ * can still run minutes later, after its caller has given up — an order ticket nobody is waiting
+ * for. The deadline travels WITH the context, the one thing the runtime delivers verbatim, so the
+ * receiving end can refuse a delivery that arrives too late. FDC3 base contexts are open
+ * (`additionalProperties: true`), so the extra member is legal on the wire; the strip keeps it
+ * out of app code. Clock skew is not a concern here: both ends run on one machine.
+ */
+export const NATIVE_DEADLINE_MEMBER = 'platform.deadline';
 
 /** How long we give the broker to answer before treating it as absent (see below). */
 const CONNECT_TIMEOUT_MS = 3_000;
