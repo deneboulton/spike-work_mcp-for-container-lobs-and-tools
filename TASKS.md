@@ -124,11 +124,15 @@ discovery is filtered for both calls; a bad registration item is refused alone; 
 deadline is refused without running the handler; a failed handover retries with backoff and recovers without
 re-subscribing. The review also caught two more native listeners that threw into the runtime (the broker's proxy
 listener, the resource plane's channel creation); both now answer no result instead.
-- [ ] **Two live instances of one app flap the surface.** `CapabilityRegistry.LiveByApp` picks the instance with the
+- [x] **Two live instances of one app flap the surface.** (Fixed: `RegisteredApp.RegisteredAt`, kept across re-registration, chooses the instance.) `CapabilityRegistry.LiveByApp` picks the instance with the
   latest `LastSeen`, which every heartbeat bumps, so with two windows of one app the visible instance flips each
   heartbeat (found live: a tool listed, then "which no app registers" four seconds later). Decision: pick the most
   recently REGISTERED instance (a registration time on `RegisteredApp`), so a restarted app still wins over its dying
   predecessor but two live windows no longer alternate. Test-first in `CapabilityRegistryTests`.
+- [ ] **A second window of an app closes the first window's result channels.** `ResultChannelRegistry.ReconcileCreators`
+  treats only `LiveByApp()`'s one visible instance per app as live, so when a second window registers, channels the
+  first window created are torn down although it is still alive. Fix: judge a creator by its own instance
+  (`FindInstance`), not by which instance is visible. Test-first in `ResultChannelTests`.
 
 After this lands: bring `design-transfer/mcp-bridge-build-guide.md` (untracked) up to the fixed code — its sections
 5.2, 8.3, 8.8, 9.1–9.3, A.2 and 20 describe the Brief 4 defects as built.
