@@ -2718,7 +2718,7 @@ Follow-ons from Brief 1 that are recorded as honest gaps in `docs/CAPABILITIES.m
   orchestrator live check the day a collector (e.g. an OTel Collector or Jaeger on `:4318`) is
   available: point both `Telemetry:Otlp` and `VITE_OTLP_TRACES_URL` at it and confirm one trace
   shows the bridge's and the container's spans together.
-- [ ] **`tasks/get` is refused without an `Mcp-Name` header (found in the Brief 5 live run, 2026-11-30).** A raw
+- [x] **`tasks/get` is refused without an `Mcp-Name` header (found in the Brief 5 live run, 2026-11-30).** A raw
   2026-07-28 `tasks/get` got `-32020 "Missing required Mcp-Name header."`. The vendored spec's header table
   (`spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/transports/streamable-http.mdx:291`) requires `Mcp-Name`
   only for `tools/call`, `resources/read` and `prompts/get` requests, and the vendored tasks extension
@@ -2727,8 +2727,16 @@ Follow-ons from Brief 1 that are recorded as honest gaps in `docs/CAPABILITIES.m
   either a narrow fix at our seam or an upstream report, and an assembled-host test in `McpModernEraTests`. Related: the
   TS client SDK throws `UNSUPPORTED_RESULT_TYPE` on a `resultType: "task"` reply, so the live script drives tasks with
   raw POSTs (`design-transfer/local-only/live-brief5.mjs`).
+  **Fixed (2026-11-30):** confirmed in the decompiled SDK. `McpTasksBuilderExtensions` registers all three tasks
+  methods with `RoutingNameParameter = "taskId"`, and `StreamableHttpHandler.ValidateMcpHeaders` then demands the
+  header. The bridge replaces those handlers in a `PostConfigure` with copies that have no routing parameter.
+  Test: `McpModernEraTests.Task_methods_do_not_require_an_Mcp_Name_header…`, seen red first.
 - [ ] **The kernel's header keeps showing the last bridge id while no bridge is connected** (same live run). Demo UI
   only.
+- [ ] **`nativeResource.test.ts` "degrades a failed handover without throwing, and re-engages when demand returns" is
+  timing-sensitive** (seen once, 2026-11-30, in a full parallel `npm test`, then 8/8 green on reruns). It waits on fixed
+  wall-clock delays (`wait(30)` and similar). Reproduce it under load the way CLAUDE.md's "pin to one core" recipe
+  does for .NET, then replace the sleeps with a condition the test can await.
 
 ## Stage 4+ candidates (not committed — recorded for deliberation)
 
