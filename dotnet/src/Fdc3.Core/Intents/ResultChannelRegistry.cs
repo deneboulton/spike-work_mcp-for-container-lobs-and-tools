@@ -895,15 +895,22 @@ public sealed class ResultChannelRegistry : IResultChannelRegistry
     /// </summary>
     private void ReconcileCreators()
     {
-        var live = _registry.LiveByApp().Select(r => r.InstanceId).ToHashSet(StringComparer.Ordinal);
+        // Judged by the creator's OWN instance, not by which instance is visible for its app. Only
+        // one instance per app is visible on the surface, so a second window of the app would
+        // otherwise read as the first window going away and close channels whose creator is alive.
         foreach (var entry in _channels.Values.ToList())
         {
-            if (entry.Creator is ResultChannelCreator.ContainerApp app && !live.Contains(app.InstanceId))
+            if (entry.Creator is ResultChannelCreator.ContainerApp app && !IsLive(app))
             {
                 CloseChannel(entry, $"providing app {app.AppId} is no longer live", notifyHolders: true);
             }
         }
     }
+
+    /// <summary>The creating instance is still registered, and still as the same app.</summary>
+    private bool IsLive(ResultChannelCreator.ContainerApp app) =>
+        _registry.FindInstance(app.InstanceId) is { } registration
+        && string.Equals(registration.AppId, app.AppId, StringComparison.Ordinal);
 
     private void DropBusSubscriptionIfUnused(string busChannelId)
     {
