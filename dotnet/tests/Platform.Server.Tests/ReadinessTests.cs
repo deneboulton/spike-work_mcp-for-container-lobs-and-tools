@@ -145,17 +145,52 @@ public sealed class ReadinessTests
         // The state CLAUDE.md's live-verification recipe tells operators to check here rather than
         // assume: configured for the container's own bus, endpoints up, and nothing behind them.
         using var host = BridgeHost.Create(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = "openfin" },
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = "openfin", ["Bridge:Topology"] = "kernel", ["Bridge:BusKey"] = "s3cret-key" },
             overrides: services => services.AddSingleton<IBusConnection>(new DisconnectedBus()));
 
         var (status, body) = await ReadyzAsync(host);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
         Assert.Equal("bus disconnected", Str(body, "status"));
-        Assert.Contains("InterApplicationBus", Str(body, "reason")!, StringComparison.Ordinal);
+        Assert.Contains("platform-bus", Str(body, "reason")!, StringComparison.Ordinal);
+        Assert.Contains("Bridge:BusKey", Str(body, "reason")!, StringComparison.Ordinal);
         // The report is still complete — an operator debugging a 503 needs the configuration more
         // than one reading a 200 does.
         Assert.Equal("openfin", Str(body, "transport"));
         Assert.True(body.TryGetProperty("fdc3Limits", out _));
+        // Whether a key is configured, never the key.
+        Assert.True(body.GetProperty("limits").GetProperty("busKeyConfigured").GetBoolean());
+        Assert.DoesNotContain("s3cret-key", body.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_container_transport_without_a_bus_key_fails_at_startup()
+    {
+        // ValidateOnStart: the misconfiguration is a process that will not start, naming the
+        // option, rather than a bridge that runs and is refused by the hub on every reconnect.
+        using var host = BridgeHost.Create(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = "openfin" },
+            overrides: services => services.AddSingleton<IBusConnection>(new DisconnectedBus()));
+
+        var ex = Assert.ThrowsAny<Exception>(() => host.CreateClient());
+        Assert.Contains("Bridge:BusKey", ex.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_container_transport_in_the_app_direct_topology_fails_at_startup()
+    {
+        // The container bus is the kernel window's hub, so an app-direct bridge on it would have
+        // nothing to be app-direct with. Refused before anything starts, naming both options.
+        using var host = BridgeHost.Create(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Bridge:Transport"] = "openfin",
+                ["Bridge:Topology"] = "app-direct",
+                ["Bridge:BusKey"] = "issued-key",
+            },
+            overrides: services => services.AddSingleton<IBusConnection>(new DisconnectedBus()));
+
+        var ex = Assert.ThrowsAny<Exception>(() => host.CreateClient());
+        Assert.Contains("Bridge:Topology=kernel", ex.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -169,7 +204,7 @@ public sealed class ReadinessTests
     public async Task The_development_hub_endpoint_exists_only_with_the_development_transport(string transport, HttpStatusCode expected)
     {
         using var host = BridgeHost.Create(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = transport },
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = transport, ["Bridge:Topology"] = "kernel", ["Bridge:BusKey"] = "issued-key" },
             overrides: transport == "openfin" ? services => services.AddSingleton<IBusConnection>(new DisconnectedBus()) : null);
 
         using var client = host.CreateClient();

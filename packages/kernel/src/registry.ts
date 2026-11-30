@@ -1,6 +1,14 @@
 import type { AttestedIdentity, CapabilityRegistration } from '@platform/interop';
 import { resultTypeMatches, TypedEmitter } from '@platform/interop';
 
+/** Whether a registration declares bus channel `channelId` (a resource binding or a result channel). */
+export function declaresChannel(reg: CapabilityRegistration, channelId: string): boolean {
+  return (
+    reg.resources.some((r) => r.binding.type === 'channel' && r.binding.channelId === channelId) ||
+    reg.tools.some((t) => t.binding.type === 'intent' && t.binding.resultChannelId === channelId)
+  );
+}
+
 export interface LiveInstance {
   registration: CapabilityRegistration;
   registeredAt: number;
@@ -155,6 +163,49 @@ export class KernelRegistry {
       }
     }
     return undefined;
+  }
+
+  /**
+   * Whether some live instance of `appId` registered a tool bound to the named `intent`. The bus
+   * hub asks this at DELIVERY time to decide whether an intent raise may reach a connection of
+   * that app (`busPolicy.ts`), which is why it is app-level: the hub knows a connection's app,
+   * and a raise addressed to one window of an app is that app's business.
+   */
+  appBindsIntent(appId: string, intent: string): boolean {
+    for (const reg of this.all()) {
+      if (reg.appId !== appId) continue;
+      if (reg.tools.some((t) => t.binding.type === 'intent' && t.binding.intent === intent)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The app that owns bus channel `channelId`: the app of the first live instance (in registration
+   * order) that declares it, as a channel-bound resource or as the `resultChannelId` of a
+   * channel-typed intent tool; `undefined` when no live instance declares it.
+   *
+   * ONE owner per channel id. The kernel's registration refuses, per item, any channel id a live
+   * instance of a DIFFERENT app already declares (`appsDeclaringChannel`), so in practice only one
+   * app ever declares a given id; "first in order" is the tie-break for a registry populated some
+   * other way (tests, a future path), so the bus hub's answer is never ambiguous. The bus hub
+   * delivers and accepts `platform/channels/<id>` traffic only for this app (and platform roles).
+   *
+   * Residual gap, by design of "first live registrant wins": an app that registers a channel id
+   * before its rightful owner starts holds it until it goes away — nothing declares ownership ahead
+   * of time (the app directory does not list channels).
+   */
+  channelOwner(channelId: string): string | undefined {
+    for (const reg of this.all()) {
+      if (declaresChannel(reg, channelId)) return reg.appId;
+    }
+    return undefined;
+  }
+
+  /** Every app with a live instance that declares `channelId` (the registration-time ownership check). */
+  appsDeclaringChannel(channelId: string): Set<string> {
+    const apps = new Set<string>();
+    for (const reg of this.all()) if (declaresChannel(reg, channelId)) apps.add(reg.appId);
+    return apps;
   }
 
   /**

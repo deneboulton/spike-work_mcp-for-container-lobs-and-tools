@@ -1,7 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using OpenFin.Net.Adapter;
-using OpenFin.Net.Adapter.InterApplicationBus;
 using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
@@ -9,180 +7,216 @@ using Platform.Core.Protocol;
 namespace Platform.Server.OpenFin;
 
 /// <summary>
-/// Container-mode transport: the bridge joins the OpenFin InterApplicationBus via
-/// OpenFin.Net.Adapter, one IAB topic per platform topic — the exact counterpart of
-/// the frontend OpenFinTransport (packages/interop/src/transport/openfin.ts).
+/// Container-mode transport: the bridge is a client of the bus hub the platform provider window
+/// hosts as the OpenFin Channel <c>platform-bus</c> — the counterpart of the frontend
+/// <c>OpenFinTransport</c> (packages/interop/src/transport/openfin.ts), on the .NET adapter's
+/// Channel API (<see cref="AdapterBusChannelConnector"/>).
 ///
-/// The IAB delivers publishes to self-subscribers, so envelopes originating from this
-/// instance are filtered out to preserve the platform-wide no-loopback contract.
-/// Reconnection is owned by BusConnection: when the runtime disconnects we signal
-/// OnDown and each ConnectAsync builds a fresh runtime session.
+/// <para><b>Why a channel and not the InterApplicationBus.</b> The IAB is topic fan-out: whoever
+/// subscribes to a topic receives it, so any participant in the realm could read this bridge's
+/// reply inbox. On the channel every envelope goes to the hub, which delivers per recipient. The
+/// adapter's <c>IInterApplicationBus</c> has no directed send at all (only <c>Publish</c> and
+/// <c>Subscribe</c>), so the Channel API is the only way to take part in that.</para>
+///
+/// <para><b>Identity.</b> The runtime cannot vouch for an outside process — the adapter connects
+/// under a uuid the process chose — so this transport presents the platform-issued bus key
+/// (<see cref="BridgeOptions.BusKey"/>) as its connect payload, and the hub gives it the bridge
+/// role. A wrong key is refused at connect; the refusal surfaces here as <c>UNAUTHORIZED</c>, and
+/// <see cref="BusConnection"/>'s reconnect loop backs off and logs it.</para>
+///
+/// <para><b>Everything is a dispatch.</b> <c>sub</c>/<c>unsub</c> with the topic, <c>env</c> with
+/// the envelope; inbound envelopes are the hub's <c>env</c> dispatches. The hub may refuse any of
+/// them (a role-only topic for an unroled connection, a reply inbox another connection holds),
+/// and a refusal is a <see cref="PlatformBusException"/> with the hub's own code, not a transport
+/// fault. The hub attaches its record of the sender to every delivery; the bridge does not use it
+/// (nothing in the .NET core attests), so it is parsed and dropped.</para>
+///
+/// <para>The hub never delivers to the sending connection; the <c>source.instanceId</c> filter is
+/// kept anyway because it costs nothing and keeps every transport on one no-loopback contract.
+/// Reconnection is owned by <see cref="BusConnection"/>: when the hub or the runtime goes away the
+/// session is signalled down once, and each <see cref="ConnectAsync"/> opens a fresh connection
+/// (with <c>Wait</c>, so a bridge started before the provider, or across a provider reload, waits
+/// for the hub rather than failing).</para>
 /// </summary>
-public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceId, ILogger<OpenFinTransport> log) : IBusTransport
+public sealed class OpenFinTransport(BridgeOptions options, string selfInstanceId, IBusChannelConnector connector, ILogger<OpenFinTransport> log) : IBusTransport
 {
-    private readonly ConcurrentDictionary<string, InterAppMessageHandler> _listeners = new();
-    private IRuntime? _runtime;
-    private IInterApplicationBus? _iab;
-    private IBusTransportSession? _session;
+    private readonly ConcurrentDictionary<string, byte> _topics = new(StringComparer.Ordinal);
+    private volatile SessionState? _current;
+    /// <summary>
+    /// Bumped by every <see cref="CloseAsync"/>. A connect captures it before its first await and
+    /// compares after: a close during the connect would otherwise be undone when the connect
+    /// completed and stored a connection nobody will ever close.
+    /// </summary>
+    private int _closeGeneration;
 
     public string Name => "openfin";
 
     /// <summary>
-    /// Per-connect down-signal state. Each ConnectAsync builds a fresh runtime, and a
-    /// discarded runtime's Disconnected event can still fire AFTER the replacement
-    /// session is up — so the guard must belong to the session the handler was created
-    /// for, never to the transport (a transport-level flag reset on reconnect is
-    /// exactly the race). Signalling the captured session also lets BusConnection's
-    /// epoch check drop stale notifications instead of tearing down the new session.
+    /// One connect's state. Every callback the connector holds closes over its own state, and acts
+    /// only while that state is current: a discarded connection's late <c>Closed</c> or delivery can
+    /// then never touch the session that replaced it (and BusConnection's epoch check would drop a
+    /// stale down signal anyway — this is the transport's half of the same defence).
     /// </summary>
-    private sealed class DownOnce(IBusTransportSession session, ILogger log)
+    private sealed class SessionState(IBusTransportSession session, ILogger log)
     {
-        private int _fired;
+        private int _downFired;
+        public IBusTransportSession Session { get; } = session;
+        public IBusChannelClient? Client { get; set; }
 
-        public void Signal(string reason)
+        public void SignalDown(string reason)
         {
-            if (Interlocked.Exchange(ref _fired, 1) == 1) return;
-            log.LogWarning("openfin session down: {Reason}", reason);
-            session.OnDown(reason);
+            if (Interlocked.Exchange(ref _downFired, 1) == 1) return;
+            log.LogWarning("openfin bus session down: {Reason}", reason);
+            Session.OnDown(reason);
         }
     }
 
     public async Task ConnectAsync(IBusTransportSession session, CancellationToken ct)
     {
-        _session = session;
-        _listeners.Clear();
-
-        var runtimeOptions = new RuntimeOptions
+        // A reconnect replaces the session, and the previous connection must not outlive it: the hub
+        // still holds its subscriptions and inbox claim until it hears the disconnect, and a claim
+        // held by a dead-but-connected endpoint is exactly what refuses this connect's inbox. So the
+        // old state is detached first (its late Closed then sees it is no longer current) and its
+        // client disconnected, which also disposes the runtime connection the connector opened for
+        // it. BusConnection calls ConnectAsync again after a failed session open, so this is also
+        // what cleans up a connection the hub admitted but the bus could not use.
+        var generation = Volatile.Read(ref _closeGeneration);
+        await DisconnectCurrentAsync().ConfigureAwait(false);
+        _topics.Clear();
+        var state = new SessionState(session, log);
+        _current = state;
+        var payload = PlatformJson.ToElement(new BusConnectPayload { Key = options.BusKey });
+        try
         {
-            Version = options.OpenFinRuntimeVersion,
-            UUID = $"mcp-bridge-{Guid.NewGuid():N}",
-            LicenseKey = options.OpenFinLicenseKey,
-        };
-        if (!string.IsNullOrEmpty(options.OpenFinSecurityRealm))
-        {
-            runtimeOptions.SecurityRealm = options.OpenFinSecurityRealm;
+            state.Client = await connector.ConnectAsync(
+                payload,
+                delivery => { if (ReferenceEquals(_current, state)) OnDelivery(state, delivery); },
+                reason => { if (ReferenceEquals(_current, state)) state.SignalDown(reason); },
+                ct).ConfigureAwait(false);
         }
-
-        var runtime = new RuntimeFactory().GetRuntimeInstance(runtimeOptions);
-        var downOnce = new DownOnce(session, log);
-        // The handler stays attached to this (soon discarded on reconnect) runtime
-        // object deliberately: it, the guard and the stale session all become
-        // unreachable together, and a late Disconnected can only ever down the
-        // session it belonged to.
-        runtime.Disconnected += (_, _) => downOnce.Signal("openfin runtime disconnected");
-
-        log.LogInformation("connecting to OpenFin runtime {Version}…", options.OpenFinRuntimeVersion);
-        await runtime.ConnectAsync().WaitAsync(ct).ConfigureAwait(false);
-
-        _runtime = runtime;
-        _iab = runtime.GetService<IInterApplicationBus>();
-        log.LogInformation("connected to OpenFin runtime ({RuntimeId})", runtime.RuntimeID);
-    }
-
-    public Task SubscribeAsync(string topic, CancellationToken ct)
-    {
-        var iab = RequireIab();
-        var handler = new InterAppMessageHandler((_, _, message) => OnIabMessage(topic, message));
-        if (_listeners.TryAdd(topic, handler))
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            iab.Subscribe(topic, handler);
+            if (ReferenceEquals(_current, state)) _current = null;
+            throw ToBusException(ex, "bus hub connect");
         }
-        return Task.CompletedTask;
-    }
-
-    public Task UnsubscribeAsync(string topic, CancellationToken ct)
-    {
-        if (_listeners.TryRemove(topic, out var handler) && _iab is not null)
+        if (generation != Volatile.Read(ref _closeGeneration))
         {
+            if (ReferenceEquals(_current, state)) _current = null;
             try
             {
-                _iab.Unsubscribe(topic, handler);
+                await state.Client.DisconnectAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                log.LogWarning("iab unsubscribe for {Topic} failed: {Error}", topic, ex.Message);
+                log.LogWarning("bus hub disconnect failed: {Error}", ex.Message);
             }
+            throw new PlatformBusException(ErrorCodes.Disconnected, "the transport was closed while connecting");
         }
-        return Task.CompletedTask;
     }
 
-    public Task SendAsync(Envelope envelope, CancellationToken ct)
+    public async Task SubscribeAsync(string topic, CancellationToken ct)
     {
-        var iab = RequireIab();
+        if (!_topics.TryAdd(topic, 0)) return;
+        // Added before the dispatch settles: the hub starts delivering the moment it accepts, and
+        // its first delivery can overtake the acknowledgement of the `sub` that enabled it.
         try
         {
-            // The adapter's only surface is Publish(string, object), and it funnels the
-            // message through JsonValue.Create — which rejects JsonElement objects/arrays
-            // AND JsonNodes outright. So hand it a plain CLR tree built from the
-            // platform-serialized envelope: dictionary KEYS are exempt from any naming
-            // policy the adapter's serializer might apply, so the platform's camelCase
-            // wire contract survives whatever options serialize the value later.
-            iab.Publish(envelope.Topic, ToPlainTree(PlatformJson.ToElement(envelope)));
-            return Task.CompletedTask;
+            await DispatchAsync(BusChannelActions.Sub, new BusTopics { Topics = [topic] }, $"subscribe to {topic}").ConfigureAwait(false);
+        }
+        catch
+        {
+            _topics.TryRemove(topic, out _);
+            throw;
+        }
+    }
+
+    public async Task UnsubscribeAsync(string topic, CancellationToken ct)
+    {
+        if (!_topics.TryRemove(topic, out _)) return;
+        try
+        {
+            await DispatchAsync(BusChannelActions.Unsub, new BusTopics { Topics = [topic] }, $"unsubscribe from {topic}").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            throw new PlatformBusException(ErrorCodes.Disconnected, $"IAB publish failed: {ex.Message}", retryable: true, inner: ex);
+            log.LogWarning("bus unsubscribe from {Topic} failed: {Error}", topic, ex.Message);
         }
     }
 
+    public Task SendAsync(Envelope envelope, CancellationToken ct) =>
+        DispatchAsync(BusChannelActions.Env, new BusSend { Envelope = envelope }, $"send to {envelope.Topic}");
+
     public async Task CloseAsync()
     {
-        var runtime = _runtime;
-        _runtime = null;
-        _iab = null;
-        _listeners.Clear();
-        if (runtime is not null)
+        Interlocked.Increment(ref _closeGeneration);
+        _topics.Clear();
+        await DisconnectCurrentAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Detach the current session's state, then disconnect its client; failures are logged, never thrown.</summary>
+    private async Task DisconnectCurrentAsync()
+    {
+        var state = _current;
+        _current = null;
+        if (state?.Client is { } client)
         {
             try
             {
-                await runtime.DisconnectAsync().ConfigureAwait(false);
+                await client.DisconnectAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                log.LogWarning("openfin disconnect failed: {Error}", ex.Message);
+                log.LogWarning("bus hub disconnect failed: {Error}", ex.Message);
             }
+        }
+    }
+
+    private async Task DispatchAsync<T>(string action, T payload, string what)
+    {
+        var client = _current?.Client
+            ?? throw new PlatformBusException(ErrorCodes.Disconnected, $"{what}: not connected to the bus hub", retryable: true);
+        try
+        {
+            await client.DispatchAsync(action, PlatformJson.ToElement(payload)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not PlatformBusException)
+        {
+            throw ToBusException(ex, what);
         }
     }
 
     /// <summary>
-    /// JsonElement → plain CLR tree (Dictionary/List/primitives) for the adapter's
-    /// Publish. Numbers keep integer identity where they have it so counters and ids
-    /// don't round-trip as floats.
+    /// A hub refusal keeps its own code (the hub encodes it into the message, because a message is
+    /// all the runtime carries — see <see cref="BusRefusal"/>); anything else is the fabric failing,
+    /// reported as the retryable DISCONNECTED the bus already backs off on.
     /// </summary>
-    private static object? ToPlainTree(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Object => element.EnumerateObject().ToDictionary(p => p.Name, p => ToPlainTree(p.Value)),
-        JsonValueKind.Array => element.EnumerateArray().Select(ToPlainTree).ToList(),
-        JsonValueKind.String => element.GetString(),
-        JsonValueKind.Number => element.TryGetInt64(out var integer) ? integer : element.GetDouble(),
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        _ => null,
-    };
+    private static PlatformBusException ToBusException(Exception ex, string what) =>
+        BusRefusal.TryDecode(ex.Message, out var code, out var message)
+            ? new PlatformBusException(ErrorCodes.Normalize(code), message, retryable: false, inner: ex)
+            : new PlatformBusException(ErrorCodes.Disconnected, $"{what} failed: {ex.Message}", retryable: true, inner: ex);
 
-    private void OnIabMessage(string topic, JsonElement message)
+    private void OnDelivery(SessionState state, JsonElement payload)
     {
-        Envelope? envelope;
+        BusDelivery? delivery;
         try
         {
-            envelope = PlatformJson.Deserialize<Envelope>(message);
+            delivery = PlatformJson.Deserialize<BusDelivery>(payload);
         }
         catch (JsonException)
         {
-            log.LogWarning("dropping malformed envelope from IAB topic {Topic}", topic);
+            log.LogWarning("dropping malformed delivery from the bus hub");
             return;
         }
-        if (envelope is null || string.IsNullOrEmpty(envelope.Id)) return;
-        if (envelope.Source.InstanceId == selfInstanceId) return; // no loopback
-        if (envelope.Topic != topic)
+        var envelope = delivery?.Envelope;
+        if (envelope is null || string.IsNullOrEmpty(envelope.Id) || envelope.Source is null)
         {
-            log.LogWarning("dropping envelope with mismatched topic ({Expected} vs {Actual})", topic, envelope.Topic);
+            log.LogWarning("dropping malformed delivery from the bus hub");
             return;
         }
-        _session?.OnEnvelope(envelope);
+        if (envelope.Source.InstanceId == selfInstanceId) return; // no loopback
+        // The hub delivers only subscribed topics; this closes the one window where it cannot know
+        // better — a delivery already in flight when this side unsubscribed.
+        if (!_topics.ContainsKey(envelope.Topic)) return;
+        state.Session.OnEnvelope(envelope);
     }
-
-    private IInterApplicationBus RequireIab() =>
-        _iab ?? throw new PlatformBusException(ErrorCodes.Disconnected, "OpenFin runtime is not connected", retryable: true);
 }

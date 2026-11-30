@@ -115,9 +115,9 @@ and a request traced through the library internals — see [docs/DIAGRAMS.md](do
 
 | Path | What |
 |---|---|
-| `packages/interop` | TS interop library: envelope bus over OpenFin IAB **or** dev WebSocket, FDC3-like intent/channel/broadcast router |
+| `packages/interop` | TS interop library: envelope bus over the container's bus hub (OpenFin Channel) **or** dev WebSocket, FDC3-like intent/channel/broadcast router |
 | `packages/platform` | TS platform API: `connectPlatform`, `registerIntentTool` / `registerRequestTool` / `registerResource`, heartbeats, auto re-registration |
-| `packages/kernel` | TS kernel + Interop Router cores: registration authority, satellite ingress (stubbed API-key gate), liveness queries, launch-on-intent |
+| `packages/kernel` | TS kernel + Interop Router cores: the container bus hub and its per-recipient policy, registration authority, satellite ingress (stubbed API-key gate), liveness queries, launch-on-intent |
 | `apps/fx-trader` | React 19 + Vite demo app (order ticket, pricer, blotter, platform activity feed) |
 | `apps/fx-sales` | Second desk: same `create-fx-order` tool (auto-quotes), own `fx://sales/rfqs` resource, instrument broadcast |
 | `apps/gallery` | Capability Gallery: the platform API as a graduated ladder — one small rung module per registration method (`src/rungs/rung1…rung9`) |
@@ -147,8 +147,9 @@ and a request traced through the library internals — see [docs/DIAGRAMS.md](do
 npm run up            # websocket mode: bridge (kernel topology) + all four dev servers,
                       # then opens the kernel/router/desk/gallery pages for you
 npm run up:openfin    # container mode: the same system as real OpenFin windows —
-                      # kernel platform (broker) → router → desks → gallery, then the
-                      # bridge joins the InterApplicationBus
+                      # kernel platform (broker + bus hub) → router → desks → gallery,
+                      # then asks for the bus key the router window shows and starts
+                      # the bridge with it
 ```
 
 Both end with a readiness banner listing the registered apps and the MCP endpoint
@@ -161,7 +162,7 @@ license key is needed, and the realm keeps the demo's runtime isolated from any 
 OpenFin software on the desktop. In container mode, intent calls ride the native FDC3
 fabric (watch for "native fdc3" in the router window).
 
-Everything below runs without OpenFin: dev mode swaps the InterApplicationBus for a
+Everything below runs without OpenFin: dev mode swaps the container's bus hub for a
 WebSocket hub hosted by the bridge (`ws://localhost:7346/bus`, mapped only with the dev transport
 `Bridge:Transport=wshub`); the protocol, the
 registration flow and the MCP surface are identical.
@@ -856,22 +857,26 @@ so a line joins to the span that produced it.
 
 ## Run in the OpenFin container
 
-Start Vite servers and the bridge first, then launch apps into the container:
+Start the Vite servers, launch the container, then start the bridge with the bus key the router
+window shows:
 
 ```bash
-# app-direct
 npm run dev:apps
-npm run bridge -- --Bridge:Transport=openfin
-npm run openfin                # launches fx-trader
-
-# kernel topology
-npm run dev:apps
-dotnet run --project dotnet/src/Platform.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel
 npm run openfin:kernel         # launches kernel, router, then fx-trader
+# Interop Router window → Bus key → Copy
+dotnet run --project dotnet/src/Platform.Server -- --Bridge:Transport=openfin --Bridge:Topology=kernel --Bridge:BusKey=<key>
 ```
 
-Apps detect `window.fin` and ride the InterApplicationBus instead of the WebSocket —
-no code changes, same protocol, same MCP surface. The kernel manifest is now a
+Apps detect `window.fin` and become clients of the **bus hub** the kernel window hosts (the
+OpenFin Channel `platform-bus`) instead of the WebSocket — no code changes, same protocol, same MCP
+surface. The hub delivers each envelope only to the participants entitled to it (a desk cannot read
+another's reply inbox or another app's resource stream), and the bridge, an outside process the
+runtime cannot vouch for, is admitted by the key: `Bridge:BusKey` is required with
+`Bridge:Transport=openfin`, a wrong one is refused (`/readyz` stays `bus disconnected` and the log
+names the refusal), and the kernel mints a new one each time it starts. The kernel window must be
+running for anything to use the bus, which is why the container runs only the kernel topology:
+`Bridge:Transport=openfin` with `Bridge:Topology=app-direct` refuses to start. App-direct is a
+dev-hub topology (`npm run demo`). The kernel manifest is now a
 **platform** manifest: the kernel runs as a headless platform provider (`autoShow:
 false`) so it can install the interop broker; the router still shows its window for
 the demo.
@@ -932,23 +937,32 @@ there.
 
 **Attested registration (kernel mode, container only).** The companion to the above: the same
 runtime-stamped identity that names a dead window also decides whether a registration is
-believed. To see it refuse, open the DevTools console of one running desk (say fx-trader) and
-publish a registration claiming to be another:
+believed. To see it refuse, open the DevTools console of one running desk (say fx-trader), join the
+bus hub as a second client of that desk, and send a registration claiming to be another desk:
 
 ```js
-fin.InterApplicationBus.publish('platform/control', {
+const bus = await fin.InterApplicationBus.Channel.connect('platform-bus', { payload: {} });
+await bus.dispatch('sub', { topics: ['platform/replies/rogue-1'] });   // claim an inbox
+await bus.dispatch('env', { envelope: {
   v: 1, id: 'spoof-1', kind: 'request', topic: 'platform/control', ts: Date.now(),
   source: { appId: 'fx-sales', instanceId: 'rogue-1' },
   payload: { type: 'capabilities.register', registration: {
     appId: 'fx-sales', instanceId: 'rogue-1', appTitle: 'Not really sales', tools: [], resources: []
   } }
-});
+} });
+// → rejects: "UNAUTHORIZED: send to platform/control refused: source.appId fx-sales is not this
+//   connection's app (fx-trader)"
 ```
 
-The envelope is internally consistent, so the old `source` check passes — and the kernel refuses
-anyway, with an `UNAUTHORIZED` line on its feed naming both sides:
-`registration of fx-sales REFUSED — claimed appId fx-sales but the container attests
-fx-trader/fx-trader`. The genuine fx-sales registration is untouched. Then try the honest path:
+The envelope is internally consistent, so a `source` check alone would pass — but the hub knows
+this connection is fx-trader (the runtime told it at connect) and refuses before the kernel sees
+anything. Behind it the kernel checks the same claim against the same identity, so a registration
+that reached it by another route would still be refused, with an `UNAUTHORIZED` line on its feed
+naming both sides. Reading someone else's traffic fails the same way:
+`await bus.dispatch('sub', { topics: ['platform/replies/<another instanceId>'] })` is refused while
+its owner is connected, and subscribing to another app's `platform/channels/<id>` is accepted but
+delivers nothing (the kernel feed shows a `withheld` line). The genuine fx-sales registration is
+untouched. Then try the honest path:
 close fx-sales, call `create-fx-order` with `targetAppId: fx-sales`, and watch launch-on-intent
 register it as `[container interop-router/fx-sales]` — a child window of the router, accepted on
 the name rule — before the order is quoted.
@@ -980,7 +994,8 @@ A healthy bridge answers `200`:
   "mcpListenStreams": 0,
   "fdc3Agents": [ { "name": "acme", "state": "Active", "lastSeen": "2026-07-28T…" } ],
   "limits":     { "appTtlMs": 15000, "hubMaxFrameBytes": 1048576, "webSocketKeepAliveMs": 15000,
-                  "openFinLicenseKeyConfigured": true },      // a boolean — never the key itself
+                  "openFinLicenseKeyConfigured": true,
+                  "busKeyConfigured": true },                 // booleans — never the keys themselves
   "mcpLimits":  { "defaultToolTimeoutMs": 10000, "samplingTimeoutMs": 60000,
                   "taskApprovalTimeoutMs": 300000, "maxCompletionValues (spec-fixed)": 100 },
   "fdc3Limits": { "maxFrameBytes": 1048576, "outboundQueueDepth": 256,
@@ -993,9 +1008,9 @@ Every `503` names its cause rather than leaving you to guess, and the body is th
 the configuration with the complaint:
 
 ```bash
-# --Bridge:Transport=openfin and the runtime never came up, or came up in another realm
+# --Bridge:Transport=openfin and the kernel is not running, the realm is wrong, or the hub refused the key
 { "status": "bus disconnected",
-  "reason": "not joined to the OpenFin InterApplicationBus — did the runtime start, …?" }
+  "reason": "not admitted to the container's bus hub (platform-bus) — is the platform provider running …, and is Bridge:BusKey the key the router window shows?" }
 
 # Ctrl+C in flight: the drain is closing agent sockets, stop sending work here
 { "status": "draining", "reason": "the host is shutting down; connections are being closed" }
@@ -1028,7 +1043,7 @@ gate. Verdict table and rationale: [docs/PRODUCTION-READINESS.md](docs/PRODUCTIO
   and a directed `bridge.resync` recovers apps evicted while alive.
 - **Liveness is the container's, not the app's** (kernel mode under OpenFin): a killed or
   closed window is evicted from `fin.System` lifecycle events in milliseconds — bound to
-  the instance by the identity the IAB *attested* at registration, not by anything the app
+  the instance by the identity the container *attested* at registration, not by anything the app
   claimed — and heartbeat/TTL demotes to the backstop for what the runtime cannot see.
 - **Identity is the container's too** (kernel mode under OpenFin): an app registers as itself
   or not at all. The kernel checks the claimed `appId` against the identity the runtime stamped

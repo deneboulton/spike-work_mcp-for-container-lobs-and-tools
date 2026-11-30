@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { newId } from '../ids.js';
 
 /**
- * The platform wire protocol. Every message on the bus — over OpenFin IAB or the
- * dev WebSocket hub — is an Envelope. The .NET bridge implements the same contract
+ * The platform wire protocol. Every message on the bus — through the container's bus hub
+ * (an OpenFin Channel, see `busChannel.ts`) or the dev WebSocket hub — is an Envelope. The .NET
+ * bridge implements the same contract
  * (see dotnet/src/Platform.Core/Protocol).
  */
 export const PROTOCOL_VERSION = 1;
@@ -70,15 +71,21 @@ export const EnvelopeSchema = z.object({
 
 /**
  * The sender identity the CONTAINER stamps on a message — not a claim the sender wrote.
- * `envelope.source` is honour-system: any participant can put any appId in it. The OpenFin
- * InterApplicationBus, by contrast, hands every listener the runtime's own `(uuid, name)`
- * for the publisher, which no page can forge.
+ * `envelope.source` is a claim the sender wrote. The container's bus hub, by contrast, hands every
+ * recipient its record of the sending CONNECTION, and for a window or view that record is the
+ * runtime's own `(uuid, name)`, which no page can forge (the Channel provider receives the
+ * identity from the core, not from the client). The hub also binds `source` to the connection
+ * (sender binding), so on the container bus the two agree; on the dev planes only `source` exists.
  */
 export interface AttestedIdentity {
   /** The runtime's application uuid (our manifests set uuid === appId). */
   uuid: string;
   /** The window/view name within that application (equals uuid for a classic app's primary window). */
   name: string;
+  /** The runtime's kind of the sending entity, as the container bus hub recorded it. */
+  entityType?: string | undefined;
+  /** The platform role the container bus hub gave the sending connection, if any. */
+  role?: 'provider' | 'router' | 'bridge' | undefined;
 }
 
 /**
@@ -130,6 +137,26 @@ export function createEnvelope<T>(fields: {
   };
 }
 
+/**
+ * The prefixes of the parameterised topics. They exist as values, not only inside the builders
+ * below, because the container's bus hub decides who may subscribe to and receive a topic by
+ * which family it belongs to (`@platform/kernel` `busPolicy.ts`), and a policy that matched on
+ * hand-written strings would silently stop matching the day a builder changed. Every builder is
+ * written in terms of these.
+ *
+ * The four app-scoped families (tools, template reads and completions, views) put the owning
+ * appId as the first segment after the prefix, so the hub can read the owner from the topic.
+ */
+export const TopicPrefixes = {
+  intent: 'platform/intents/',
+  channel: 'platform/channels/',
+  broadcast: 'platform/broadcast/',
+  replies: 'platform/replies/',
+  tools: 'platform/tools/',
+  templates: 'platform/templates/',
+  views: 'platform/views/',
+} as const;
+
 /** Well-known topic space. Keep in sync with `Topics` in Platform.Core/Protocol/Envelope.cs. */
 export const Topics = {
   control: 'platform/control',
@@ -140,9 +167,29 @@ export const Topics = {
    * topology the kernel owns it and forwards each request to the bridge link.
    */
   sampling: 'platform/sampling',
-  intent: (intentName: string): string => `platform/intents/${intentName}`,
-  channel: (channelId: string): string => `platform/channels/${channelId}`,
-  broadcast: (contextType: string): string => `platform/broadcast/${contextType}`,
+  intent: (intentName: string): string => `${TopicPrefixes.intent}${intentName}`,
+  channel: (channelId: string): string => `${TopicPrefixes.channel}${channelId}`,
+  broadcast: (contextType: string): string => `${TopicPrefixes.broadcast}${contextType}`,
   /** Per-participant reply inbox; responses are routed here, not to the shared topic. */
-  replies: (instanceId: string): string => `platform/replies/${instanceId}`,
+  replies: (instanceId: string): string => `${TopicPrefixes.replies}${instanceId}`,
 } as const;
+
+/** Topic a request-backed tool is served on. */
+export function toolRequestTopic(appId: string, toolName: string): string {
+  return `${TopicPrefixes.tools}${appId}/${toolName}`;
+}
+
+/** Topic an app answers resource-template expansion reads on (request/response). */
+export function templateReadTopic(appId: string, templateName: string): string {
+  return `${TopicPrefixes.templates}${appId}/${templateName}/read`;
+}
+
+/** Topic an app answers a view read on (request/response, answered with `{ html }`). */
+export function viewReadTopic(appId: string, viewName: string): string {
+  return `${TopicPrefixes.views}${appId}/${viewName}/read`;
+}
+
+/** Topic an app answers `completion/complete` for one template variable on. */
+export function templateCompletionTopic(appId: string, templateName: string, variable: string): string {
+  return `${TopicPrefixes.templates}${appId}/${templateName}/complete/${variable}`;
+}

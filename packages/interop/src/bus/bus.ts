@@ -22,6 +22,38 @@ export interface BusEvents extends Record<string, unknown> {
   stateChanged: { state: BusState; previous: BusState };
   /** Fired after a successful (re)connect once all subscriptions are re-established. */
   connected: { reconnected: boolean };
+  /**
+   * A topic subscription failed and will not be retried this session: the container's bus hub
+   * refused it (`UNAUTHORIZED`, permanent for this connection), or it failed in any other way
+   * while the session was opening (reported and skipped rather than failing the session; see
+   * `openSession`). The handler stays registered but receives nothing until a later session
+   * subscribes it again.
+   */
+  subscribeRefused: { topic: string; error: PlatformError };
+  /**
+   * The fabric gave a final answer to a fire-and-forget publish (see {@link isFinalAnswer}); it is
+   * dropped, never queued.
+   */
+  sendRefused: { topic: string; error: PlatformError };
+}
+
+/** The codes with which a fabric answers ONE message, as opposed to failing as a fabric. */
+const FINAL_CODES: ReadonlySet<string> = new Set([ErrorCodes.Unauthorized, ErrorCodes.ProtocolError, ErrorCodes.Internal]);
+
+/**
+ * A fabric's final answer about one message, as distinct from the fabric failing. Only the
+ * container's bus hub gives these: `UNAUTHORIZED` (its policy refused), `PROTOCOL_ERROR` (the
+ * payload was malformed) or `INTERNAL` (the hub faulted on it), each non-retryable. None is worth
+ * re-queueing — the session is still up, so no reconnect is coming to flush the queue, and the
+ * same message would get the same answer if one did. A retryable error (the transport's
+ * `DISCONNECTED`) is the fabric failing, and keeps the queue-and-reconnect path.
+ */
+function isFinalAnswer(err: unknown): err is PlatformError {
+  return err instanceof PlatformError && !err.retryable && FINAL_CODES.has(err.code);
+}
+
+function isRefusal(err: unknown): err is PlatformError {
+  return err instanceof PlatformError && err.code === ErrorCodes.Unauthorized;
 }
 
 /**
@@ -44,6 +76,12 @@ export interface PlatformBusOptions {
   /** Reconnect backoff tuning. */
   reconnectBaseMs?: number;
   reconnectCapMs?: number;
+  /**
+   * The bound on each subscribe while a session opens (default 10 000). A dispatch to a provider
+   * that died may never settle; unbounded, it would hold the single-flight connect slot and the bus
+   * would never reconnect. Elapsing fails the open as a retryable DISCONNECTED.
+   */
+  sessionOpenStepTimeoutMs?: number;
 }
 
 export interface RequestOptions {
@@ -122,6 +160,7 @@ export class PlatformBus {
   private readonly outboundQueueLimit: number;
   private readonly reconnectBaseMs: number;
   private readonly reconnectCapMs: number;
+  private readonly sessionOpenStepTimeoutMs: number;
 
   private state: BusState = 'idle';
   private sessionEpoch = 0;
@@ -131,6 +170,10 @@ export class PlatformBus {
   private readonly outboundQueue: Envelope[] = [];
   private closeRequested = false;
   private reconnectAbort: AbortController | undefined;
+  /** The loop currently connecting, if any; see {@link connectLoop}. */
+  private connecting: Promise<void> | undefined;
+  /** The epoch of the last session that reported itself down; see {@link openSession}. */
+  private downEpoch = 0;
 
   constructor(options: PlatformBusOptions) {
     this.identity = { appId: options.appId, instanceId: options.instanceId ?? newId() };
@@ -144,6 +187,7 @@ export class PlatformBus {
     this.outboundQueueLimit = options.outboundQueueLimit ?? 200;
     this.reconnectBaseMs = options.reconnectBaseMs ?? 250;
     this.reconnectCapMs = options.reconnectCapMs ?? 15_000;
+    this.sessionOpenStepTimeoutMs = options.sessionOpenStepTimeoutMs ?? 10_000;
   }
 
   get currentState(): BusState {
@@ -182,7 +226,11 @@ export class PlatformBus {
     set.add(handler);
 
     if (isNewTopic && this.state === 'connected') {
-      void this.transport.subscribe(topic).catch((err) => {
+      void this.transport.subscribe(topic).catch((err: unknown) => {
+        if (isRefusal(err)) {
+          this.reportSubscribeRefused(topic, err);
+          return;
+        }
         this.log.warn('subscribe failed; will retry on reconnect', { topic, err: String(err) });
       });
     }
@@ -362,7 +410,23 @@ export class PlatformBus {
 
   // ---- connection management -------------------------------------------------
 
-  private async connectLoop(): Promise<void> {
+  /**
+   * Single-flight: every caller of a reconnect gets the loop already running. Two down signals
+   * for one session (a transport can report the same death twice, e.g. a socket close and a
+   * failed ping) must not start two loops racing to open two sessions, the loser of which would
+   * leave a connection open behind the winner's back.
+   */
+  private connectLoop(): Promise<void> {
+    if (this.connecting) return this.connecting;
+    const loop = this.runConnectLoop();
+    this.connecting = loop;
+    void loop.finally(() => {
+      if (this.connecting === loop) this.connecting = undefined;
+    });
+    return loop;
+  }
+
+  private async runConnectLoop(): Promise<void> {
     this.reconnectAbort = new AbortController();
     const signal = this.reconnectAbort.signal;
 
@@ -393,11 +457,40 @@ export class PlatformBus {
     await this.transport.connect(session);
 
     // Re-establish the reply inbox and every desired topic before declaring connected.
-    await this.transport.subscribe(Topics.replies(this.identity.instanceId));
+    //
+    // The inbox is the one subscription whose failure FAILS the session: without it no reply can
+    // reach this participant. The container's hub refuses an inbox in two cases. (1) Another live
+    // connection holds it — after a reconnect, the hub not yet having processed this
+    // participant's old connection leaving (the transport disconnects it first, so this resolves
+    // within a backoff step or two). (2) The id is BOUND to a different identity: the hub binds an
+    // inbox id to its first claimant's identity and keeps the binding across disconnects, so a
+    // participant cannot take over another's inbox during a drop. That refusal persists until the
+    // binding expires; the connect loop keeps backing off and logging it, which is the right
+    // signal, because it means two participants are using one instance id.
+    //
+    // Any other topic that gets a FINAL answer (see isFinalAnswer) is reported and skipped: that
+    // answer is permanent for this topic, and failing the session over it would throw away the inbox
+    // and every topic that did succeed. A RETRYABLE failure is different — it is the fabric failing
+    // under this session — so it fails the open, and the loop tries a fresh session.
+    await this.subscribeWithinOpen(Topics.replies(this.identity.instanceId));
     for (const topic of this.handlers.keys()) {
-      await this.transport.subscribe(topic);
+      try {
+        await this.subscribeWithinOpen(topic);
+      } catch (err) {
+        if (!isFinalAnswer(err)) throw err;
+        this.reportSubscribeRefused(topic, err);
+      }
     }
 
+    // The last check before declaring connected, synchronous with it: did this session report
+    // itself down while its subscriptions were being re-established? Then it is dead and the loop
+    // must try again — declaring it connected would send every queued publish into nothing.
+    if (this.downEpoch === epoch || epoch !== this.sessionEpoch) {
+      throw new PlatformError(ErrorCodes.Disconnected, 'the session went down while opening', { retryable: true });
+    }
+    // This loop has succeeded: a down signal from here on must start a NEW loop, so the
+    // single-flight slot is released now, in the same synchronous step as the state change.
+    this.connecting = undefined;
     const reconnected = this.everConnected;
     this.everConnected = true;
     this.setState('connected');
@@ -406,9 +499,37 @@ export class PlatformBus {
     this.log.info(reconnected ? 'reconnected' : 'connected', {});
   }
 
+  /** One session-open subscribe, bounded by `sessionOpenStepTimeoutMs`; see the option. */
+  private subscribeWithinOpen(topic: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          reject(
+            new PlatformError(ErrorCodes.Disconnected, `subscribe to ${topic} did not settle within ${this.sessionOpenStepTimeoutMs}ms`, {
+              retryable: true,
+            }),
+          ),
+        this.sessionOpenStepTimeoutMs,
+      );
+      this.transport.subscribe(topic).then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
   private onSessionDown(epoch: number, reason: string): void {
     if (epoch !== this.sessionEpoch) return; // stale session callback
     if (this.closeRequested || this.state === 'closed') return;
+    // Recorded for an open still in progress, which checks it before declaring connected: a
+    // session that died while opening must fail its open rather than be reported up.
+    this.downEpoch = epoch;
     this.log.warn('session down; reconnecting', { reason });
     this.failAllPending(
       new PlatformError(ErrorCodes.Disconnected, `session down: ${reason}`, { retryable: true }),
@@ -422,9 +543,19 @@ export class PlatformBus {
     this.pending.clear();
   }
 
+  private reportSubscribeRefused(topic: string, error: PlatformError): void {
+    this.log.error('subscribe refused by the bus', { topic, msg: error.message });
+    this.events.emit('subscribeRefused', { topic, error });
+  }
+
   private dispatchOrQueue(env: Envelope): void {
     if (this.state === 'connected') {
-      void this.transport.send(env).catch((err) => {
+      void this.transport.send(env).catch((err: unknown) => {
+        if (isFinalAnswer(err)) {
+          this.log.error('publish refused by the bus; dropped', { topic: env.topic, code: err.code, msg: err.message });
+          this.events.emit('sendRefused', { topic: env.topic, error: err });
+          return;
+        }
         this.log.warn('send failed; queueing for retry after reconnect', {
           topic: env.topic,
           err: String(err),

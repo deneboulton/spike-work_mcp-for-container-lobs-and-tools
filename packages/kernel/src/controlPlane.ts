@@ -1,7 +1,7 @@
 import {
   ErrorCodes,
   KernelIngressSchema,
-  KernelQueryHandlersSchema,
+  KernelQuerySchema,
   KernelTopics,
   PlatformError,
   ResourceDefinitionSchema,
@@ -19,17 +19,23 @@ import {
   type CapabilityRegistration,
   type ControlMessage,
   type Envelope,
+  type KernelQueryBusKeyResponse,
+  type KernelQueryLaunchResponse,
   type KernelQueryHandlersResponse,
   type Logger,
   type PlatformBus,
   type RegistrationAck,
+  type ResourceDefinition,
   type RouterRoute,
+  type ToolDefinition,
   type Unsubscribe,
 } from '@platform/interop';
 import { z } from 'zod';
 import type { Context } from '@opentelemetry/api';
 import { AppDirectory } from './appDirectory.js';
 import { AllowAllIngressGate, type IngressGate } from './ingressGate.js';
+import { DEFAULT_HOSTING_UUIDS, LaunchLedger, attestedAppId } from './attestation.js';
+import type { BusKey } from './busKey.js';
 import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatcher.js';
 import { KernelRegistry, type LiveInstance } from './registry.js';
 
@@ -93,24 +99,6 @@ function admitItems<T>(list: readonly unknown[], schema: z.ZodType<T>, nameKey: 
   return { items, results, allAccepted };
 }
 
-/**
- * Container uuids trusted to host OTHER apps' windows.
- *
- * Launch-on-intent is what forces this list to exist. `OpenFinWindowLauncher` opens a desk
- * with `fin.Window.create({ name: entry.appId })` from the Interop Router's OWN application,
- * so a launched fx-trader is a child window of the router and the runtime attests it as
- * `{ uuid: 'interop-router', name: 'fx-trader' }` — its appId shows up in the name, not the
- * uuid. A manifest-launched desk, by contrast, is its own application and attests
- * `{ uuid: 'fx-trader', … }`.
- *
- * A window's name is chosen by whoever created the window, so believing a name is only sound
- * when the creating application is platform code we ship. That is why this is an explicit,
- * tiny allow-list and not "trust any name": widen it to an app and that app can mint windows
- * claiming to be anything. The kernel is deliberately absent — it is a platform provider that
- * creates no windows in this design, so it hosts nothing to vouch for.
- */
-export const DEFAULT_HOSTING_UUIDS: readonly string[] = ['interop-router'];
-
 /** Whether a claimed appId survives the identity the container stamped on the message. */
 type AttestationVerdict = { ok: true } | { ok: false; reason: string };
 
@@ -151,6 +139,28 @@ export interface KernelControlPlaneOptions {
    * empty array is a meaningful (stricter) value and only `undefined` takes the default.
    */
   hostingUuids?: readonly string[];
+  /**
+   * The windows the router launched (see {@link LaunchLedger}): fed by `kernel.query.launch`,
+   * pruned by container lifecycle, and read by the attested-registration check. Pass the SAME
+   * instance the bus hub uses, so the two judge a hosted name identically. Defaults to a fresh,
+   * empty ledger.
+   */
+  launchLedger?: LaunchLedger;
+  /**
+   * Whether a live bus connection the runtime vouches for — a window or view, not an outside process
+   * and not an iframe — already holds this `(uuid, name)`: the bus hub's `hasConnection`. A launch
+   * report for such a name is refused: report-before-create would otherwise vouch for whatever already
+   * holds the name (a view a desk minted with it, say). Outsiders and iframes do not count, because an
+   * outside process can present any name through `requestingIdentity` without occupying the runtime's
+   * name namespace, and counting it would let it block every launch of that app.
+   * Defaults to "never", which is right where there is no hub (the dev planes).
+   */
+  identityLive?: (uuid: string, name: string) => boolean;
+  /**
+   * The key the container's bus hub issued, answered to `kernel.query.busKey`. Present only when
+   * this kernel hosts the hub (under OpenFin); absent, the query is refused.
+   */
+  busKey?: BusKey;
   ingressGate?: IngressGate;
   /** Hosted app registry (launch metadata pushed to the bridge). Optional: the kernel works without one. */
   directory?: AppDirectory;
@@ -171,6 +181,8 @@ export interface KernelActivity {
     | 'ingress-rejected'
     /** A claim the container contradicted (attested registration, task.complete). */
     | 'unauthorized'
+    /** A delivery the bus hub's policy kept from a subscriber (rate-limited; see `busHub.ts`). */
+    | 'withheld'
     | 'warn';
   text: string;
 }
@@ -215,6 +227,10 @@ export class KernelControlPlane {
   private readonly bus: PlatformBus;
   private readonly gate: IngressGate;
   private readonly hostingUuids: ReadonlySet<string>;
+  private readonly busKey: BusKey | undefined;
+  /** The router's launch reports; see {@link KernelControlPlaneOptions.launchLedger}. */
+  readonly launchLedger: LaunchLedger;
+  private readonly identityLive: (uuid: string, name: string) => boolean;
   private readonly directory: AppDirectory | undefined;
   private readonly lifecycle: LifecycleSource | undefined;
   private readonly log: Logger;
@@ -235,6 +251,9 @@ export class KernelControlPlane {
     this.registry = new KernelRegistry();
     this.gate = options?.ingressGate ?? new AllowAllIngressGate();
     this.hostingUuids = new Set(options?.hostingUuids ?? DEFAULT_HOSTING_UUIDS);
+    this.busKey = options?.busKey;
+    this.launchLedger = options?.launchLedger ?? new LaunchLedger();
+    this.identityLive = options?.identityLive ?? (() => false);
     this.directory = options?.directory;
     this.lifecycle = options?.lifecycle;
     this.log = options?.logger ?? createLogger('kernel');
@@ -263,7 +282,7 @@ export class KernelControlPlane {
       this.bus.subscribe(KernelTopics.kernelBridge, (env) => this.handleBridgeLink(env)),
       // Satellite ingress and liveness queries.
       this.bus.handleRequests(KernelTopics.kernelIngress, (payload, env, ctx) => this.handleIngress(payload, env, ctx)),
-      this.bus.handleRequests(KernelTopics.kernelQuery, (payload) => this.handleQuery(payload)),
+      this.bus.handleRequests(KernelTopics.kernelQuery, (payload, env) => this.handleQuery(payload, env)),
       // The inverted arrow: an app asks the connected MCP client's LLM to complete some
       // messages. The bridge owns the LLM, so the kernel forwards the request to the bridge
       // link and relays the answer back along this same correlation (see handleSampling).
@@ -276,9 +295,13 @@ export class KernelControlPlane {
     // detaches both.
     if (this.lifecycle) {
       this.subscriptions.push(
-        this.lifecycle.events.on('evict', ({ identity, reason }) =>
-          this.evictByContainerIdentity(identity, reason),
-        ),
+        this.lifecycle.events.on('evict', ({ identity, reason, gone }) => {
+          // Only the container's word that the entity ENDED forgets a launched window's name. A
+          // frozen window evicted after its grace period is off the MCP surface, but it may still
+          // be there and recover — forgetting it would leave a live desk without its app id.
+          if (gone) this.launchLedger.forgetWindow(identity.uuid, identity.name);
+          this.evictByContainerIdentity(identity, reason);
+        }),
         this.lifecycle.events.on('activity', (observation) =>
           this.activity('lifecycle', observation.text),
         ),
@@ -360,7 +383,7 @@ export class KernelControlPlane {
       ...(templates ? { resourceTemplates: templates.items } : {}),
       ...(views ? { views: views.items } : {}),
     };
-    const allAccepted =
+    let allAccepted =
       tools.allAccepted && resources.allAccepted && (templates?.allAccepted ?? true) && (views?.allAccepted ?? true);
 
     // Two gates, and the difference between them is the point. First: the same anti-spoof rule
@@ -387,6 +410,22 @@ export class KernelControlPlane {
       throw new PlatformError(
         ErrorCodes.Unauthorized,
         `registration of ${registration.appId} refused: ${attestation.reason}`,
+      );
+    }
+
+    // One owner per channel id. A channel's traffic reaches, and may be sent by, only the app that
+    // owns its id (the bus hub's policy), so letting a second app declare an id a live instance of
+    // another app already declares would let it read and forge that app's stream just by naming
+    // it. Refused per item — the resource, or the tool whose result channel it is — in the same
+    // shape as a schema refusal, so the rest of the app's surface still registers.
+    const refusedChannels = this.refuseForeignChannels(registration.appId, tools, resources);
+    if (refusedChannels.length > 0) {
+      registration.tools = tools.items;
+      registration.resources = resources.items;
+      allAccepted = false;
+      this.activity(
+        'unauthorized',
+        `${registration.appId} may not declare ${refusedChannels.join(', ')} — owned by another app; those items refused`,
       );
     }
 
@@ -423,6 +462,47 @@ export class KernelControlPlane {
       tools: tools.results,
       resources: resources.results,
     };
+  }
+
+  /**
+   * Refuse, in place, every admitted resource and tool that declares a channel id a live instance
+   * of a DIFFERENT app already declares. Each refused item leaves `items` and turns its own ack row
+   * to `{ accepted: false, error }`; rows and accepted items are matched in order, because
+   * `admitItems` emits exactly one row per input and the accepted rows are the items, in order.
+   * Returns the refused channel ids, for the activity line.
+   */
+  private refuseForeignChannels(
+    appId: string,
+    tools: Admitted<ToolDefinition>,
+    resources: Admitted<ResourceDefinition>,
+  ): string[] {
+    const refused: string[] = [];
+    const foreignOwner = (channelId: string): string | undefined => {
+      for (const declarer of this.registry.appsDeclaringChannel(channelId)) if (declarer !== appId) return declarer;
+      return undefined;
+    };
+    const sweep = <T>(admitted: Admitted<T>, channelOf: (item: T) => string | undefined): void => {
+      const accepted = admitted.results.filter((r) => r.accepted);
+      const kept: T[] = [];
+      admitted.items.forEach((item, i) => {
+        const channelId = channelOf(item);
+        const owner = channelId !== undefined ? foreignOwner(channelId) : undefined;
+        if (owner === undefined || channelId === undefined) {
+          kept.push(item);
+          return;
+        }
+        refused.push(channelId);
+        const row = accepted[i];
+        if (row) {
+          row.accepted = false;
+          row.error = `channel ${channelId} is owned by ${owner}; one app owns a channel id`;
+        }
+      });
+      admitted.items = kept;
+    };
+    sweep(resources, (r) => (r.binding.type === 'channel' ? r.binding.channelId : undefined));
+    sweep(tools, (t) => (t.binding.type === 'intent' ? t.binding.resultChannelId : undefined));
+    return refused;
   }
 
   private handleControlPublish(env: Envelope): void {
@@ -514,19 +594,27 @@ export class KernelControlPlane {
    * Shared by the only two app→kernel messages that carry authority: registration (it mints
    * MCP surface) and task.complete (its payload becomes the authoritative result an MCP client
    * trusts). Both were honour-system, because `env.source` is written by the sender.
-   * `env.attested` is not — it is the runtime's own `(uuid, name)`, captured post-parse by the
-   * transport and stripped from every outbound frame — so where it exists the platform gets
-   * provenance it did not have to build.
+   * `env.attested` is not — it is the bus hub's record of the sending connection, which is the
+   * runtime's own `(uuid, name)` for that window or view, attached post-parse by the transport
+   * and stripped from every outbound frame — so where it exists the platform gets provenance it
+   * did not have to build.
    *
-   * Three outcomes, and the first is a deliberate trade:
+   * Two outcomes, and the first is a deliberate trade:
    *
    * - **Unattested ⇒ accept.** The dev WebSocket hub and the in-memory transport cannot attest
    *   anything. Refusing here would not harden the container; it would outlaw dev-browser and
    *   app-direct mode. So the property is honestly scoped: enforcement is exactly as strong as
    *   the plane a message arrived on, and under OpenFin every app-facing frame is attested.
-   * - **uuid matches ⇒ accept.** The manifest-launched app, its own OpenFin application.
-   * - **hosting uuid + name matches ⇒ accept.** The launch-on-intent child window; see
-   *   {@link DEFAULT_HOSTING_UUIDS} for why trusting `name` is sound only for those hosts.
+   * - **Attested ⇒ the claim must equal {@link attestedAppId}** — the uuid for a manifest-launched
+   *   app; for a window under a hosting uuid, the app the launch ledger records for its name (the
+   *   router reports each window it launches, `kernel.query.launch`), and nothing for a name it
+   *   never reported (see {@link DEFAULT_HOSTING_UUIDS} and `LaunchLedger`). The bus hub assigns a
+   *   connection's app id by the same function over the same ledger, so the app a registration
+   *   may claim and the app the bus delivers to can never disagree.
+   *
+   * On the container bus this check is now the second line, not the first: the hub already
+   * refuses an envelope whose `source.appId` is not its connection's app (sender binding), and an
+   * outside connection, whose uuid and name are its own choice, gets no app id there at all.
    *
    * Heartbeats are pointedly NOT run through this. They carry no authority — they only refresh
    * `lastSeenAt` for an instance that already passed this check at registration — so gating
@@ -534,8 +622,14 @@ export class KernelControlPlane {
    */
   private attestationVerdict(claimedAppId: string, attested: AttestedIdentity | undefined): AttestationVerdict {
     if (!attested) return { ok: true };
-    if (attested.uuid === claimedAppId) return { ok: true };
-    if (this.hostingUuids.has(attested.uuid) && attested.name === claimedAppId) return { ok: true };
+    const attestedApp = attestedAppId(attested, this.hostingUuids, this.launchLedger);
+    if (attestedApp !== undefined && attestedApp === claimedAppId) return { ok: true };
+    if (attestedApp === undefined) {
+      return {
+        ok: false,
+        reason: `claimed appId ${claimedAppId} but the container attests ${attested.uuid}/${attested.name}, a window no launcher reported`,
+      };
+    }
     return {
       ok: false,
       reason: `claimed appId ${claimedAppId} but the container attests ${attested.uuid}/${attested.name}`,
@@ -735,12 +829,77 @@ export class KernelControlPlane {
     });
   }
 
-  private handleQuery(payload: unknown): KernelQueryHandlersResponse {
-    const parsed = KernelQueryHandlersSchema.safeParse(payload);
+  /**
+   * Answers `platform/kernel/query`. The bus-key arm is why this topic must stay role-only on
+   * the container bus: the hub admits only platform roles to it, so the router can show the key
+   * to an operator and no desk can read it. Off the container (dev WebSocket) no key exists, and
+   * the answer says so rather than inventing one.
+   */
+  private handleQuery(
+    payload: unknown,
+    env: Envelope,
+  ): KernelQueryHandlersResponse | KernelQueryBusKeyResponse | KernelQueryLaunchResponse {
+    const parsed = KernelQuerySchema.safeParse(payload);
     if (!parsed.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed kernel.query payload');
     }
+    if (parsed.data.type === 'kernel.query.launch' || parsed.data.type === 'kernel.query.launchAborted') {
+      return this.handleLaunchReport(parsed.data, env);
+    }
+    if (parsed.data.type === 'kernel.query.busKey') {
+      if (!this.busKey) {
+        throw new PlatformError(ErrorCodes.NoHandler, 'this kernel issues no bus key (no container bus hub is running)');
+      }
+      return { key: this.busKey.value };
+    }
     return { handlers: this.registry.liveHandlersOf(parsed.data.intent) };
+  }
+
+  /**
+   * The Interop Router's report that it is about to create (or failed to create) a window for an
+   * app under its own application. Rules, each closing a way to mint an app id:
+   * - From the router ROLE only (the container bus hub's classification, carried on the
+   *   attestation): any window of a hosting application — a desk the router launched included — and
+   *   any other role could otherwise vouch for names.
+   * - Recorded under the reporter's ATTESTED uuid, never a uuid the payload names, and only a
+   *   hosting uuid can host other apps' windows.
+   * - Refused if a live connection already holds the name: report-before-create would vouch for
+   *   whatever holds it. The router fails that launch.
+   * - First report wins (an existing entry is not replaced), and an abort removes the entry only
+   *   if its `launchId` created it. See `LaunchLedger`.
+   * Unattested reports (the dev planes, where no identity is ever judged by the ledger) are
+   * acknowledged and recorded nowhere.
+   */
+  private handleLaunchReport(
+    report:
+      | { type: 'kernel.query.launch'; name: string; appId: string; launchId: string }
+      | { type: 'kernel.query.launchAborted'; name: string; launchId: string },
+    env: Envelope,
+  ): KernelQueryLaunchResponse {
+    const reporter = env.attested;
+    if (!reporter) return { recorded: false };
+    if (reporter.role !== 'router' || !this.hostingUuids.has(reporter.uuid)) {
+      this.activity('unauthorized', `launch report from ${reporter.uuid}/${reporter.name} REFUSED — only the router reports launches`);
+      throw new PlatformError(ErrorCodes.Unauthorized, `only the Interop Router reports launches; report from ${reporter.uuid}/${reporter.name} refused`);
+    }
+    if (report.type === 'kernel.query.launchAborted') {
+      this.launchLedger.forgetLaunch(reporter.uuid, report.name, report.launchId);
+      return { recorded: false };
+    }
+    if (this.identityLive(reporter.uuid, report.name)) {
+      this.activity('unauthorized', `launch of ${report.appId} as ${reporter.uuid}/${report.name} REFUSED — a live connection already holds that name`);
+      throw new PlatformError(
+        ErrorCodes.Unauthorized,
+        `${reporter.uuid}/${report.name} is already held by a live connection; launch report refused`,
+      );
+    }
+    // The launcher creates windows (OpenFinWindowLauncher), so the entry vouches for a window only.
+    const recorded = this.launchLedger.record(reporter.uuid, report.name, {
+      appId: report.appId,
+      launchId: report.launchId,
+      entityType: 'window',
+    });
+    return { recorded };
   }
 
   private activity(kind: KernelActivity['kind'], text: string): void {

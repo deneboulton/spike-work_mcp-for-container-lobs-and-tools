@@ -25,8 +25,9 @@ export interface IngressGate {
  *   replayed, and eventually pasted somewhere it shouldn't be — which is why the
  *   `kernel.ingress` wire shape has no key field to "fill in later".
  *
- * - **Why a stub**: the demo's transports (shared WS hub / OpenFin IAB) don't
- *   model per-connection satellite identity, and inventing a toy secret proves
+ * - **Why a stub**: the dev WS hub has no per-connection identity at all, and the
+ *   container bus hub says only that a connection holds the platform's bus key (the
+ *   bridge role), not WHICH satellite it is. Inventing a toy secret proves
  *   nothing — the interesting property is WHERE the gate sits (every invocation
  *   passes through exactly one choke point before touching platform topics), and
  *   that is real in this demo. Swap this implementation and nothing else moves.

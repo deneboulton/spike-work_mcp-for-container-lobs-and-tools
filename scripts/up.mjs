@@ -6,7 +6,8 @@
 //                          dev-browser page IS the window).
 //   npm run up:openfin   → container mode: Vite servers first, then the five OpenFin
 //                          manifests (kernel platform → router → desks → gallery), then the
-//                          bridge on the IAB (--Bridge:Transport=openfin). The manifests
+//                          bridge on the provider's bus hub (--Bridge:Transport=openfin), with
+//                          the bus key the script asks you to paste from the router window. The manifests
 //                          carry a placeholder licenseKey and a shared --security-realm so
 //                          the demo runs isolated from any other OpenFin runtime on the
 //                          desktop — both are dev-safe, no OpenFin key required.
@@ -16,6 +17,7 @@
 // what turns "processes spawned" into "demo actually up".
 import { spawn, exec } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createInterface } from 'node:readline/promises';
 
 const openfin = process.argv.includes('--openfin');
 const children = [];
@@ -85,7 +87,16 @@ if (openfin) {
     run('openfin', 'npx', ['openfin-cli', '--launch', '--config', `manifests/${manifest}.manifest.json`]);
     await delay(manifest === 'platform-kernel' ? 8_000 : 3_000); // broker must exist before attachers boot
   }
-  run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/Platform.Server', '--', '--Bridge:Topology=kernel', '--Bridge:Transport=openfin']);
+  // The bridge joins the container bus with the key the platform provider just minted, which
+  // only the router window shows (it changes on every provider start, so it cannot be configured
+  // ahead of time). Ask the operator for it rather than start a bridge the hub will refuse.
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const busKey = (await rl.question('\nPaste the bus key from the Interop Router window (Bus key → Copy): ')).trim();
+  rl.close();
+  run('bridge', 'dotnet', [
+    'run', '--project', 'dotnet/src/Platform.Server', '--',
+    '--Bridge:Topology=kernel', '--Bridge:Transport=openfin', `--Bridge:BusKey=${busKey}`,
+  ]);
 } else {
   run('bridge', 'dotnet', ['run', '--project', 'dotnet/src/Platform.Server', '--', '--Bridge:Topology=kernel']);
 }

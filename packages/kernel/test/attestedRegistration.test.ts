@@ -28,7 +28,7 @@ setLogLevel('error');
  */
 
 /**
- * Stands in for the OpenFin IAB's post-parse stamp: the memory hub cannot attest anything, so
+ * Stands in for the container bus hub's sender stamp: the memory hub cannot attest anything, so
  * this transport applies the identity the runtime WOULD have supplied for each sender. It
  * stamps on delivery only — exactly where `OpenFinTransport` does — so the property under test
  * stays "a fact about the plane the message arrived on", not something a test wrote into a
@@ -187,13 +187,14 @@ describe('attested registration at the kernel', () => {
     expect(kernel.registry.get('trader-1')?.attested).toEqual({ uuid: 'fx-trader', name: 'fx-trader' });
   });
 
-  it('accepts a launch-on-intent child window of the Interop Router (name rule)', async () => {
+  it('accepts a launch-on-intent child window of the Interop Router the router reported launching', async () => {
     // OpenFinWindowLauncher runs `fin.Window.create({ name: appId })` inside the ROUTER's
     // application, so a launched desk attests as interop-router/<appId>. Rejecting this would
-    // break launch-on-intent outright.
+    // break launch-on-intent outright; the router's launch report is what vouches for the name.
     const { kernel, appBus } = await harness({
-      'fx-trader': { uuid: 'interop-router', name: 'fx-trader' },
+      'fx-trader': { uuid: 'interop-router', name: 'fx-trader', entityType: 'window' },
     });
+    kernel.launchLedger.record('interop-router', 'fx-trader', { appId: 'fx-trader', launchId: 'L1', entityType: 'window' });
     const app = await appBus('fx-trader', 'trader-1');
 
     await app.request(Topics.control, {
@@ -201,7 +202,7 @@ describe('attested registration at the kernel', () => {
       registration: registrationOf('fx-trader', 'trader-1'),
     });
 
-    expect(kernel.registry.get('trader-1')?.attested).toEqual({ uuid: 'interop-router', name: 'fx-trader' });
+    expect(kernel.registry.get('trader-1')?.attested).toEqual({ uuid: 'interop-router', name: 'fx-trader', entityType: 'window' });
   });
 
   it('refuses a registration whose appId the container contradicts, and registers nothing', async () => {
@@ -223,6 +224,48 @@ describe('attested registration at the kernel', () => {
     // Loud, because a reviewer wants to see this one.
     expect(feed.filter((f) => f.kind === 'unauthorized')).toHaveLength(1);
     expect(feed[feed.length - 1]!.text).toContain('fx-trader');
+  });
+
+  it('refuses a window under the router uuid whose name the router never reported launching', async () => {
+    // Any window of the router's application — a launched desk included — can create another
+    // window or view under that uuid with a name of its choosing (`fin.View.create` takes the
+    // caller's own uuid and any name), so a hosted name is believed only from the launch ledger.
+    const { kernel, appBus } = await harness({
+      'fx-sales': { uuid: 'interop-router', name: 'fx-sales' },
+    });
+    const app = await appBus('fx-sales', 'sales-1');
+    await expect(
+      app.request(Topics.control, {
+        type: 'capabilities.register',
+        registration: registrationOf('fx-sales', 'sales-1'),
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(kernel.registry.size).toBe(0);
+  });
+
+  it('records a launch the router reports on platform/kernel/query, and withdraws it on abort', async () => {
+    const { kernel, appBus } = await harness({
+      'interop-router': { uuid: 'interop-router', name: 'interop-router', entityType: 'window', role: 'router' },
+    });
+    const router = await appBus('interop-router', 'router-1');
+    await expect(
+      router.request(KernelTopics.kernelQuery, { type: 'kernel.query.launch', name: 'fx-sales', appId: 'fx-sales', launchId: 'L1' }),
+    ).resolves.toEqual({ recorded: true });
+    expect(kernel.launchLedger.appIdOf('interop-router', 'fx-sales', 'window')).toBe('fx-sales');
+
+    await expect(
+      router.request(KernelTopics.kernelQuery, { type: 'kernel.query.launchAborted', name: 'fx-sales', launchId: 'L1' }),
+    ).resolves.toEqual({ recorded: false });
+    expect(kernel.launchLedger.entryOf('interop-router', 'fx-sales')).toBeUndefined();
+  });
+
+  it('refuses a launch report from a sender that is not the router', async () => {
+    const { kernel, appBus } = await harness({ 'fx-trader': { uuid: 'fx-trader', name: 'fx-trader', entityType: 'window' } });
+    const desk = await appBus('fx-trader', 'trader-1');
+    await expect(
+      desk.request(KernelTopics.kernelQuery, { type: 'kernel.query.launch', name: 'fx-sales', appId: 'fx-sales', launchId: 'L1' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(kernel.launchLedger.entryOf('fx-trader', 'fx-sales')).toBeUndefined();
   });
 
   it('does not let a window NAME alone stand in for an identity', async () => {
@@ -261,9 +304,10 @@ describe('attested registration at the kernel', () => {
   });
 
   it('forwards a task.complete the container corroborates', async () => {
-    const { onLink, appBus } = await harness({
-      'fx-trader': { uuid: 'interop-router', name: 'fx-trader' },
+    const { onLink, appBus, kernel } = await harness({
+      'fx-trader': { uuid: 'interop-router', name: 'fx-trader', entityType: 'window' },
     });
+    kernel.launchLedger.record('interop-router', 'fx-trader', { appId: 'fx-trader', launchId: 'L1', entityType: 'window' });
     const app = await appBus('fx-trader', 'trader-1');
 
     const frame = {

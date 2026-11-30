@@ -31,7 +31,7 @@ const FDC3_URL = 'ws://localhost:7346/fdc3';
 
 /**
  * Reachable AND on the dev ws hub. The transport check is not paranoia: `npm run up:openfin` runs
- * the bridge on the OpenFin IAB, where `/healthz` answers exactly as it does here but `/bus` does
+ * the bridge on the OpenFin container bus, where `/healthz` answers exactly as it does here but `/bus` does
  * not exist — this test's kernel stand-in would then hang on a fabric it can never join. A skip
  * says "wrong topology for this test"; a failure would say "the feature is broken", and only one
  * of those is true.

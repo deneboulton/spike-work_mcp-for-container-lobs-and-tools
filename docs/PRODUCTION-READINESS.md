@@ -252,12 +252,12 @@ that was only waiting for its container to start.
 |---|---|---|
 | `ready` | 200 | bus joined, no surface objecting |
 | `draining` | 503 | shutdown has begun; stop sending work here |
-| `bus disconnected` | 503 | no seat on the platform bus — endpoints up, nothing behind them. Under `Transport=openfin` that means the runtime failed to start or is in another security realm |
+| `bus disconnected` | 503 | no seat on the platform bus — endpoints up, nothing behind them. Under `Transport=openfin` that means the platform provider's bus hub has not admitted the bridge: the provider is not running, the runtime is in another security realm, or `Bridge:BusKey` is not the key the router window shows (the reconnect log names a refusal) |
 | `surface not ready` | 503 | a protocol surface reports it cannot serve, prefixed with its name. Today the only such state is `fdc3: requires authentication but no verifier is configured` — `AuthRequired=true` against the fail-closed default authenticator, which accepts sockets and refuses every handshake |
 
-**`/readyz` answers "can I reach the fabric", not "is anyone home".** Under `Transport=openfin` the
-.NET adapter launches a runtime if none is up and joins the InterApplicationBus itself, so a bridge
-started with no desks running reports `ready` — correctly: it has a seat and nothing to serve.
+**`/readyz` answers "was I admitted to the fabric", not "is anyone home".** Under `Transport=openfin`
+the bridge is connected once the platform provider's bus hub admits its key, so a container with the
+provider up and no desks running reports `ready` — correctly: it has a seat and nothing to serve.
 Whether the container's apps are actually there is `apps` and `launchable`, and an alert that wants
 "the desks are gone" must read those rather than the verdict.
 

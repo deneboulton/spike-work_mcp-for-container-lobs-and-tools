@@ -200,8 +200,13 @@ var bridgeInstanceId = Guid.NewGuid().ToString();
 builder.Services.AddSingleton<BusHub>();
 builder.Services.AddSingleton<IBusTransport>(sp => sp.GetRequiredService<BridgeOptions>().Transport.ToLowerInvariant() switch
 {
-    // Container mode: join the OpenFin InterApplicationBus via the .NET adapter.
-    "openfin" => new OpenFinTransport(sp.GetRequiredService<BridgeOptions>(), bridgeInstanceId, sp.GetRequiredService<ILogger<OpenFinTransport>>()),
+    // Container mode: a client of the platform provider's bus hub (the OpenFin Channel
+    // `platform-bus`), through the .NET adapter's Channel API, presenting Bridge:BusKey.
+    "openfin" => new OpenFinTransport(
+        sp.GetRequiredService<BridgeOptions>(),
+        bridgeInstanceId,
+        new AdapterBusChannelConnector(sp.GetRequiredService<BridgeOptions>(), sp.GetRequiredService<ILogger<AdapterBusChannelConnector>>()),
+        sp.GetRequiredService<ILogger<OpenFinTransport>>()),
     // Dev mode: the bridge hosts the fabric itself and takes an in-process seat on it.
     _ => new LocalHubTransport(sp.GetRequiredService<BusHub>()),
 });
@@ -344,6 +349,7 @@ app.MapGet("/readyz", (
             ["openFinRuntimeVersion"] = options.OpenFinRuntimeVersion,
             ["openFinSecurityRealm"] = options.OpenFinSecurityRealm,
             ["openFinLicenseKeyConfigured"] = !string.IsNullOrEmpty(options.OpenFinLicenseKey),
+            ["busKeyConfigured"] = !string.IsNullOrEmpty(options.BusKey),
         },
     };
 
@@ -370,17 +376,15 @@ app.MapGet("/readyz", (
     // The bus is the bridge's only route to the container: endpoints up and a seat on nothing is
     // the failure this verdict exists for.
     //
-    // Be precise about what it does and does NOT detect under Transport=openfin, because the
-    // intuitive reading is wrong. The .NET adapter LAUNCHES a runtime if one is not already up
-    // and joins the InterApplicationBus on its own, so a bridge started with no container
-    // running still connects and still reports ready. What this catches is a fabric the bridge
-    // cannot reach at all — the runtime failing to start, or a security-realm mismatch that puts
-    // it on a bus nobody else is on. "Are the container's apps actually there?" is a different
-    // question, answered by `apps` and `launchable` being empty in the body below.
+    // Under Transport=openfin "connected" means the platform provider's bus hub (the channel
+    // `platform-bus`) admitted this bridge. The bridge waits for that channel to exist, so it is
+    // down while the provider is not running, while the runtime or the security realm is wrong,
+    // and when the hub refused Bridge:BusKey (the reconnect log names the refusal). It says nothing
+    // about whether apps have registered: that is `apps` and `launchable` in the body below.
     if (!bus.IsConnected)
     {
         return NotReady(readiness, "bus disconnected", options.Transport.Equals("openfin", StringComparison.OrdinalIgnoreCase)
-            ? "not joined to the OpenFin InterApplicationBus — did the runtime start, and is it in the configured security realm?"
+            ? "not admitted to the container's bus hub (platform-bus) — is the platform provider running in the configured security realm, and is Bridge:BusKey the key the router window shows?"
             : "the platform bus seat is not connected");
     }
 

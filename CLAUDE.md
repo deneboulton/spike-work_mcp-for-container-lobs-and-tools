@@ -219,7 +219,10 @@ Multi-item work in this repo runs as a planner/orchestrator pattern (agreed
   one appears (measured: delivery back within ~4s). A raise issued **during** that window
   still fails, and it fails the old silent way, so a measurement taken seconds after a
   reload can still be a phantom. Prefer a freshly launched container for anything you
-  intend to report, and re-run whatever you measured on a reloaded one.
+  intend to report, and re-run whatever you measured on a reloaded one. The reload also
+  destroys the container's bus hub (the kernel window hosts the Channel `platform-bus`):
+  every bus reconnects to the new hub by itself, but the new hub mints a new bus key, so the
+  bridge is refused until it is restarted with the key the router window now shows.
 - Demo entry points: `npm run demo` (app-direct) / `npm run demo:kernel` (kernel
   topology; bridge takes `--Bridge:Topology=kernel`).
 
@@ -235,11 +238,16 @@ not obvious and takes a while to rediscover:
    `git checkout manifests/` when done — never commit it.
 2. Dev servers first (`npm run dev:apps`), then launch in order, waiting for each:
    `platform-kernel` → `interop-router` → desks (`npx openfin-cli --launch --config …`).
-3. Bridge **last**, on the container's own fabric:
-   `dotnet run --project dotnet/src/Platform.Server -- --Bridge:Topology=kernel --Bridge:Transport=openfin`
-   (drop `--Bridge:Topology` for app-direct). Without `--Bridge:Transport=openfin` the
-   bridge sits on its dev ws hub and the container never joins it — `/readyz` reports
-   `transport`, so check it rather than assuming.
+3. Bridge **last**, on the container's own fabric, with the bus key the router window shows
+   (Bus key → Copy; or over CDP, `kernel.query.busKey` on `platform/kernel/query` from the router
+   page — only a platform role is admitted to that topic):
+   `dotnet run --project dotnet/src/Platform.Server -- --Bridge:Topology=kernel --Bridge:Transport=openfin --Bridge:BusKey=<key>`
+   (the container runs only the kernel topology: its bus is the kernel window's hub, and the
+   bridge refuses to start with `Transport=openfin` and any other topology). The kernel mints a new key every time it
+   starts, so a relaunched container needs a restarted bridge. Without `--Bridge:Transport=openfin`
+   the bridge sits on its dev ws hub and the container never joins it; with a wrong key the hub
+   refuses it and `/readyz` stays `bus disconnected` — `/readyz` reports `transport` and
+   `limits.busKeyConfigured`, so check it rather than assuming.
 4. Drive a window over CDP: `GET http://localhost:9222/json/list`, pick the target by
    URL, connect to its `webSocketDebuggerUrl`, and send `Runtime.evaluate` with
    `awaitPromise: true, returnByValue: true`. A desk's FDC3 handle is

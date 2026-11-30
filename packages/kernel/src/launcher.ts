@@ -9,6 +9,14 @@ import { ErrorCodes, PlatformError, isOpenFin, type AppRegistryEntry } from '@pl
 export interface AppLauncher {
   readonly name: string;
   launch(entry: AppRegistryEntry): Promise<void>;
+  /**
+   * The name the launched window will have, for a launcher that creates it under the router's OWN
+   * application (and so under a hosting uuid). Present only for such a launcher: the router reports
+   * that name to the kernel's launch ledger before launching, which is what lets the window speak
+   * for `entry.appId` (see `LaunchLedger` in attestation.ts). A launcher whose windows are their own
+   * applications, or that runs outside the container, omits it.
+   */
+  windowName?(entry: AppRegistryEntry): string;
 }
 
 /**
@@ -59,13 +67,17 @@ interface FinWindowFactory {
 export class OpenFinWindowLauncher implements AppLauncher {
   readonly name = 'openfin-window';
 
+  windowName(entry: AppRegistryEntry): string {
+    return entry.appId;
+  }
+
   async launch(entry: AppRegistryEntry): Promise<void> {
     const fin = (globalThis as { fin?: FinWindowFactory }).fin;
     if (!fin) {
       throw new PlatformError(ErrorCodes.Internal, 'OpenFin runtime not available in this window');
     }
     await fin.Window.create({
-      name: entry.appId,
+      name: this.windowName(entry),
       url: entry.url,
       autoShow: true,
       defaultWidth: 1280,

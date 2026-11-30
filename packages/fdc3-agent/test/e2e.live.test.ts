@@ -20,7 +20,7 @@ const CONTAINER = 'openfin-container';
 
 /**
  * Reachable AND on the dev ws hub. This test registers its own container desk over `/bus`, so
- * `/healthz` alone is not enough: `npm run up:openfin` runs the bridge on the OpenFin IAB, where
+ * `/healthz` alone is not enough: `npm run up:openfin` runs the bridge on the OpenFin container bus, where
  * `/healthz` answers identically and `/bus` does not exist — the desk would then never join the
  * fabric and every assertion here would fail, reporting a broken feature when the only thing wrong
  * is the topology. (`two-agent.live.test.ts` needs no such check: it lives entirely on `/fdc3`.)

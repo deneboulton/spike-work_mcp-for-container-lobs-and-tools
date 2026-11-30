@@ -14,12 +14,14 @@ never to the shared topic.
 
 ## The two topologies
 
-**app-direct** (tag `v0.1-app-direct`) — every app talks to the bridge itself:
+**app-direct** (tag `v0.1-app-direct`) — every app talks to the bridge itself. Dev hub only: the
+container bus is the kernel window's hub, so under OpenFin the bridge accepts only the kernel
+topology:
 
 ```mermaid
 flowchart LR
     subgraph desktop [Desktop]
-        subgraph container [OpenFin container / dev browser]
+        subgraph container [dev browser]
             T[fx-trader]
             S[fx-sales]
         end
@@ -59,6 +61,64 @@ flowchart LR
 
 Key invariant in both: **apps only ever speak the platform API** — same topics, same
 messages. They cannot tell which topology they are in.
+
+Under OpenFin every arrow of the kernel topology passes through the **bus hub** in the kernel window: the
+container bus is the Channel `platform-bus`, not topic fan-out, and the hub delivers each envelope
+per recipient (next section). In the dev browser the same arrows ride the bridge's `/bus`
+WebSocket hub, which delivers by topic to anyone.
+
+## The container bus hub (under OpenFin)
+
+What to notice: **the hub decides who receives, not only who sends.** On the InterApplicationBus
+anything that subscribed to a topic received it, so a desk could read another participant's reply
+inbox or another app's resource stream. Here every participant is a client of one channel the
+platform provider window hosts. The provider learns each client's identity from the runtime (a
+view cannot claim another view's uuid or name), classifies it once at connect, and then asks a
+policy three questions: may it subscribe (refused only categorically, loudly), may it send
+(loudly), may it receive this one (asked per recipient at delivery time, silently). The bridge is
+an outside process the runtime cannot vouch for, so it presents the bus key the router window
+shows.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as Desk (view, fx-trader)
+    participant X as Another desk (fx-sales)
+    participant H as Bus hub (kernel window)
+    participant K as Kernel (in-process seat)
+    participant B as Bridge (.NET, outside)
+
+    D->>H: connect platform-bus {} — runtime supplies {uuid: fx-trader, name, endpointId}
+    Note over H: a view → app id fx-trader
+    B->>H: connect platform-bus {key} — runtime marks it "external connection"
+    Note over H: outside + valid key → bridge role<br/>(a wrong key: connect refused, UNAUTHORIZED)
+    D->>H: sub platform/replies/trader-1
+    Note over H: first subscriber claims trader-1 and BINDS it to fx-trader's window<br/>(after a disconnect only that window may claim it again)
+    X->>H: sub platform/replies/trader-1
+    H--xX: UNAUTHORIZED — inbox bound to another participant
+    X->>H: env channel.snapshot request on platform/channels/blotter
+    H--xX: UNAUTHORIZED — only roles and the declaring app send there
+    D->>H: env capabilities.register on platform/control (source fx-trader/trader-1)
+    Note over H: sender binding — trader-1 is D's inbox, fx-trader is D's app
+    H->>K: env + sender {uuid, name} (becomes env.attested)
+    K-->>H: response on platform/replies/trader-1
+    H->>D: env — the claimant only
+    B->>H: env channel.listeners on platform/channels/blotter
+    Note over H: delivered to roles and to the ONE app that owns "blotter"<br/>(a second app declaring it was refused at registration)
+    H->>D: env (fx-trader declares blotter)
+    H--)X: withheld (X subscribed, not entitled) — silent to X,<br/>counted, a "withheld" line on the kernel feed
+```
+
+The table the policy applies is in `packages/kernel/src/busPolicy.ts` and in CAPABILITIES ("the
+container bus"). A provider reload destroys the hub: every client's disconnection fires and each
+bus reconnects to the new hub by itself, but the new hub has a new key, so the bridge must be
+restarted with it.
+
+Before any of this, the kernel claims the name: `Channel.create('platform-bus')` is the first step of
+its boot, ahead of `fin.Platform.init`. Clients cannot tell who holds the name (an outside process
+that created it first, naming the kernel window, looks exactly like the kernel), so the check
+happens here: if the name is already taken the kernel fails closed, starts no hub and no seat of its
+own, and shows the bus as compromised with an `unauthorized` entry.
 
 ## Capability registration (kernel topology)
 
@@ -347,8 +407,9 @@ unregistration by snooping the app-facing control plane, exactly where a healthy
 publishes its graceful unregister. Destroying the crashed entity is what actually releases
 the container's own primitives (the spike measured ~15ms); evicting from our registry is
 what fixes the MCP surface. Identity is **attested**, not claimed: the kernel knows which
-entity an instance registered from because the IAB stamped `(uuid, name)` on the
-registration envelope — a field that exists only in process and never on the wire.
+entity an instance registered from because the bus hub stamped the connection's runtime
+`(uuid, name)` on the registration envelope — a field that exists only in process and never on
+the wire.
 
 ```mermaid
 sequenceDiagram
@@ -400,8 +461,10 @@ attestation, a death the runtime never reports), which is why the watcher narrat
 What to notice: **the two checks are not the same kind of thing.** The first compares the
 registration's `appId` to the envelope's `source.appId` — but the sender wrote *both*, so all it
 proves is that the message is internally consistent. The second compares the claim to
-`attested`, which the runtime stamped and the sender cannot author. Only the second can refuse a
-rogue. The subtle case is the launch-on-intent desk: the router opens it with
+`attested`, the bus hub's record of the sending connection — the runtime's identity for that
+window or view, which the sender cannot author. Only the second can refuse a rogue (and on the
+container bus the hub's sender binding has already refused a `source.appId` that is not the
+connection's app, so this is the second line). The subtle case is the launch-on-intent desk: the router opens it with
 `fin.Window.create({ name: appId })` from the router's OWN application, so it attests as
 `{ uuid: 'interop-router', name: 'fx-trader' }` — its appId is in the *name*. A uuid-only rule
 would reject exactly the apps the platform launched itself, so a name match is accepted, but
@@ -412,13 +475,13 @@ whoever created the window).
 sequenceDiagram
     autonumber
     participant A as App window
-    participant IAB as OpenFin IAB
+    participant H as Bus hub (kernel window)
     participant K as Kernel (control plane)
     participant B as Bridge (.NET)
 
-    A->>IAB: capabilities.register { appId, instanceId, tools }
-    Note over IAB: runtime stamps the SENDER:<br/>(uuid, name) — not forgeable
-    IAB->>K: envelope + attested {uuid, name}
+    A->>H: env capabilities.register { appId, instanceId, tools }
+    Note over H: the runtime gave the hub this connection's<br/>(uuid, name) at connect — not forgeable
+    H->>K: envelope + sender, stamped as attested {uuid, name}
     Note over K: 1. source check (claim vs claim)<br/>2. attestation (claim vs container)<br/>3. instanceId not held by another app
     alt attested identity corroborates the claim
         K->>K: registry.register(registration, attested)
@@ -430,8 +493,11 @@ sequenceDiagram
     end
 ```
 
-Accept paths: `attested.uuid === appId` (manifest-launched app, its own OpenFin application);
-hosting uuid + `attested.name === appId` (launch-on-intent child window); **unattested ⇒ accept**
+Accept paths: the claim equals `attestedAppId(attested)` — the uuid for a manifest-launched app
+(its own OpenFin application); under a hosting uuid, the app the launch ledger records for the
+window's name and entity type, which the router (and only the router role) reported (`kernel.query.launch`, with a launch id) before it created the window —
+any window of the router's application could otherwise mint a view with a desk's name. The bus hub
+uses the same function and ledger to give a connection its app id; **unattested ⇒ accept**
 — the dev WebSocket and in-memory transports can attest nothing, so enforcement is exactly as
 strong as the plane a message arrived on, and refusing there would outlaw dev-browser and
 app-direct mode rather than harden the container. The same helper gates `task.complete` and
@@ -1303,13 +1369,18 @@ sequenceDiagram
 | Topic | Kind | Carries |
 |---|---|---|
 | `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister` (from an app on graceful close, **and from the kernel on eviction** so the router releases native demand), `bridge.resync`, `task.complete` (deferred terminal result) |
-| `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct; owned by the kernel and forwarded to the bridge link in kernel topology |
+| `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct (dev hub only); owned by the kernel and forwarded to the bridge link in kernel topology |
 | `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
 | `platform/fdc3/remote` | request | container → bridge remote intents: `fdc3.remote.findIntent` / `fdc3.remote.findIntentsByContext` (peer fan-out, answered with the `sources`/`errorSources`/`errorDetails` trio; a `findIntentsByContext` that finds nothing and had no failing peer is `NoAppsFound`, the same rule as `findIntent`) and `fdc3.remote.raiseIntent` (forwarded to the owning agent; **both** raise phases come back on the one response) |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
-| `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances |
+| `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances; `kernel.query.busKey` → the bus key (platform roles only on the container bus, which is why the router can show it and a desk cannot read it) |
 | `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response (optionally a `platform.toolResult` wrapper carrying `resourceLinks`) |
-| `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request) |
+| `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request); on the container bus sent only by platform roles and the ONE app that owns `<id>` (a second app's declaration is refused at registration) |
 | `platform/broadcast/<type>` | publish | FDC3-style context broadcast (e.g. `demo.fx.instrument`) |
-| `platform/replies/<instanceId>` | response/error/**progress** | every correlated reply, addressed to the requester's private inbox. The `progress` kind is **non-terminal** interim narration (`invocation.progress {progress, total?, message}`) — zero or more may precede the single terminal response/error and never settle the request |
+| `platform/replies/<instanceId>` | response/error/**progress** | every correlated reply, addressed to the requester's private inbox. The `progress` kind is **non-terminal** interim narration (`invocation.progress {progress, total?, message}`) — zero or more may precede the single terminal response/error and never settle the request. On the container bus the first subscriber claims the inbox and is its only recipient |
+| `platform/tools/<appId>/<tool>`, `platform/templates/<appId>/…`, `platform/views/<appId>/…` | request | request-bound tools, template reads and completions, view reads; on the container bus served only by `<appId>` and sent only by platform roles |
+
+Who may subscribe to, send on and receive each family on the **container** bus is the policy
+table in `packages/kernel/src/busPolicy.ts`; anything outside these families is refused there.
+The dev `/bus` hub applies none of it.

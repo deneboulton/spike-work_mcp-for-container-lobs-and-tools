@@ -146,7 +146,8 @@ listener, the resource plane's channel creation); both now answer no result inst
   republishes each datum as `channel.data` on the topic. `/mcp` being unauthenticated is the same exposure at the
   other end and is tracked separately.
   The fix is **Brief 5** under *"Ready to hand to a Fable agent"*: a bus hub in the platform provider window that
-  delivers per recipient under a policy.
+  delivers per recipient under a policy. **Status (2026-11-30):** built, through four Opus review rounds; all unit
+  suites green. Not ticked until the orchestrator's live run in a fresh container passes (Brief 5's "Done when").
 
 ## Core build → tagged `v0.1-app-direct`
 
@@ -2585,6 +2586,85 @@ the hub.
 - A bridge with a wrong key is refused, and `/readyz` shows it down.
 - With the bridge stopped, apps still register with the provider.
 - The router window's runtime name is confirmed and written into D4's default.
+
+### Brief 6 — the `/mcp` front door: user-issued API keys (outline, 2026-11-30; not yet ready to hand over)
+
+*The main privacy gap left once Brief 5 lands: `/mcp` does not authenticate callers, so anything made private on the
+bus can still be read through the front door. Direction agreed with Dene. Decisions marked "to decide" must be made
+and runtime/spec facts verified before this becomes a brief.*
+
+- **User-issued keys.** The user generates a key in the container UI (label, scope: read-only or read and write),
+  copies it and puts it where the AI client reads it. The client sends `Authorization: Bearer <key>` on every request.
+  The vendored 2026-07-28 spec (`basic/authorization/index.mdx`) makes authorization OPTIONAL. HTTP implementations
+  "SHOULD conform", which means OAuth 2.1, and a pasted key does not. So this is a labelled deviation from a SHOULD,
+  using the spec's own header form ("authorization MUST be included in every HTTP request").
+- **The provider is the authority.** The bridge verifies a key with the provider's key service over the hub (bridge
+  role) and caches the verdict briefly. Revoking in the container UI locks the client out once the cache expires.
+  Keys also give MCP tasks an owner, scopes, and per-key audit in telemetry.
+- **Bound to one client; misuse revokes.** The first use binds a key to the client's declared
+  `io.modelcontextprotocol/clientInfo` and to the OS process that owns the loopback connection (executable and
+  Authenticode signer). A later use from a different process or client is refused, the key is revoked, and the
+  container UI alerts the user. To decide: the signer allowlist (firm-signed apps on firm desktops; known AI-client
+  vendors on external ones); handling `node.exe`-hosted clients. To verify: that the bridge's host exposes the remote
+  loopback port needed for the process lookup.
+- **Stretch: pre-bind the key to a client the user picks** (Dene, 2026-11-30). This removes the trust-on-first-use
+  window. OpenFin cannot list the machine's processes: `getProcessList` in `browser-process.js` covers only the
+  runtime's own applications and Electron metrics, and `get-all-external-applications` lists runtime connections, not
+  arbitrary programs. The bridge can (native .NET). Preferred shape is *pairing from real attempts*: a request to
+  `/mcp` with no key, or an unbound key, is held. The container UI shows "claude.exe (signed by <vendor>) wants to
+  connect". The user picks it, and the key is generated already bound to that executable and signer. A full process
+  dropdown is the fallback.
+- **Firm vs external desktops.** On firm desktops, add TLS on `/mcp` with a firm-PKI certificate, so a process that
+  squats the port cannot harvest keys. On external desktops the firm cannot install a CA, so port squatting stays a
+  stated residual: those keys default to read-only and short-lived, and writes still wait for approval on the app's own
+  screen.
+- **Not in scope, but the ideal for external users:** a firm-hosted MCP endpoint with OAuth through the firm's identity
+  provider, relayed to the user's container over an outbound link. Nothing would listen on a machine the firm does not
+  manage. We cannot build it yet; record it as the target in docs, not as work.
+- **Replace the copied bus key: the intended design (Dene, 2026-11-30).** The bridge needs a credential, because it is
+  an outside process that names itself, but not a key the user manages. The API keys cannot stand in, because they
+  identify the AI client, not the bridge, and the bridge must hold its bus role with no client calling. Design:
+  - the provider launches the bridge with OpenFin's signature check (`launchExternalProcess` checks
+    `publicKey`/`serial`/`subject`/`thumbprint`/`trusted`, seen in `browser-process.js`);
+  - it hands the bridge a one-time token for its first hub connect;
+  - each admission issues a fresh token for the next reconnect (a rolling credential);
+  - a provider reload relaunches the bridge.
+  
+  Brief 5's copied `Bridge:BusKey` stays only as the development fallback for starting the bridge by hand.
+  **Researched (2026-11-30, `browser-process.js` + decompiled adapter):**
+  - the launch API's only hand-over is its arguments;
+  - the caller gets a process uuid (it may choose it) but not the pid;
+  - afterwards there are `external-process-started`/`external-process-exited` events (with exit code), terminate, and
+    a `lifetime` tie to the launcher, plus outside-connection connect/disconnect events by uuid;
+  - the runtime does NOT link the launched process to its later outside connection. The .NET adapter always
+    authenticates with `file-token` (it writes a core-given token to a core-named file in the user profile) and sends a
+    self-reported pid. The sponsored path (`registerExternalConnection` issuing a token) is unusable, because the
+    adapter never sends a token;
+  - the core holds a connection uuid for one live outside connection at a time, and a borrowed identity carries
+    `runtimeUuid`.
+  
+  Resulting design:
+  - the bridge connects as a provider-chosen uuid;
+  - the hub admits the bridge role only for that uuid, with no `runtimeUuid` and with the rolling token;
+  - the role is withdrawn on the process's exit or the uuid's disconnect;
+  - the argv race is loud: the real bridge is refused because the uuid is taken, exits with a distinct code, and the
+    provider alarms.
+  
+  Open: whether a newer adapter can use the sponsored-token path.
+- **Port squatting: the squatter never reaches the container** (agreed 2026-11-30). An AI client may send a request to
+  a process that holds the `/mcp` port, because off-the-shelf clients verify a server only through TLS. But the
+  squatter holds no launch nonce, so it cannot join the hub as the bridge, reach any tool or resource, or verify an API
+  key (only the bridge role may ask the provider). A key it harvests is refused and revoked when used, through the
+  process binding. The residual is the request contents the client sent it. Container-side measures to add:
+  - the bridge reports to the provider whether it bound its port; if not, the container alerts the user, keeps the
+    bridge not-ready and suspends the user's keys;
+  - the bridge starts with the container and binds exclusively (to verify: an exclusive bind on the bridge's host);
+  - the bridge never falls back to another port.
+  On firm desktops, TLS closes the residual. **Responsibility boundary for external desktops** (Dene, 2026-11-30): what
+  a user's own AI client sends to a squatter on their own machine is that user's and their organisation's exposure, not
+  ours. That holds even when it echoes data our apps returned earlier, because by then the data was in their
+  authorised client's custody, like anything else on their screen. Our duty ends at: nothing leaves the container
+  except to an authenticated, bound client; a squatter gets no access; and we alert when we detect one.
 
 ## Dependency refresh (2026-10-25)
 

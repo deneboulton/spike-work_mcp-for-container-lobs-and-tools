@@ -1,7 +1,72 @@
 import { useEffect, useState } from 'react';
-import type { AppRegistryEntry } from '@platform/interop';
+import { KernelQueryBusKeyResponseSchema, KernelTopics, type AppRegistryEntry } from '@platform/interop';
 import { formatTs, useActivity } from '../useActivity.js';
 import { bootRouter, type RouterBoot } from './boot.js';
+
+type BusKeyState = { state: 'loading' } | { state: 'ready'; key: string } | { state: 'none'; reason: string };
+
+/**
+ * The bus key the platform provider issued, for the operator to hand to the bridge
+ * (`--Bridge:BusKey`). Asked of the kernel over `platform/kernel/query`, which the container's bus
+ * hub admits only for platform roles, so this window can read it and a desk cannot. Re-read on
+ * every reconnect: a provider reload mints a new key, and showing the old one would send the
+ * operator to configure a bridge the hub will refuse.
+ */
+function useBusKey(boot: RouterBoot | undefined): BusKeyState {
+  const [key, setKey] = useState<BusKeyState>({ state: 'loading' });
+  useEffect(() => {
+    if (!boot) return;
+    let disposed = false;
+    const fetchKey = (): void => {
+      void boot.interop.bus
+        .request(KernelTopics.kernelQuery, { type: 'kernel.query.busKey' }, { timeoutMs: 3_000 })
+        .then((raw) => {
+          if (!disposed) setKey({ state: 'ready', key: KernelQueryBusKeyResponseSchema.parse(raw).key });
+        })
+        .catch((err: unknown) => {
+          if (!disposed) setKey({ state: 'none', reason: err instanceof Error ? err.message : String(err) });
+        });
+    };
+    fetchKey();
+    const off = boot.interop.bus.events.on('connected', fetchKey);
+    return () => { disposed = true; off(); };
+  }, [boot]);
+  return key;
+}
+
+function BusKeyField({ busKey }: { busKey: BusKeyState }): React.JSX.Element {
+  const [shown, setShown] = useState(false);
+  const [copied, setCopied] = useState(false);
+  if (busKey.state !== 'ready') {
+    return <div className="empty">{busKey.state === 'loading' ? 'asking the kernel…' : `no bus key — ${busKey.reason}`}</div>;
+  }
+  return (
+    <div className="launch-card">
+      The bridge joins the container bus with this key: <code>--Bridge:BusKey=&lt;key&gt;</code>. It changes
+      whenever the platform provider restarts.
+      <br />
+      <input
+        readOnly
+        aria-label="bus key"
+        type={shown ? 'text' : 'password'}
+        value={busKey.key}
+        size={46}
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <button onClick={() => setShown((s) => !s)}>{shown ? 'Hide' : 'Show'}</button>
+      <button
+        onClick={() => {
+          void navigator.clipboard.writeText(busKey.key).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1_500);
+          });
+        }}
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+}
 
 export function RouterApp(): React.JSX.Element {
   const [boot, setBoot] = useState<RouterBoot>();
@@ -9,6 +74,7 @@ export function RouterApp(): React.JSX.Element {
   const [busState, setBusState] = useState('starting');
   const [blocked, setBlocked] = useState<AppRegistryEntry>();
   const [feed, pushFeed] = useActivity();
+  const busKey = useBusKey(boot);
 
   useEffect(() => {
     let disposed = false;
@@ -50,6 +116,8 @@ export function RouterApp(): React.JSX.Element {
       </header>
       <div className="columns">
         <section className="column">
+          <div className="panel-head"><h2>Bus key</h2></div>
+          <BusKeyField busKey={busKey} />
           <div className="panel-head"><h2>Hostable apps</h2><span className="meta">{boot?.directory?.entries.length ?? 0}</span></div>
           {boot?.directory?.entries.length ? (
             <table>
