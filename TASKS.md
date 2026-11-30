@@ -153,13 +153,56 @@ listener, the resource plane's channel creation); both now answer no result inst
   `ChannelEndpoint` (`Uuid`, `ChannelName`, `ChannelID`). The .NET surface exposes the client's uuid, not its window
   name; whether that suffices to tell two windows of one app apart is an **open question** to settle against the
   runtime bundle before relying on it. **Direction:** carry the OpenFin bus over a Channel whose provider is a routing hub with the same
-  subscribe/route model as `BusHub`, so one routing policy serves both transports: an inbox topic is subscribable only
+  subscribe/route model as `BusHub`, with a routing policy: an inbox topic is subscribable only
   by the connection that owns that instance id, a channel topic's `channel.data` goes to the parties the policy names,
   and each envelope's sender is the connection's attested identity (which also closes "the bridge attests nothing").
-  **Open decision before any code: who hosts the hub in the container.** The bridge (one hub implementation in
-  `Platform.Core`, but app-to-app bus traffic stops when the bridge is down) or the platform provider window (always
-  up for the session, but a second hub implementation in TypeScript, and app-direct has no provider). Test-first in
-  `BusHub` tests for the policy, then the transports.
+  **Runtime facts for the JS side (OpenFin 44.146.101.5, `renderer-injectables/out/main.js`):** a Channel provider's
+  `onConnection(identity, payload)` gets `uuid`, `name` and a per-connection `endpointId`. The runtime's own interop
+  broker authorises connections on exactly those (`isConnectionAuthorized(e, t)`, error text "Connection not authorized
+  for ${e.uuid}, ${e.name}"). `dispatch(identity, action, payload)` sends to one endpoint and rejects if it is not
+  connected, and `publish(action, payload)` sends to every connection. So the JS side identifies each view, not just
+  each app. **Open question:** the bundle does not show whether a client can influence the identity the provider
+  receives. The broker trusting it is evidence, not proof; settle it before relying on it.
+
+  **Decisions (Dene, 2026-11-30):**
+  - **The hub lives in the platform provider window.** The container's own plumbing (registration, router, launch) must
+    not depend on the bridge, which is a separate process that may be down. The provider window lives for the session
+    and is already the identity authority. The bridge becomes one Channel client.
+  - **The target is container-only.** `BusHub` and `/bus` stay as this repo's dev scaffolding, with their existing gap
+    stated. They are not part of the design and do not get the policy.
+  - **Broadcast stays open**, but by declaration, not by accident. Most traffic is intra-app.
+
+  **The design (all decided except the two open questions):**
+  - **Hub vs router.** The hub is delivery only: connections, subscriptions, and a policy question per subscribe and
+    per send. It never interprets content. The router stays a participant that sends and receives through the hub.
+  - **Wire.** Channel `platform-bus`. Client→hub actions mirror the dev hub frames: `sub`/`unsub` `{ topics }` and
+    `env` `{ envelope }`. Hub→client action: `env` `{ envelope, sender }`, where `sender` is the connection's `{ uuid,
+    name }`, so a receiver's existing attestation input (`readSender`) is unchanged. Golden JSON both ways as usual.
+  - **Transports.** TS `OpenFinTransport` becomes a Channel client: connect = `Channel.connect('platform-bus')`,
+    `onDown` = disconnection. .NET `OpenFinTransport` uses `IChannels.CreateClient` + `DispatchAsync` +
+    `RegisterTopic("env")`. The provider window's own bus is an in-process member of its hub, as the bridge's own bus
+    is of `BusHub`.
+  - **Policy as a seam.** `BusPolicy { maySubscribe(conn, topic); maySend(conn, envelope) }` is injected into the hub.
+    The provider supplies the implementation from its registry and its existing attestation rule
+    (`attestationVerdict`: uuid, or window name when the uuid is in `DEFAULT_HOSTING_UUIDS`). Closed by default:
+    | Topic class | Subscribe | Send |
+    |---|---|---|
+    | `platform/replies/<id>` | Only the connection that claimed `<id>`. The first subscribe claims it, and the claim is released on disconnect. | Anyone. |
+    | `platform/tools/<appId>/…`, `templates/<appId>/…`, `views/<appId>/…` | Connections attested as `<appId>`. | Platform roles. |
+    | `platform/channels/<id>` | The connection that registered the channel, plus the platform roles. | The same. |
+    | `platform/broadcast/*`, `platform/control` | Anyone (open by declaration). | Anyone. |
+    | `platform/provider/*`, `platform/router/*`, `platform/fdc3/remote*` | Platform roles only. | Platform roles only. |
+    | anything else | Refused. | Refused. |
+    Platform roles = the provider, the router and the bridge, by attested identity from configuration.
+  - **Sender binding.** Every `env` must carry a `source.instanceId` the connection has claimed (the inbox it
+    subscribed). Otherwise it is refused, which ends `source` spoofing on the bus.
+  - **Open question:** a reply into someone's inbox is still accepted from anyone. Whether the hub should also check a
+    reply's sender against the request's target is left for after this lands.
+
+  **Order, test-first:** policy unit tests (TS, in the provider package) → hub with the in-process member → TS transport
+  → .NET transport (assembled-host tests on the in-memory fabric) → live under OpenFin: a rogue view's `sub` to another
+  view's inbox and to a channel topic is refused, and normal tool calls and resource streams still work. Docs in the same
+  commit: FLOWS, CAPABILITIES (bus entry), ARCHITECTURE decision note, and SPEC-COVERAGE where it mentions the IAB.
 
 ## Core build → tagged `v0.1-app-direct`
 
