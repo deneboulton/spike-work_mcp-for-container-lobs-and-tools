@@ -43,7 +43,7 @@ flowchart TB
             fdc3core["Fdc3.Core<br/>frame codec · AgentSessionRegistry + quotas<br/>schema catalogs · IntentCatalog · IntentRequestRouter<br/>PeerIntentBroker · ResultChannelRegistry · RemoteIntentGateway"]
         end
         core["Platform.Core — protocol-neutral<br/>CapabilityRegistry · LaunchDirectory · ProviderResolver<br/>IInvocationDispatcher · ControlPlane · Resource and Sampling coordinators<br/>BusConnection over IBusTransport · wire records"]
-        seat["The bridge's bus seat<br/>LocalHubTransport → the /bus WebSocket hub (dev)<br/>OpenFinTransport → the OpenFin IAB (container)"]
+        seat["The bridge's bus seat<br/>LocalHubTransport → the /bus WebSocket hub (dev)<br/>OpenFinTransport → the kernel's bus hub, Channel platform-bus (container)"]
         mcpsrv --> mcpcore --> core
         fdc3srv --> fdc3core --> core
         core --> seat
@@ -51,7 +51,7 @@ flowchart TB
 
     subgraph container["OpenFin container — the interop fabric (a dev browser stands in for it)"]
         direction TB
-        kernel["Kernel provider window (apps/platform-services)<br/>@platform/kernel: ControlPlane · KernelRegistry · IngressGate<br/>AppDirectory · LifecycleWatcher · KernelInteropBroker"]
+        kernel["Kernel provider window (apps/platform-services)<br/>@platform/kernel: BusHub + PlatformBusPolicy · ControlPlane · KernelRegistry<br/>IngressGate · AppDirectory · LifecycleWatcher · KernelInteropBroker"]
         router["Interop Router window (apps/platform-services)<br/>@platform/kernel: InteropRouterCore · AppLauncher<br/>NativeResourceBridge"]
         subgraph apps["App windows — fx-trader, fx-sales, gallery"]
             client["@platform/platform: connectPlatform, register*<br/>@platform/interop: PlatformBus, transports, FDC3-like router<br/>@demo/fx-contracts: shared zod schemas"]
@@ -63,7 +63,7 @@ flowchart TB
     mcp -- "streamable HTTP on /mcp (loopback)" --> mcpsrv
     agent -- "WebSocket on /fdc3 (loopback), bridging frames" --> fdc3srv
 
-    seat <-. "platform bus envelopes: IAB inside the container, WebSocket to /bus in dev" .-> kernel
+    seat <-. "platform bus envelopes: through the kernel's bus hub in the container, WebSocket to /bus in dev" .-> kernel
     apps -- "platform/control: register, heartbeat, unregister" --> kernel
     kernel -- "platform/kernel/bridge: forwarded registrations, kernel.registry" --> seat
     seat -- "platform/kernel/ingress: kernel.ingress" --> kernel
@@ -287,7 +287,7 @@ sequenceDiagram
     end
     T->>D: DispatchAsync(ResolvedInvocation, progress)
     D->>B: RequestAsync(platform/kernel/ingress, kernel.ingress {invocation}, timeout)
-    B->>K: Envelope kind=request (IAB or /bus)
+    B->>K: Envelope kind=request (via the bus hub, or /bus in dev)
     Note over K: bind payload (malformed ⇒ ProtocolError)<br/>IngressGate.validate (⇒ Unauthorized)
     K->>W: request platform/router/route: router.route {invocation}
     Note over W: request-backed ⇒ bus.request(binding.topic)<br/>intent-backed ⇒ kernel.query.handlers on platform/kernel/query#59;<br/>none live ⇒ AppLauncher.launch, poll until live

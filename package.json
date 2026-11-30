@@ -13,7 +13,6 @@
     "bridge:kernel": "dotnet run --project dotnet/src/Platform.Server -- --Bridge:Topology=kernel",
     "demo": "concurrently -n bridge,trader -c yellow,cyan \"npm run bridge\" \"npm run dev -w fx-trader\"",
     "demo:kernel": "concurrently -n bridge,trader,sales,services -c yellow,cyan,green,magenta \"npm run bridge:kernel\" \"npm run dev -w fx-trader\" \"npm run dev -w fx-sales\" \"npm run dev -w platform-services\"",
-    "openfin": "openfin-cli --launch --config manifests/fx-trader.manifest.json",
     "openfin:kernel": "openfin-cli --launch --config manifests/platform-kernel.manifest.json && openfin-cli --launch --config manifests/interop-router.manifest.json && openfin-cli --launch --config manifests/fx-trader.manifest.json",
     "present": "node scripts/present.mjs",
     "build": "npm run build -ws --if-present",

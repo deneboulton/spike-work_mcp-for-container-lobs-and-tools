@@ -10,6 +10,7 @@ import {
   Topics,
   TypedEmitter,
   createLogger,
+  newId,
   sleep,
   NATIVE_DEADLINE_MEMBER,
   unwrapNativeResult,
@@ -83,6 +84,10 @@ export interface RouterEvents extends Record<string, unknown> {
  * registration to land at the kernel before raising — the app's registered
  * schemas, not the registry document, are what the platform ultimately trusts.
  */
+/** How many times a launch-aborted report is tried before the pending expiry is left to it. */
+const LAUNCH_ABORT_ATTEMPTS = 3;
+const LAUNCH_ABORT_BACKOFF_MS = 100;
+
 export class InteropRouterCore {
   readonly events = new TypedEmitter<RouterEvents>();
 
@@ -132,6 +137,24 @@ export class InteropRouterCore {
   stop(): void {
     this.subscription?.();
     this.subscription = undefined;
+  }
+
+  /**
+   * Withdraw a launch report whose window was never created: a recorded name with no window behind
+   * it is one any window of the router's application could take. Three attempts with a short
+   * backoff; if all fail, the kernel's pending-launch expiry drops the entry (the backstop for a
+   * router that cannot reach it, or dies mid-launch).
+   */
+  private async withdrawLaunch(appId: string, name: string, launchId: string): Promise<void> {
+    for (let attempt = 0; attempt < LAUNCH_ABORT_ATTEMPTS; attempt++) {
+      try {
+        await this.bus.request(KernelTopics.kernelQuery, { type: 'kernel.query.launchAborted', name, launchId }, { timeoutMs: 1_000 });
+        return;
+      } catch (err) {
+        this.log.warn('launch-aborted report failed', { appId, attempt, err: String(err) });
+        if (attempt < LAUNCH_ABORT_ATTEMPTS - 1) await sleep(LAUNCH_ABORT_BACKOFF_MS * (attempt + 1));
+      }
+    }
   }
 
   /**
@@ -247,10 +270,39 @@ export class InteropRouterCore {
 
     this.activity('launch', `launching ${appId} (${this.launcher.name}) to handle ${invocation.intent}`);
     progress.report(`launching ${appId}…`);
+    // A window this launcher creates lives under the router's own application, where the kernel
+    // believes a window name only if the launcher reported it (the launch ledger). Reported FIRST,
+    // and awaited: a desk that connected to the bus before its report landed would be admitted with
+    // no app id and could not register. A failed report fails the launch rather than create a window
+    // that could not speak for its app.
+    //
+    // Each launch carries its own id, so its withdrawal can remove only the entry it created (a
+    // failed relaunch must not remove a live window's entry). The kernel refuses the report when a
+    // live connection already holds the name — then this launch is not made at all.
+    const windowName = this.launcher.windowName?.(entry);
+    const launchId = newId();
+    if (windowName !== undefined) {
+      try {
+        await this.bus.request(
+          KernelTopics.kernelQuery,
+          { type: 'kernel.query.launch', name: windowName, appId, launchId },
+          { timeoutMs: Math.max(this.remaining(deadline) - this.hopMarginMs, 100), ...(ctx ? { context: ctx } : {}) },
+        );
+      } catch (err) {
+        const perr = PlatformError.from(err);
+        this.activity('error', `launch of ${appId} refused by the kernel (${perr.code}): ${perr.message}`);
+        // The report may have been recorded and only its answer lost (a timeout, a dropped reply):
+        // withdraw it, or the name would stay vouched for with no window behind it. Harmless when
+        // nothing was recorded — the abort removes only an entry this launch id created.
+        void this.withdrawLaunch(appId, windowName, launchId);
+        throw perr;
+      }
+    }
     try {
       await this.launcher.launch(entry);
     } catch (err) {
       const perr = PlatformError.from(err);
+      if (windowName !== undefined) void this.withdrawLaunch(appId, windowName, launchId);
       if (perr.retryable) this.events.emit('launchBlocked', { entry, error: perr });
       throw perr;
     }

@@ -9,7 +9,13 @@ export { BroadcastClient, type ContextListener } from './router/broadcast.js';
 // Transports
 export type { Transport, TransportSession } from './transport/transport.js';
 export { WebSocketTransport, type WebSocketTransportOptions } from './transport/websocket.js';
-export { OpenFinTransport, isOpenFin, getOpenFin } from './transport/openfin.js';
+export {
+  OpenFinTransport,
+  isOpenFin,
+  getOpenFin,
+  type OpenFinChannelApi,
+  type OpenFinChannelClient,
+} from './transport/openfin.js';
 export {
   attachNativeFdc3,
   NATIVE_RESULT_TYPE,
@@ -44,6 +50,11 @@ export {
   PROTOCOL_VERSION,
   MessageKind,
   Topics,
+  TopicPrefixes,
+  toolRequestTopic,
+  templateReadTopic,
+  viewReadTopic,
+  templateCompletionTopic,
   createEnvelope,
   stripAttestation,
   EnvelopeSchema,
@@ -57,6 +68,7 @@ export * from './protocol/messages.js';
 export * from './protocol/kernel.js';
 export * from './protocol/fdc3Remote.js';
 export * from './protocol/sampling.js';
+export * from './protocol/busChannel.js';
 export { WsFrameSchema, type WsFrame } from './transport/wsFrames.js';
 
 // Utilities

@@ -1,6 +1,29 @@
 export { KernelRegistry, type LiveInstance, type KernelRegistryEvents } from './registry.js';
+export { DEFAULT_HOSTING_UUIDS, LaunchLedger, attestedAppId, isOutsideIdentity, isWindowOrView } from './attestation.js';
 export {
-  DEFAULT_HOSTING_UUIDS,
+  BusHub,
+  DEFAULT_ROUTER_IDENTITY,
+  startBusHub,
+  type StartBusHubOptions,
+  type StartBusHubResult,
+  type BusHubEvents,
+  type BusHubOptions,
+  type BusMemberSnapshot,
+  type ChannelIdentity,
+  type ChannelProviderLike,
+} from './busHub.js';
+export { BusKey } from './busKey.js';
+export {
+  PlatformBusPolicy,
+  classifyTopic,
+  type BusParticipant,
+  type BusPolicy,
+  type BusRegistryView,
+  type BusRole,
+  type BusVerdict,
+  type TopicFamily,
+} from './busPolicy.js';
+export {
   KernelControlPlane,
   type KernelControlPlaneOptions,
   type KernelActivity,

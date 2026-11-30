@@ -269,6 +269,12 @@ client.registerIntentTool({
 > (`NoAppsFound`, `IntentHandlerRejected`, …); and if the external link is down you still get
 > the container's own apps rather than a failed call.
 
+> **In the container, raise intents with native FDC3, not over the platform bus.** On the
+> container bus, `platform/intents/<intent>` is for the platform's own delivery: only the Interop
+> Router (a platform role) may send there, so `interop.intents.raiseIntent(...)` from an app is
+> refused with `UNAUTHORIZED`. Use `fdc3.raiseIntent` (above), which the container's broker routes.
+> The bus-plane raise remains for the dev WebSocket hub, where there is no native fabric.
+
 **Stop here** if the agent's call needs to act on screen but you don't yet need to hand
 structured data back for it to reason over. The desks' `create-fx-order` is this method at
 full scale (it also declares an output schema, returns a deferred result, and attaches a
@@ -433,6 +439,16 @@ The lifecycle contract:
 
 - The returned `ResourceHostHandle<T>` also exposes `publish(data)` (push ad hoc),
   `producing` (bool), and `dispose()`.
+- **A channel id has one owner, and only it writes the channel.** The first app whose live
+  registration declares a channel id (as a resource, or as a tool's `resultChannel`) owns it; a
+  second app declaring the same id has that resource or tool refused in its registration ack
+  (`accepted: false`, "channel … is owned by …") while the rest of its registration stands. Pick ids
+  unique to your app (prefix them with your appId). In the container,
+  `platform/channels/<channelId>` accepts sends only from the platform (the bridge, the router) and
+  from the owner. So publish only after your
+  registration is accepted (the demand-driven `start` already guarantees that), and do not publish
+  to, or ask for snapshots of, another app's channel: it is refused with `UNAUTHORIZED`, and
+  subscribing to it delivers nothing.
 
 `registerResource` throws if you register the same `uri` twice.
 
@@ -811,7 +827,7 @@ backstop).
   topology* (the production shape — a kernel window is the registration authority) the runtime
   stamps your app's identity on every message you send, and the platform checks your registered
   `appId` against it — you cannot register as someone else, and there is nothing to configure to
-  make that work. In app-direct mode the bridge sits outside the container and cannot see that
+  make that work. App-direct mode exists only on the dev WebSocket hub, which cannot see that
   stamp, so the check is not enforced there; write your app as though it always is. It matches automatically in both normal cases: an app launched from its own
   manifest (whose OpenFin `uuid` is its appId), and an app the platform launched for you via
   launch-on-intent (a window the Interop Router opens *named* your appId). Registration is

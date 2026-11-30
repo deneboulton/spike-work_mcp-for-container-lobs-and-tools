@@ -46,7 +46,17 @@ export interface LifecycleObservation {
 
 export interface ContainerLifecycleEvents extends Record<string, unknown> {
   /** An entity the container reports as gone. The kernel evicts every instance bound to it. */
-  evict: { identity: ContainerEntityIdentity; reason: string };
+  evict: {
+    identity: ContainerEntityIdentity;
+    reason: string;
+    /**
+     * True when the runtime reported the entity ENDED (crashed, closed, destroyed); false for an
+     * eviction this watcher decided on its own (a frozen window whose grace period ran out), where
+     * the entity may still exist and recover. Consumers that forget an entity's identity — the
+     * kernel's launch ledger — must act only on `gone`.
+     */
+    gone: boolean;
+  };
   /**
    * EVERY event this watcher saw, mapped or not. Observability is a deliverable here, not a
    * nicety: which `fin.System` events a given entity mix actually emits (classic apps vs
@@ -254,7 +264,7 @@ export class ContainerLifecycleWatcher implements LifecycleSource {
       // authoritative "<app> evicted (<reason>)" line comes from the control plane, which knows
       // whether this signal actually took a registration.
       this.observe(event, uuid, name, 'evict', `${event}: evict signal for ${entityLabel(uuid, name)}`);
-      this.emitEvict(uuid, name, event);
+      this.emitEvict(uuid, name, event, true);
       if (crashed) this.destroyCrashed(event, uuid, name);
       return;
     }
@@ -303,7 +313,7 @@ export class ContainerLifecycleWatcher implements LifecycleSource {
         'evict',
         `${entityLabel(uuid, name)} never recovered — evict signal after ${this.notRespondingGraceMs}ms`,
       );
-      this.emitEvict(uuid, name, `${NOT_RESPONDING_EVENT} (grace elapsed)`);
+      this.emitEvict(uuid, name, `${NOT_RESPONDING_EVENT} (grace elapsed)`, false);
     }, this.notRespondingGraceMs);
     byName.set(key, timer);
   }
@@ -338,8 +348,9 @@ export class ContainerLifecycleWatcher implements LifecycleSource {
     return byName.size > 0;
   }
 
-  private emitEvict(uuid: string, name: string | undefined, reason: string): void {
+  private emitEvict(uuid: string, name: string | undefined, reason: string, gone: boolean): void {
     this.events.emit('evict', {
+      gone,
       identity: { uuid, ...(name !== undefined ? { name } : {}) },
       reason,
     });

@@ -12,6 +12,10 @@ import {
   SamplingResultSchema,
   TOOL_RESULT_TYPE,
   Topics,
+  templateCompletionTopic,
+  templateReadTopic,
+  toolRequestTopic,
+  viewReadTopic,
   backoffDelay,
   sleep,
   type CapabilityRegistration,
@@ -468,25 +472,12 @@ export interface PlatformClient {
   close(): Promise<void>;
 }
 
-/** Topic a request-backed tool is served on. */
-export function toolRequestTopic(appId: string, toolName: string): string {
-  return `platform/tools/${appId}/${toolName}`;
-}
-
-/** Topic an app answers resource-template expansion reads on (request/response). */
-export function templateReadTopic(appId: string, templateName: string): string {
-  return `platform/templates/${appId}/${templateName}/read`;
-}
-
-/** Topic an app answers a view read on (request/response, answered with `{ html }`). */
-export function viewReadTopic(appId: string, viewName: string): string {
-  return `platform/views/${appId}/${viewName}/read`;
-}
-
-/** Topic an app answers `completion/complete` for one template variable on. */
-export function templateCompletionTopic(appId: string, templateName: string, variable: string): string {
-  return `platform/templates/${appId}/${templateName}/complete/${variable}`;
-}
+/**
+ * The app-scoped topic builders live in `@platform/interop` (beside `Topics`) because the
+ * container's bus hub reads the owning appId out of them to decide who may serve and receive
+ * them; they are re-exported here because this is the API apps use to name their topics.
+ */
+export { toolRequestTopic, templateReadTopic, viewReadTopic, templateCompletionTopic };
 
 /**
  * Connect to the platform and return the registration surface.

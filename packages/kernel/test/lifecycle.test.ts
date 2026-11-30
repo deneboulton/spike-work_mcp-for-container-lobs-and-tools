@@ -113,7 +113,7 @@ describe('ContainerLifecycleWatcher', () => {
         return Promise.resolve();
       },
     });
-    const evictions: Array<{ identity: { uuid: string; name?: string }; reason: string }> = [];
+    const evictions: Array<{ identity: { uuid: string; name?: string }; reason: string; gone: boolean }> = [];
     const observed: LifecycleObservation[] = [];
     watcher.events.on('evict', (e) => evictions.push(e));
     watcher.events.on('activity', (a) => observed.push(a));
@@ -135,6 +135,8 @@ describe('ContainerLifecycleWatcher', () => {
     system.fire(event, payload);
     expect(evictions).toHaveLength(1);
     expect(evictions[0]!.identity).toEqual(expected);
+    // The runtime saw this entity end: a window name it held means nothing any more.
+    expect(evictions[0]!.gone).toBe(true);
     watcher.stop();
   });
 
@@ -231,6 +233,8 @@ describe('ContainerLifecycleWatcher', () => {
     expect(evictions).toHaveLength(1);
     expect(evictions[0]!.identity).toEqual({ uuid: 'fx-trader', name: 'fx-trader' });
     expect(evictions[0]!.reason).toContain('grace elapsed');
+    // Evicted from the MCP surface, but the window may still be there and may recover: not gone.
+    expect(evictions[0]!.gone).toBe(false);
     watcher.stop();
   });
 
@@ -417,7 +421,7 @@ describe('lifecycle eviction through the control plane', () => {
     await registerAttestedApp(hub, kernel);
 
     expect(startSpy).toHaveBeenCalledOnce();
-    watcher.events.emit('evict', { identity: { uuid: 'fx-trader', name: 'fx-trader' }, reason: 'view-crashed' });
+    watcher.events.emit('evict', { identity: { uuid: 'fx-trader', name: 'fx-trader' }, reason: 'view-crashed', gone: true });
     await wait(30);
 
     const expected = { type: 'capabilities.unregister', appId: 'fx-trader', instanceId: 'trader-1' };

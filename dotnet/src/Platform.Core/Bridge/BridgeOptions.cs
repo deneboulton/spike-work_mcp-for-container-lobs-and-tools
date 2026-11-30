@@ -17,7 +17,7 @@ namespace Platform.Core.Bridge;
 ///   beats in before eviction), sweep &lt; ttl (eviction latency), snapshot &lt; tool
 ///   timeout (reads should fail faster than interactive calls).
 /// </summary>
-public sealed record BridgeOptions
+public sealed record BridgeOptions : IValidatableObject
 {
     public const string SectionName = "Bridge";
 
@@ -29,8 +29,10 @@ public sealed record BridgeOptions
     /// "app-direct": apps register with the bridge itself and the bridge raises
     /// intents natively. "kernel": registrations aggregate through the container's
     /// kernel window over one link, and every invocation enters via the kernel's
-    /// validated satellite ingress. Orthogonal to <see cref="Transport"/> — the
-    /// topology says who the bridge talks to, the transport says over what.
+    /// validated satellite ingress. The topology says who the bridge talks to, the
+    /// transport says over what — but not every pair exists: on the container's fabric
+    /// (<c>Transport=openfin</c>) the bus IS the kernel window's hub, so only "kernel" is
+    /// valid there (see <see cref="Validate"/>). App-direct is a dev-hub topology.
     /// </summary>
     [Required, AllowedValues("app-direct", "kernel")]
     public string Topology { get; init; } = "app-direct";
@@ -184,4 +186,58 @@ public sealed record BridgeOptions
     public string? OpenFinLicenseKey { get; init; }
     /// <summary>Optional OpenFin security realm to join.</summary>
     public string? OpenFinSecurityRealm { get; init; }
+
+    /// <summary>
+    /// The bus key the platform provider issued, read from the Interop Router window. Required
+    /// when <see cref="Transport"/> is "openfin", and sent as the connect payload <c>{ key }</c> to
+    /// the provider's bus hub, which gives this connection the bridge role.
+    ///
+    /// <para>Why a key and not the runtime's identity: a window or view is identified by the
+    /// runtime, but an outside process connects under a uuid it chose itself
+    /// (<c>RuntimeOptions.UUID</c>), and the core marks such a connection as an external one
+    /// without saying which. So the platform issues a secret and the hub checks it. A key that does
+    /// not match is refused outright; the bus connection's reconnect loop backs off and logs it, and
+    /// <c>/readyz</c> reports the bus disconnected. The provider mints a new key every time it starts,
+    /// so a provider restart needs the bridge to be given the new one.</para>
+    ///
+    /// <para>Never logged: <c>/readyz</c> reports only whether one is configured, and
+    /// <see cref="ToString"/> leaves it out.</para>
+    /// </summary>
+    public string? BusKey { get; init; }
+
+    /// <summary>
+    /// Cross-field rules DataAnnotations cannot express per property. <c>ValidateDataAnnotations</c>
+    /// runs this after the property attributes pass, so it shares their <c>ValidateOnStart</c>.
+    /// </summary>
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (!string.Equals(Transport, "openfin", StringComparison.OrdinalIgnoreCase)) yield break;
+
+        // The container bus is a hub the platform provider (kernel) window hosts, so on that fabric
+        // the kernel is always present and always the registration authority: there is no
+        // app-direct arrangement for the bridge to join. App-direct remains a dev-hub topology,
+        // where the bridge hosts the fabric itself.
+        if (!string.Equals(Topology, "kernel", StringComparison.OrdinalIgnoreCase))
+        {
+            yield return new ValidationResult(
+                "Bridge:Transport=openfin requires Bridge:Topology=kernel: the container bus is the bus hub the " +
+                "platform provider (kernel) window hosts, so there is no app-direct arrangement to join. " +
+                "App-direct runs only on the dev hub (Bridge:Transport=wshub).",
+                [nameof(Topology)]);
+        }
+        if (string.IsNullOrWhiteSpace(BusKey))
+        {
+            yield return new ValidationResult(
+                "Bridge:BusKey is required when Bridge:Transport=openfin: copy the bus key from the Interop Router window.",
+                [nameof(BusKey)]);
+        }
+    }
+
+    /// <summary>
+    /// The compiler-generated record <c>ToString</c> prints every property, which would put
+    /// <see cref="BusKey"/> in any log line that formats the options. This one names the shape and
+    /// says only whether a key is set.
+    /// </summary>
+    public override string ToString() =>
+        $"BridgeOptions {{ Transport = {Transport}, Topology = {Topology}, BusKeyConfigured = {!string.IsNullOrEmpty(BusKey)} }}";
 }

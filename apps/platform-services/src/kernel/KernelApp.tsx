@@ -28,11 +28,15 @@ export function KernelApp(): React.JSX.Element {
 
   useEffect(() => {
     if (!boot) return;
-    const offActivity = boot.kernel.events.on('activity', (a) => pushFeed(a));
-    // The feed is where a human watching the demo looks first, so the broker conflict is stated
-    // there as well as on the banner and in the log — one message, three surfaces, because the
-    // failure it describes is otherwise entirely silent.
     if (boot.brokerConflict) pushFeed({ at: Date.now(), kind: 'warn', text: boot.brokerConflict });
+    // Failed closed: there is no bus seat and no control plane to watch, only the reason.
+    if (boot.state === 'compromised') {
+      pushFeed(boot.activity);
+      return;
+    }
+    const offActivity = boot.kernel.events.on('activity', (a) => pushFeed(a));
+    // The bus hub's lines (a refused connect, a withheld delivery) are provider activity too.
+    const offHub = boot.hub?.events.on('activity', (a) => pushFeed(a));
     const refresh = (): void => setStatus({
       busState: boot.interop.bus.currentState,
       transport: boot.interop.transportName,
@@ -44,9 +48,13 @@ export function KernelApp(): React.JSX.Element {
     refresh();
     const offChanged = boot.kernel.events.on('changed', refresh);
     const poll = setInterval(refresh, 1_000);
-    return () => { offActivity(); offChanged(); clearInterval(poll); };
+    return () => { offActivity(); offHub?.(); offChanged(); clearInterval(poll); };
   }, [boot, pushFeed]);
 
+  // The feed is where a human watching the demo looks first, so the broker conflict and a
+  // compromised bus are stated there as well as on a banner and in the log — one message, three
+  // surfaces, because each failure is otherwise silent from the apps' side.
+  const compromised = boot?.state === 'compromised' ? boot.activity.text : undefined;
   const busOk = status?.busState === 'connected';
   const bridgeOk = status?.bridgeSessionId !== undefined;
 
@@ -54,9 +62,9 @@ export function KernelApp(): React.JSX.Element {
     <div className="app">
       <header className="masthead">
         <h1><span className="accent">KERNEL</span> · PLATFORM</h1>
-        <span className={`chip ${bootError ? 'bad' : busOk ? 'ok' : 'warn'}`}>
+        <span className={`chip ${bootError || compromised ? 'bad' : busOk ? 'ok' : 'warn'}`}>
           <span className="dot" />
-          {bootError ? 'boot failed' : `bus ${status?.busState ?? 'starting'} · ${status?.transport ?? '—'}`}
+          {bootError ? 'boot failed' : compromised ? 'bus COMPROMISED' : `bus ${status?.busState ?? 'starting'} · ${status?.transport ?? '—'}`}
         </span>
         <span className={`chip ${bridgeOk ? 'ok' : 'warn'}`}>
           <span className="dot" />
@@ -65,6 +73,12 @@ export function KernelApp(): React.JSX.Element {
         <span className="spacer" />
         <span className="note">hidden window in production — visible for the demo</span>
       </header>
+      {compromised && (
+        <div className="banner bad" role="alert">
+          <strong>Container bus compromised — no hub started</strong>
+          <span>{compromised}</span>
+        </div>
+      )}
       {boot?.brokerConflict && (
         <div className="banner bad" role="alert">
           <strong>Interop broker conflict</strong>

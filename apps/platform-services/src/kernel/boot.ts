@@ -20,10 +20,16 @@ import {
 } from '@platform/interop';
 import {
   AppDirectory,
+  BusKey,
   ContainerLifecycleWatcher,
   DEFAULT_CONTAINER_AGENT_NAME,
   KernelControlPlane,
+  LaunchLedger,
+  PlatformBusPolicy,
   createKernelInteropOverride,
+  startBusHub,
+  type BusHub,
+  type KernelActivity,
   type RemoteChannelLink,
 } from '@platform/kernel';
 import { enableWebTracingFromEnv } from '@platform/telemetry-web';
@@ -39,17 +45,41 @@ import { enableWebTracingFromEnv } from '@platform/telemetry-web';
  */
 const log = createLogger('platform-kernel');
 
-export interface KernelBoot {
+/** What both boot outcomes share. */
+interface KernelBootCommon {
+  /**
+   * Set when this window found a broker already installed and refused to install a second one.
+   * Native intent delivery in this container belongs to a provider that no longer exists, so the
+   * message names the only fix: relaunch.
+   */
+  brokerConflict: string | undefined;
+}
+
+/** The kernel is running: its bus seat, its control plane, and (under OpenFin) the hub it hosts. */
+export interface KernelBootRunning extends KernelBootCommon {
+  state: 'running';
   interop: Interop;
   kernel: KernelControlPlane;
   directory: AppDirectory | undefined;
   /**
-   * Set when this window found a broker already installed and refused to install a second one.
-   * The kernel's bus duties are running, but native intent delivery in this container belongs
-   * to a provider that no longer exists, so the message names the only fix: relaunch.
+   * The container bus hub this window hosts (under OpenFin only). Absent in the dev browser,
+   * where the bridge's WebSocket hub is the fabric and nothing is delivered per recipient.
    */
-  brokerConflict: string | undefined;
+  hub: BusHub | undefined;
 }
+
+/**
+ * The container bus could not be claimed (most likely squatted): the kernel FAILED CLOSED. No
+ * hub, no bus seat, no control plane — joining whatever holds `platform-bus` would hand that
+ * participant every registration, and no other fabric is an acceptable fallback. `activity` is
+ * the `unauthorized` entry naming the cause.
+ */
+export interface KernelBootCompromised extends KernelBootCommon {
+  state: 'compromised';
+  activity: KernelActivity;
+}
+
+export type KernelBoot = KernelBootRunning | KernelBootCompromised;
 
 /**
  * What the kernel window says — everywhere it can say it — when it finds the container's interop
@@ -139,6 +169,14 @@ async function installInteropBroker(logger: Logger, hooks: BrokerWiring): Promis
 function selfUuid(): string | undefined {
   const me = (getOpenFin() as unknown as { me?: { uuid?: unknown } } | undefined)?.me;
   return typeof me?.uuid === 'string' && me.uuid.length > 0 ? me.uuid : undefined;
+}
+
+/** This window's runtime identity: what the bus hub stamps as `sender` on the kernel's own envelopes. */
+function selfIdentity(): { uuid: string; name: string } {
+  const me = (getOpenFin() as unknown as { me?: { uuid?: unknown; name?: unknown } } | undefined)?.me;
+  const uuid = typeof me?.uuid === 'string' && me.uuid.length > 0 ? me.uuid : 'platform-kernel';
+  const name = typeof me?.name === 'string' && me.name.length > 0 ? me.name : uuid;
+  return { uuid, name };
 }
 
 /** The broker hooks this composition root supplies (everything but `onActivity`). */
@@ -246,12 +284,62 @@ async function boot(): Promise<KernelBoot> {
     },
   };
 
+  // Under the container this window IS the bus: every app, the router and the bridge connect to
+  // the hub it hosts, and the kernel takes its own seat in process. Claimed FIRST, before
+  // `fin.Platform.init` and before anything else in this boot awaits: the core gives the name to
+  // whoever creates it first, and clients cannot tell a squatter from this window (see
+  // `startBusHub`), so the window between this document starting and the name being claimed is
+  // the whole exposure. `Channel.create` needs nothing platform init provides.
+  //
+  // The policy reads the live registry through a holder for the same reason the broker's lookups
+  // do — the registry is the control plane's, and the control plane needs the bus to exist first.
+  // Until it does, the view answers "binds nothing", which only withholds intent and channel
+  // traffic nobody can be registered for yet.
+  let hub: BusHub | undefined;
+  let busKey: BusKey | undefined;
+  let busCompromised: KernelActivity | undefined;
+  // One ledger of router-launched windows, shared by the hub (which app a connection speaks for)
+  // and the control plane (which app a registration may claim), so the two can never disagree.
+  const launchLedger = new LaunchLedger();
+  if (isOpenFin()) {
+    busKey = BusKey.generate();
+    const started = await startBusHub({
+      key: busKey,
+      launchLedger,
+      policy: new PlatformBusPolicy({
+        appBindsIntent: (appId, intent) => kernel?.registry.appBindsIntent(appId, intent) ?? false,
+        channelOwner: (channelId) => kernel?.registry.channelOwner(channelId),
+      }),
+      self: selfIdentity(),
+      logger: log.child({ area: 'bus-hub' }),
+    });
+    if (started.ok) {
+      hub = started.hub;
+      log.info('container bus hub started (platform-bus) — the bridge needs the bus key shown in the router window');
+    } else {
+      busCompromised = started.activity;
+    }
+  }
+
   // Become the interop broker before anything raises an intent. Non-fatal everywhere it can't:
   // a bare platform's handleFiredIntent is unimplemented, so this is the prerequisite for the
-  // native path, but its absence just leaves the bus plane in charge.
+  // native path, but its absence just leaves the bus plane in charge. Installed even when the bus
+  // is compromised, because holding the broker's own channel name keeps that one from being
+  // squatted too; with no control plane its lookups answer empty.
   const brokerConflict = await installInteropBroker(log, brokerWiring);
 
-  const interop = await connectInterop({ appId: 'platform-kernel', logger: log });
+  // Fail closed: no seat on the bus, no control plane, nothing that could register an app with
+  // whoever holds `platform-bus`. No retry (the holder keeps the name as long as it likes) and no
+  // fallback fabric (that would reopen the fan-out the hub exists to close).
+  if (busCompromised) {
+    return { state: 'compromised', activity: busCompromised, brokerConflict };
+  }
+
+  const interop = await connectInterop({
+    appId: 'platform-kernel',
+    logger: log,
+    ...(hub ? { transport: hub.memberTransport() } : {}),
+  });
   bus = interop.bus;
 
   // The inbound half of a remote result channel. A malformed push is dropped rather than thrown on:
@@ -294,9 +382,21 @@ async function boot(): Promise<KernelBoot> {
   kernel = new KernelControlPlane(interop.bus, {
     ...(directory ? { directory } : {}),
     ...(lifecycle ? { lifecycle } : {}),
+    ...(busKey ? { busKey } : {}),
+    launchLedger,
+    ...(hub ? { identityLive: hub.hasConnection.bind(hub) } : {}),
     logger: log,
   });
   kernel.start();
+  // An instance that unregistered or was evicted no longer reserves its reply inbox on the hub; one
+  // that registers again does.
+  if (hub) {
+    const busHub = hub;
+    kernel.registry.events.on('changed', ({ reason, instanceId }) => {
+      if (reason === 'register') busHub.rememberInstance(instanceId);
+      else busHub.forgetInstance(instanceId);
+    });
+  }
 
-  return { interop, kernel, directory, brokerConflict };
+  return { state: 'running', interop, kernel, directory, hub, brokerConflict };
 }

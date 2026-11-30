@@ -12,6 +12,13 @@ public sealed record BusConnectionOptions
     public TimeSpan ReconnectBase { get; init; } = TimeSpan.FromMilliseconds(250);
     public TimeSpan ReconnectCap { get; init; } = TimeSpan.FromSeconds(15);
     public int OutboundQueueLimit { get; init; } = 500;
+
+    /// <summary>
+    /// The bound on each subscribe while a session opens. A dispatch to a provider that died can
+    /// stay unsettled for good; unbounded, it would hold the connect gate and the bus would never
+    /// reconnect. Elapsing fails the open as a retryable DISCONNECTED, and the loop backs off.
+    /// </summary>
+    public TimeSpan SessionOpenStepTimeout { get; init; } = TimeSpan.FromSeconds(10);
 }
 
 /// <summary>
@@ -200,6 +207,11 @@ public sealed class BusConnection : IBusConnection
         {
             await _transport.SendAsync(env, ct).ConfigureAwait(false);
         }
+        catch (PlatformBusException final) when (IsFinalAnswer(final))
+        {
+            _pending.TryRemove(env.Id, out _);
+            throw;
+        }
         catch (Exception ex)
         {
             _pending.TryRemove(env.Id, out _);
@@ -286,7 +298,23 @@ public sealed class BusConnection : IBusConnection
 
     // ---- connection management ------------------------------------------------
 
-    private async Task ConnectLoopAsync(CancellationToken ct)
+    private async Task ConnectLoopAsync(CancellationToken ct, int loopId = 0)
+    {
+        if (loopId == 0)
+        {
+            lock (_openLock) _activeLoop = loopId = ++_loopSeq;
+        }
+        try
+        {
+            await ConnectLoopCoreAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_openLock) if (_activeLoop == loopId) _activeLoop = 0;
+        }
+    }
+
+    private async Task ConnectLoopCoreAsync(CancellationToken ct)
     {
         await _connectGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -318,24 +346,108 @@ public sealed class BusConnection : IBusConnection
         }
     }
 
+    /// <summary>
+    /// Guards the hand-off between a session open in progress and a down signal for that session:
+    /// either the open sees the signal and fails (its loop retries), or the open completed first and
+    /// the signal starts a new loop. Never both, never neither.
+    /// </summary>
+    private readonly Lock _openLock = new();
+    /// <summary>The epoch of the session currently opening, or 0.</summary>
+    private int _openingEpoch;
+    /// <summary>The epoch of the last session that reported itself down.</summary>
+    private int _downEpoch;
+    /// <summary>
+    /// The connect loop currently running (an id), or 0. A down signal while a loop is running starts
+    /// no second one: that loop is already going to open a fresh session. Without this, the channel
+    /// of a session whose open FAILED reporting itself closed during the backoff would queue a second
+    /// loop behind the gate, and the bus would reconnect twice.
+    /// </summary>
+    private int _activeLoop;
+    private int _loopSeq;
+
     private async Task OpenSessionAsync(CancellationToken ct)
     {
         var epoch = Interlocked.Increment(ref _sessionEpoch);
+        lock (_openLock) _openingEpoch = epoch;
+        try
+        {
+            await OpenSessionCoreAsync(epoch, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_openLock) if (_openingEpoch == epoch) _openingEpoch = 0;
+        }
+    }
+
+    private async Task OpenSessionCoreAsync(int epoch, CancellationToken ct)
+    {
         var session = new TransportSession(this, epoch);
         await _transport.ConnectAsync(session, ct).ConfigureAwait(false);
 
-        await _transport.SubscribeAsync(Topics.Replies(Identity.InstanceId), ct).ConfigureAwait(false);
+        // The inbox is the one subscription whose failure FAILS the session: without it no reply can
+        // reach this participant. The container's bus hub refuses an inbox in two cases. (1) Another
+        // live connection holds it — after a reconnect, the hub not yet having processed this
+        // bridge's previous connection leaving (the transport disconnects it first, so this resolves
+        // within a backoff step or two). (2) The id is BOUND to a different identity: the hub binds
+        // an inbox id to its first claimant's identity (for the bridge, its role) and keeps the
+        // binding across disconnects, so nothing else can take the inbox over during a drop. That
+        // refusal lasts until the binding expires, and the connect loop keeps backing off and
+        // logging it — the right signal, since it means two participants share one instance id.
+        //
+        // Any other topic that gets a FINAL answer (IsFinalAnswer) is logged and skipped: that answer
+        // is permanent for the topic, and failing the session over it would throw away the inbox and
+        // every topic that did succeed. A RETRYABLE failure is the fabric failing under this session,
+        // so it fails the open and the loop tries a fresh session.
+        await SubscribeWithinOpenAsync(Topics.Replies(Identity.InstanceId), ct).ConfigureAwait(false);
         foreach (var topic in _handlers.Keys)
         {
-            await _transport.SubscribeAsync(topic, ct).ConfigureAwait(false);
+            try
+            {
+                await SubscribeWithinOpenAsync(topic, ct).ConfigureAwait(false);
+            }
+            catch (PlatformBusException final) when (IsFinalAnswer(final))
+            {
+                _log.LogError("subscribe to {Topic} refused by the bus and skipped for this session ({Code}): {Reason}", topic, final.Code, final.Message);
+            }
         }
 
+        // The last check before declaring connected, under the same lock the down signal takes: a
+        // session that reported itself down while opening is dead, and declaring it connected would
+        // flush the queue into nothing. Its open fails instead, and this loop retries.
+        lock (_openLock)
+        {
+            if (_downEpoch == epoch || epoch != Volatile.Read(ref _sessionEpoch))
+            {
+                throw new PlatformBusException(ErrorCodes.Disconnected, "the session went down while opening", retryable: true);
+            }
+            _openingEpoch = 0;
+            _connected = true;
+            // This loop has succeeded: from here a down signal must start a new one.
+            _activeLoop = 0;
+        }
         var reconnected = _everConnected;
         _everConnected = true;
-        _connected = true;
         FlushQueue();
         _log.LogInformation("bus {State} via {Transport}", reconnected ? "reconnected" : "connected", _transport.Name);
         Connected?.Invoke(reconnected);
+    }
+
+    /// <summary>
+    /// One session-open subscribe, bounded by <see cref="BusConnectionOptions.SessionOpenStepTimeout"/>.
+    /// A dispatch to a provider that died may never settle, and an unbounded wait here would hold the
+    /// connect gate forever; elapsing is the fabric failing, so it fails the open as retryable.
+    /// </summary>
+    private async Task SubscribeWithinOpenAsync(string topic, CancellationToken ct)
+    {
+        try
+        {
+            await _transport.SubscribeAsync(topic, ct).WaitAsync(_options.SessionOpenStepTimeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new PlatformBusException(ErrorCodes.Disconnected,
+                $"subscribe to {topic} did not settle within {_options.SessionOpenStepTimeout.TotalMilliseconds:F0}ms", retryable: true);
+        }
     }
 
     private sealed class TransportSession(BusConnection owner, int epoch) : IBusTransportSession
@@ -345,21 +457,48 @@ public sealed class BusConnection : IBusConnection
         public void OnDown(string reason)
         {
             if (epoch != owner._sessionEpoch) return; // stale session callback
-            owner.OnSessionDown(reason);
+            owner.OnSessionDown(epoch, reason);
         }
     }
 
-    private void OnSessionDown(string reason)
+    private void OnSessionDown(int epoch, string reason)
     {
         if (_lifetime.IsCancellationRequested) return;
-        _connected = false;
-        _log.LogWarning("bus session down ({Reason}); reconnecting", reason);
+        int loopId;
+        lock (_openLock)
+        {
+            _downEpoch = epoch;
+            // Still opening: that open sees the mark, fails, and its loop retries — starting another
+            // loop here would only queue a redundant reconnect behind the gate.
+            if (_openingEpoch == epoch)
+            {
+                _log.LogWarning("bus session down while opening ({Reason}); the open will retry", reason);
+                return;
+            }
+            _connected = false;
+            if (_activeLoop != 0)
+            {
+                // A loop is already running (an earlier open of this session failed and it is backing
+                // off): it will open a fresh session. Only the requests in flight need failing.
+                loopId = 0;
+            }
+            else
+            {
+                _activeLoop = loopId = ++_loopSeq;
+            }
+        }
         FailAllPending(new PlatformBusException(ErrorCodes.Disconnected, $"session down: {reason}", retryable: true));
+        if (loopId == 0)
+        {
+            _log.LogWarning("bus session down ({Reason}); a reconnect is already under way", reason);
+            return;
+        }
+        _log.LogWarning("bus session down ({Reason}); reconnecting", reason);
         _ = Task.Run(async () =>
         {
             try
             {
-                await ConnectLoopAsync(_lifetimeToken).ConfigureAwait(false);
+                await ConnectLoopAsync(_lifetimeToken, loopId).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -387,12 +526,33 @@ public sealed class BusConnection : IBusConnection
         {
             await _transport.SendAsync(env, _lifetimeToken).ConfigureAwait(false);
         }
+        catch (PlatformBusException final) when (IsFinalAnswer(final))
+        {
+            // Not queued: the session is up, so no reconnect is coming to flush it, and the same
+            // publish would get the same answer if one did.
+            _log.LogError("publish to {Topic} refused by the bus and dropped ({Code}): {Reason}", env.Topic, final.Code, final.Message);
+        }
         catch (Exception ex)
         {
             _log.LogWarning("publish to {Topic} failed ({Error}); queued for retry", env.Topic, ex.Message);
             Enqueue(env);
         }
     }
+
+    /// <summary>
+    /// The fabric's answer that this connection may not do this, as distinct from the fabric
+    /// failing. Only the container's bus hub gives it (its policy refuses a subscribe or a send),
+    /// and it is never worth a retry. The twin of <c>isRefusal</c> in bus.ts.
+    /// </summary>
+    private static bool IsRefusal(PlatformBusException ex) => ex.Code == ErrorCodes.Unauthorized;
+
+    /// <summary>
+    /// A final answer about ONE message: the hub's <c>UNAUTHORIZED</c>, <c>PROTOCOL_ERROR</c> or
+    /// <c>INTERNAL</c>, non-retryable. Never re-queued (no reconnect is coming while the session is
+    /// up) and never rewrapped as DISCONNECTED. The twin of <c>isFinalAnswer</c> in bus.ts.
+    /// </summary>
+    private static bool IsFinalAnswer(PlatformBusException ex) =>
+        !ex.Retryable && ex.Code is ErrorCodes.Unauthorized or ErrorCodes.ProtocolError or ErrorCodes.Internal;
 
     private void Enqueue(Envelope env)
     {
@@ -416,6 +576,10 @@ public sealed class BusConnection : IBusConnection
         try
         {
             await _transport.SubscribeAsync(topic, _lifetimeToken).ConfigureAwait(false);
+        }
+        catch (PlatformBusException refused) when (IsRefusal(refused))
+        {
+            _log.LogError("subscribe to {Topic} refused by the bus: {Reason}", topic, refused.Message);
         }
         catch (Exception ex)
         {

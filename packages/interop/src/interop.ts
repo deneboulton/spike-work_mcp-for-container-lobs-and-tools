@@ -15,8 +15,10 @@ import { newId } from './ids.js';
 export interface InteropOptions {
   appId: string;
   /**
-   * Explicit transport override. When omitted, the OpenFin IAB is used if the app
-   * is running inside a container (`fin` present), otherwise the dev WebSocket hub.
+   * Explicit transport override. When omitted, the container's bus hub (`OpenFinTransport`, a
+   * client of the provider window's `platform-bus` channel) is used if the app is running inside
+   * a container (`fin` present), otherwise the dev WebSocket hub. The provider window itself
+   * passes its hub's in-process seat here.
    */
   transport?: Transport;
   /** Dev-mode hub URL (ignored when running under OpenFin). */

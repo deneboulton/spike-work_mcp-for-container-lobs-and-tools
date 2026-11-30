@@ -3,150 +3,253 @@ import { EnvelopeSchema, createEnvelope, stripAttestation, type Envelope } from 
 import { OpenFinTransport } from '../src/transport/openfin.js';
 import { MemoryHub, MemoryTransport } from '../src/transport/memory.js';
 import type { TransportSession } from '../src/transport/transport.js';
+import { BusChannelActions, encodeBusRefusal } from '../src/protocol/busChannel.js';
+import { ErrorCodes, PlatformError } from '../src/errors.js';
 import { setLogLevel } from '../src/logger.js';
 
 setLogLevel('error');
 
 /**
- * Container-attested identity: the runtime stamps the sender's `(uuid, name)` on every IAB
- * message, and the transport is the only thing allowed to put it on an envelope. These tests
- * lock the two halves of that property — it is captured where the runtime provides it, and it
- * is unforgeable everywhere else.
+ * The container transport is a client of the platform provider's bus hub (`platform-bus`, an
+ * OpenFin Channel). These tests drive it against a fake `fin.InterApplicationBus.Channel` and
+ * lock three properties: what it puts on the channel, that the only attestation an inbound
+ * envelope can carry is the hub's record of the sender, and that the hub's refusals reach the
+ * caller as `UNAUTHORIZED`.
  */
 
-type IabListener = (message: unknown, sender?: unknown, name?: unknown) => void;
+type ActionHandler = (payload: unknown, identity?: unknown) => unknown;
 
-/** Minimal stand-in for `fin.InterApplicationBus`, driven directly by the tests. */
-class FakeIab {
-  readonly listeners = new Map<string, IabListener>();
-  readonly published: Array<{ topic: string; message: unknown }> = [];
+class FakeChannelClient {
+  readonly dispatched: Array<{ action: string; payload: unknown }> = [];
+  readonly handlers = new Map<string, ActionHandler>();
+  disconnectListener: ((identity: unknown) => void) | undefined;
+  disconnected = false;
+  /** Set to make the next dispatch of this action reject with this message. */
+  refuse = new Map<string, string>();
 
-  subscribe(_source: { uuid: string }, topic: string, listener: IabListener): Promise<void> {
-    this.listeners.set(topic, listener);
+  dispatch(action: string, payload: unknown): Promise<unknown> {
+    this.dispatched.push({ action, payload });
+    const refusal = this.refuse.get(action);
+    if (refusal !== undefined) return Promise.reject(new Error(refusal));
+    return Promise.resolve(undefined);
+  }
+
+  register(action: string, handler: ActionHandler): boolean {
+    this.handlers.set(action, handler);
+    return true;
+  }
+
+  onDisconnection(listener: (identity: unknown) => void): void {
+    this.disconnectListener = listener;
+  }
+
+  disconnect(): Promise<void> {
+    this.disconnected = true;
     return Promise.resolve();
   }
 
-  unsubscribe(_source: { uuid: string }, topic: string): Promise<void> {
-    this.listeners.delete(topic);
-    return Promise.resolve();
-  }
-
-  publish(topic: string, message: unknown): Promise<void> {
-    this.published.push({ topic, message });
-    return Promise.resolve();
-  }
-
-  /**
-   * Deliver as the real runtime does — live-verified against OpenFin `stable` (2026-07-25):
-   * the listener gets the message plus ONE identity object, not two positional strings.
-   */
-  deliver(topic: string, message: unknown, uuid: string, name = uuid): void {
-    this.listeners.get(topic)?.(message, { uuid, name });
-  }
-
-  /** The positional `(message, uuid, name)` form the older OpenFin docs describe. */
-  deliverPositional(topic: string, message: unknown, uuid: string, name: string): void {
-    this.listeners.get(topic)?.(message, uuid, name);
+  /** The hub dispatching an `env` to this client. */
+  deliver(payload: unknown): void {
+    void this.handlers.get(BusChannelActions.env)?.(payload, { uuid: 'platform-kernel', name: 'platform-kernel' });
   }
 }
 
-function envelopeFrom(appId: string, instanceId: string): Envelope {
+class FakeChannelApi {
+  readonly connects: Array<{ name: string; options: unknown }> = [];
+  client = new FakeChannelClient();
+  failNext: Error | undefined;
+
+  connect(name: string, options: unknown): Promise<FakeChannelClient> {
+    this.connects.push({ name, options });
+    if (this.failNext) {
+      const err = this.failNext;
+      this.failNext = undefined;
+      return Promise.reject(err);
+    }
+    return Promise.resolve(this.client);
+  }
+}
+
+function envelopeFrom(appId: string, instanceId: string, topic = 'platform/control'): Envelope {
   return createEnvelope({
     kind: 'publish',
-    topic: 'platform/control',
+    topic,
     source: { appId, instanceId },
     payload: { type: 'heartbeat', appId, instanceId, seq: 1 },
   });
 }
 
-describe('attestation on the OpenFin transport', () => {
+describe('the OpenFin transport is a client of the provider bus hub', () => {
   const originalFin = (globalThis as { fin?: unknown }).fin;
   afterEach(() => {
     if (originalFin === undefined) delete (globalThis as { fin?: unknown }).fin;
     else (globalThis as { fin?: unknown }).fin = originalFin;
   });
 
-  async function attach(): Promise<{ iab: FakeIab; received: Envelope[]; transport: OpenFinTransport }> {
-    const iab = new FakeIab();
-    (globalThis as { fin?: unknown }).fin = { InterApplicationBus: iab };
+  async function attach(): Promise<{
+    api: FakeChannelApi;
+    received: Envelope[];
+    downs: string[];
+    transport: OpenFinTransport;
+  }> {
+    const api = new FakeChannelApi();
+    (globalThis as { fin?: unknown }).fin = { InterApplicationBus: { Channel: api } };
     const transport = new OpenFinTransport('self-instance');
     const received: Envelope[] = [];
-    const session: TransportSession = { onEnvelope: (env) => received.push(env), onDown: () => undefined };
+    const downs: string[] = [];
+    const session: TransportSession = { onEnvelope: (env) => received.push(env), onDown: (r) => downs.push(r) };
     await transport.connect(session);
     await transport.subscribe('platform/control');
-    return { iab, received, transport };
+    return { api, received, downs, transport };
   }
 
-  it('stamps the runtime-supplied identity object onto an inbound envelope', async () => {
-    const { iab, received } = await attach();
-
-    iab.deliver('platform/control', envelopeFrom('fx-trader', 'trader-1'), 'fx-trader', 'fx-trader');
-
-    expect(received).toHaveLength(1);
-    expect(received[0]!.attested).toEqual({ uuid: 'fx-trader', name: 'fx-trader' });
+  it('connects to platform-bus, waiting for the provider, with an empty connect payload', async () => {
+    const { api } = await attach();
+    expect(api.connects).toEqual([{ name: 'platform-bus', options: { wait: true, payload: {} } }]);
   });
 
-  it('also accepts the positional (uuid, name) form the older docs describe', async () => {
-    const { iab, received } = await attach();
-
-    iab.deliverPositional('platform/control', envelopeFrom('fx-trader', 'trader-1'), 'fx-trader', 'main-window');
-
-    expect(received).toHaveLength(1);
-    expect(received[0]!.attested).toEqual({ uuid: 'fx-trader', name: 'main-window' });
+  it('subscribes, unsubscribes and sends by dispatching to the hub', async () => {
+    const { api, transport } = await attach();
+    await transport.unsubscribe('platform/control');
+    const env = envelopeFrom('fx-trader', 'self-instance');
+    await transport.send(env);
+    expect(api.client.dispatched).toEqual([
+      { action: 'sub', payload: { topics: ['platform/control'] } },
+      { action: 'unsub', payload: { topics: ['platform/control'] } },
+      { action: 'env', payload: { envelope: env } },
+    ]);
   });
 
-  it('refuses a sender shape it cannot read rather than recording a bogus identity', async () => {
-    const { iab, received } = await attach();
-
-    // Regression: a sender whose uuid is not a string once stringified into the registry as
-    // "[object Object]" — an attestation no lifecycle event could ever match, which is worse
-    // than none at all because it silently disables the TTL backstop's reason to exist.
-    iab.listeners.get('platform/control')?.(envelopeFrom('fx-trader', 'trader-1'), { uuid: { deep: 'object' } });
-
+  it("stamps the hub's record of the sender onto an inbound envelope", async () => {
+    const { api, received } = await attach();
+    api.client.deliver({ envelope: envelopeFrom('fx-trader', 'trader-1'), sender: { uuid: 'interop-router', name: 'fx-trader' } });
     expect(received).toHaveLength(1);
-    expect(received[0]!.attested).toBeUndefined();
+    expect(received[0]!.attested).toEqual({ uuid: 'interop-router', name: 'fx-trader' });
   });
 
   it('strips an attested field a sender wrote into its own JSON (unforgeable)', async () => {
-    const { iab, received } = await attach();
-
-    // The rogue claims to be the trader's window. EnvelopeSchema does not declare `attested`,
-    // so zod drops it at the boundary and only the runtime's own stamp survives.
-    const forged = {
-      ...envelopeFrom('fx-sales', 'sales-1'),
-      attested: { uuid: 'fx-trader', name: 'fx-trader' },
-    };
-    iab.deliver('platform/control', forged, 'fx-sales', 'fx-sales');
-
+    const { api, received } = await attach();
+    const forged = { ...envelopeFrom('fx-sales', 'sales-1'), attested: { uuid: 'fx-trader', name: 'fx-trader' } };
+    api.client.deliver({ envelope: forged, sender: { uuid: 'fx-sales', name: 'fx-sales' } });
     expect(received).toHaveLength(1);
     expect(received[0]!.attested).toEqual({ uuid: 'fx-sales', name: 'fx-sales' });
-    // And the schema itself is the guarantee, independent of the transport.
     expect(EnvelopeSchema.parse(forged)).not.toHaveProperty('attested');
   });
 
-  it('leaves an envelope unattested when the runtime supplies no identity', async () => {
-    const { iab, received } = await attach();
-
-    iab.listeners.get('platform/control')?.(envelopeFrom('fx-trader', 'trader-1'));
-
-    expect(received).toHaveLength(1);
-    expect(received[0]!.attested).toBeUndefined();
+  it('drops a delivery without a sender, its own loopback, and a topic it never subscribed', async () => {
+    const { api, received } = await attach();
+    api.client.deliver({ envelope: envelopeFrom('fx-trader', 'trader-1') });
+    api.client.deliver({ envelope: envelopeFrom('fx-trader', 'self-instance'), sender: { uuid: 'a', name: 'a' } });
+    api.client.deliver({
+      envelope: envelopeFrom('fx-trader', 'trader-1', 'platform/broadcast/fdc3.instrument'),
+      sender: { uuid: 'a', name: 'a' },
+    });
+    expect(received).toHaveLength(0);
   });
 
-  it('never publishes an attested field back onto the wire', async () => {
-    const { iab, received, transport } = await attach();
-    iab.deliver('platform/control', envelopeFrom('fx-trader', 'trader-1'), 'fx-trader', 'fx-trader');
+  it('never sends an attested field back onto the wire', async () => {
+    const { api, received, transport } = await attach();
+    api.client.deliver({ envelope: envelopeFrom('fx-trader', 'trader-1'), sender: { uuid: 'fx-trader', name: 'fx-trader' } });
     const inbound = received[0]!;
-    expect(inbound.attested).toBeDefined();
-
-    // Re-publish the very envelope we attested (the pathological relay case).
     await transport.send(inbound);
-
-    const sent = iab.published[0]!.message as Record<string, unknown>;
+    const sent = (api.client.dispatched.at(-1)!.payload as { envelope: Record<string, unknown> }).envelope;
     expect(sent).not.toHaveProperty('attested');
-    expect(JSON.parse(JSON.stringify(sent))).not.toHaveProperty('attested');
-    // The caller's own object is untouched — stripping is a wire view, not a mutation.
     expect(inbound.attested).toEqual({ uuid: 'fx-trader', name: 'fx-trader' });
+  });
+
+  it("surfaces the hub's refusal of a subscribe or a send as UNAUTHORIZED naming the topic", async () => {
+    const { api, transport } = await attach();
+    api.client.refuse.set('sub', encodeBusRefusal(ErrorCodes.Unauthorized, 'subscribe to platform/replies/x refused'));
+    const sub = transport.subscribe('platform/replies/x');
+    await expect(sub).rejects.toBeInstanceOf(PlatformError);
+    await expect(sub).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'subscribe to platform/replies/x refused' });
+
+    api.client.refuse.set('env', `Error: ${encodeBusRefusal(ErrorCodes.Unauthorized, 'send to platform/kernel/ingress refused')}`);
+    await expect(transport.send(envelopeFrom('fx-trader', 'self-instance', 'platform/kernel/ingress'))).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('reports a hub INTERNAL or PROTOCOL_ERROR as itself, not retryable', async () => {
+    const { api, transport } = await attach();
+    api.client.refuse.set('env', encodeBusRefusal(ErrorCodes.Internal, 'hub fault'));
+    await expect(transport.send(envelopeFrom('fx-trader', 'self-instance'))).rejects.toMatchObject({
+      code: 'INTERNAL',
+      retryable: false,
+    });
+  });
+
+  it("carries the hub's entity type and role through to the attestation", async () => {
+    const { api, received } = await attach();
+    api.client.deliver({
+      envelope: envelopeFrom('interop-router', 'router-1'),
+      sender: { uuid: 'interop-router', name: 'interop-router', entityType: 'window', role: 'router' },
+    });
+    expect(received[0]!.attested).toEqual({ uuid: 'interop-router', name: 'interop-router', entityType: 'window', role: 'router' });
+  });
+
+  it('a close that happens while connect is in flight disconnects the new client instead of keeping it', async () => {
+    const api = new FakeChannelApi();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const original = api.connect.bind(api);
+    api.connect = async (name: string, options: unknown) => {
+      await gate;
+      return original(name, options);
+    };
+    (globalThis as { fin?: unknown }).fin = { InterApplicationBus: { Channel: api } };
+    const transport = new OpenFinTransport('self-instance');
+    const connecting = transport.connect({ onEnvelope: () => undefined, onDown: () => undefined });
+    await transport.close();
+    release();
+    await expect(connecting).rejects.toMatchObject({ code: 'DISCONNECTED' });
+    expect(api.client.disconnected).toBe(true);
+    await expect(transport.send(envelopeFrom('fx-trader', 'self-instance'))).rejects.toMatchObject({ code: 'DISCONNECTED' });
+  });
+
+  it('a second connect disconnects the client of the first, whose late disconnection is ignored', async () => {
+    const { api, transport, downs } = await attach();
+    const first = api.client;
+    api.client = new FakeChannelClient();
+    await transport.connect({ onEnvelope: () => undefined, onDown: (r) => downs.push(r) });
+    expect(first.disconnected).toBe(true);
+    first.disconnectListener?.({});
+    expect(downs).toHaveLength(0);
+    expect(api.client.disconnected).toBe(false);
+  });
+
+  it('reports any other dispatch failure as a retryable DISCONNECTED', async () => {
+    const { api, transport } = await attach();
+    api.client.refuse.set('env', 'The client you are trying to dispatch from is disconnected from the target provider.');
+    await expect(transport.send(envelopeFrom('fx-trader', 'self-instance'))).rejects.toMatchObject({
+      code: 'DISCONNECTED',
+      retryable: true,
+    });
+  });
+
+  it('a refused connect fails the connect attempt, so the bus backs off and retries', async () => {
+    const api = new FakeChannelApi();
+    (globalThis as { fin?: unknown }).fin = { InterApplicationBus: { Channel: api } };
+    api.failNext = new Error(encodeBusRefusal(ErrorCodes.Unauthorized, 'the bus key presented does not match'));
+    const transport = new OpenFinTransport('self-instance');
+    await expect(transport.connect({ onEnvelope: () => undefined, onDown: () => undefined })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('reports the hub going away once, as session down', async () => {
+    const { api, downs } = await attach();
+    api.client.disconnectListener?.({ uuid: 'platform-kernel', name: 'platform-kernel' });
+    api.client.disconnectListener?.({ uuid: 'platform-kernel', name: 'platform-kernel' });
+    expect(downs).toHaveLength(1);
+  });
+
+  it('close disconnects from the hub and does not report itself down', async () => {
+    const { api, downs, transport } = await attach();
+    await transport.close();
+    expect(api.client.disconnected).toBe(true);
+    api.client.disconnectListener?.({});
+    expect(downs).toHaveLength(0);
   });
 });
 

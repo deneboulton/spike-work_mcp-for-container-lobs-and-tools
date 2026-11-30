@@ -168,7 +168,7 @@ async function bridgeIsOnTheDevHub() {
   try {
     const res = await fetch(`${BRIDGE_HTTP}/readyz`, { signal: AbortSignal.timeout(1500) });
     if (!res.ok) return false;
-    // Same check the live tests make: on the OpenFin IAB, /healthz answers identically but
+    // Same check the live tests make: on the OpenFin container bus, /healthz answers identically but
     // /bus does not exist, so the desk would never join and every capture would be a lie.
     return (await res.json()).transport === 'wshub';
   } catch {

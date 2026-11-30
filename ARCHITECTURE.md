@@ -178,8 +178,8 @@ recorded with the why). Nothing here is a bug.
   Why the broker override is a PREREQUISITE, not polish: a bare OpenFin platform's
   `handleFiredIntent` is unimplemented, so without the override every raiseIntent rejects
   (spike, docs/spikes/resource-lifecycle-channels.md). Why the attach is OPPORTUNISTIC:
-  the native fabric's absence is a normal mode (dev browser, app-direct, a container not
-  running the kernel broker), so `attachNativeFdc3` returns `undefined` rather than
+  the native fabric's absence is a normal mode (the dev browser, app-direct included — it runs only
+  on the dev hub — and a kernel window that could not install the broker), so `attachNativeFdc3` returns `undefined` rather than
   throwing, and every consumer degrades to the bus plane — a failed or missing native wire
   can never break registration or boot. Identity mapping: our manifests set uuid === appId
   and a classic-app connection's primary identity `name` equals its uuid, so
@@ -289,21 +289,15 @@ recorded with the why). Nothing here is a bug.
   events evict *and* trigger a best-effort destroy of the corpse — evicting fixes the MCP
   surface, destroying is what frees the container's own primitives.
 
-  **Identity is captured at the transport, never claimed by the app.** `fin.InterApplicationBus`
-  hands every listener the sender's container identity alongside the message, and we were
-  discarding it. The shape is worth recording because the documentation and the runtime
-  disagree: OpenFin's older docs describe positional `(message, uuid, name)` arguments, but
-  `stable` 44.146 delivers `(message, { uuid, name })` — ONE identity object. The first live run
-  caught this as `[container [object Object]/[object Object]]` in the kernel feed, an
-  attestation no lifecycle event could ever match, which is strictly worse than none because it
-  silently disables the reason the TTL backstop exists. `readSender` now accepts either form and
-  yields `undefined` for anything else: a shape surprise must degrade to "unattested", never to
-  a bogus identity. `OpenFinTransport` now attaches it to the
+  **Identity is captured at the transport, never claimed by the app.** The container bus hub is
+  handed each client's identity by the runtime when it connects (a Channel provider receives the
+  core's record of the connecting entity, which the client cannot write), and it sends that
+  record as the `sender` of every envelope it delivers. `OpenFinTransport` attaches it to the
   parsed envelope as `attested`, and the kernel records it against the instance at registration,
   so a later `window-crashed {uuid, name}` can name which registrations died. The security property
   is where the field ISN'T: `attested` is deliberately **not** part of `EnvelopeSchema`, so a
   sender that writes one into its own JSON has it stripped by zod at the boundary — only a
-  transport can set it, post-parse, from what the runtime said. It is equally deliberately
+  transport can set it, post-parse, from what the hub said. It is equally deliberately
   off-wire: every transport strips it in `send`, because relaying it would launder a
   container-enforced fact back into a forgeable claim. Transports that can attest nothing (dev
   WebSocket, in-memory) attach nothing, and every consumer treats absence as normal. The
@@ -374,10 +368,11 @@ recorded with the why). Nothing here is a bug.
 
   **Why the check lives at the kernel, and what it covers.** The kernel is the only tier that
   still sees the true envelope source in kernel topology — the bridge sees the kernel, by design
-  (delegated trust). **This makes it a kernel-topology property, not an OpenFin one**: in
-  app-direct mode the .NET bridge is the registration authority, it sits outside the container's
-  attestation entirely (`attested` is in-process and never on the wire), and it keeps the
-  honour-system `env.source` check. Three app→kernel messages carry authority and all three now
+  (delegated trust). Under OpenFin the topology is always kernel (the bridge refuses to start
+  otherwise, because the container bus is the kernel window's hub), so every container
+  registration meets this check. App-direct exists only on the dev hub, where the .NET bridge is
+  the registration authority, nothing is attested (`attested` is in-process and never on the
+  wire), and the honour-system `env.source` check is all there is. Three app→kernel messages carry authority and all three now
   run the same helper, so they cannot drift into three rules: **registration** (mints MCP
   surface), **`task.complete`** (its payload becomes the authoritative task result), and
   **`capabilities.unregister`** — which destroys an app's MCP surface and, through the control
@@ -402,12 +397,27 @@ recorded with the why). Nothing here is a bug.
   `fin.Window.create({ name: appId })` from the *Interop Router's* application, so a
   launch-on-intent desk is a child window of the router and attests as
   `{ uuid: 'interop-router', name: 'fx-trader' }` — its appId is in the name, not the uuid. A
-  uuid-only rule would have rejected precisely the apps the platform launched itself. So a name
-  match is also accepted, but **only** when the hosting uuid is in an explicit allow-list
-  (`DEFAULT_HOSTING_UUIDS`, currently just the router). A window's name is chosen by whoever
-  created the window, so believing a name is sound only when the creating application is
-  platform code we ship; widen that list and the widened app can mint windows claiming to be
-  anything. The kernel is deliberately absent from it — as a platform provider it creates no
+  uuid-only rule would have rejected precisely the apps the platform launched itself. But a name
+  alone is not enough either: any window of an application can create more windows and views under
+  its uuid with names of its choosing (the renderer's `fin.View.create` uses the caller's own uuid
+  and any name), and a desk the router launched IS a window of the router's application. So the
+  router reports each window it is about to launch (`kernel.query.launch { name, appId, launchId }`, before
+  the window exists, so the window never connects unvouched), the kernel records it in a launch
+  ledger, and under a hosting uuid a name is the app the ledger records for it and nothing
+  otherwise (`attestedAppId`, over an explicit allow-list of hosting uuids,
+  `DEFAULT_HOSTING_UUIDS`, currently just the router). The entry goes when the container reports
+  the window ENDED (crashed, closed, destroyed — never a grace-period or TTL eviction, after which a
+  live desk would otherwise lose its app id for good), or when the router reports that launch
+  aborted (the abort names its launch id and removes only the entry that launch created). Further
+  rules close the ways a name could still be borrowed: the report is accepted only from the router
+  ROLE; it is refused when a live connection already holds the name (report-before-create would
+  vouch for it); the first report wins; the entry vouches only for the entity type the launcher
+  creates (a `window` — windows, views and frames share one name namespace per uuid,
+  `browser-process.js` `entityExists`, so the check matters for a later entity reusing a name);
+  and an entry no vouched-for connection of its entity type has claimed within 120 s is dropped (only a
+  window or view the runtime vouches for — not an outside process, not an iframe — completes a pending
+  launch or counts as holding a name at report time), the backstop for an abort that
+  never arrived. One function and one ledger serve this check and the bus hub's app ids. The kernel is deliberately absent from it — as a platform provider it creates no
   windows in this design, so it hosts nothing to vouch for. The set is an option rather than a
   constant because it is a property of a deployment's platform components, and an empty array
   is a meaningful, stricter value.
@@ -488,7 +498,7 @@ recorded with the why). Nothing here is a bug.
 │  │ └──────┬───────┘  └──────┬───────┘  │   │  └───────┬────────┘  │ │
 │  │        │    platform bus │          │   │  Mcp.Core: catalogs  │ │
 │  │        ▼                 ▼          │   │  Platform.Core: bus  │ │
-│  │  OpenFin InterApplicationBus ◄──────┼───┼─► OpenFin.Net.Adapter│ │
+│  │  bus hub (Channel platform-bus) ◄───┼───┼─► OpenFin.Net.Adapter│ │
 │  └─────────────────────────────────────┘   │  (or WS hub in dev)  │ │
 │                                            └──────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────┘
@@ -584,7 +594,7 @@ to us; that exclusion is structural rather than a filter. (`AgentNames.QualifyRe
 the `ext:<agent>/<appId>` namespace for a path that would need one — nothing calls it today.)
 
 **Trust posture: an external agent is an unattested plane.** Container apps get
-container-attested identity (the OpenFin IAB stamps `(uuid, name)` on every message); none of
+container-attested identity (the container bus hub stamps each connection's runtime `(uuid, name)` on every envelope it delivers); none of
 that survives a WebSocket. The spec requires the socket to be bound to loopback, but loopback
 is not an authorisation boundary — every process on the desktop can reach it, which is exactly
 why the spec offers optional JWT. `IAgentAuthenticator` is the seam; the default is dev-open
@@ -916,7 +926,7 @@ is served by `RemoteIntentCoordinator` — the FDC3 sibling of `SamplingCoordina
 `IgnoreRequest` for anything that is not ours — and both the topic constant and the records live in
 `Fdc3.Core/Protocol`, so the FDC3 dialect stays inside the assembly that owns it. The topic is
 answered in every topology and with the bridging surface on or off: the kernel's interop broker
-asks whenever it is installed (an app-direct bridge beside a running kernel window included) and
+asks whenever it is installed and
 waits on its own deadlines, so silence would cost every container discovery that wait, while an
 answer with no agents connected is cheap and correct (empty discovery, `DesktopAgentNotFound` for a
 raise). Who may ask is the rule: a request whose envelope source app id is not
@@ -1314,9 +1324,10 @@ Everything rides one wire protocol: a JSON **envelope** published to logical **t
 
 Two transports implement the same contract:
 
-- **OpenFin transport** — envelopes ride the OpenFin InterApplicationBus (one IAB topic
-  per platform topic). The .NET side joins via `OpenFin.Net.Adapter`. This is the
-  container-mode path.
+- **OpenFin transport** — every participant is a client of the **bus hub** the platform provider
+  (kernel) window hosts as the OpenFin Channel `platform-bus`; the hub delivers each envelope per
+  recipient (next section). The .NET side joins through `OpenFin.Net.Adapter`'s Channel API,
+  presenting the bus key. This is the container-mode path.
 - **WebSocket transport (dev mode)** — the bridge hosts a WS hub (`/bus`); clients send
   `bus.subscribe`/`bus.unsubscribe` and the hub routes envelopes by topic. This lets the
   entire system run and be tested in a plain browser with no OpenFin runtime installed. `/bus` is
@@ -1324,6 +1335,110 @@ Two transports implement the same contract:
   no `Origin`, so under `openfin` (404) it would be attack surface with no user.
 
 Transport selection is automatic: if `window.fin` is present, OpenFin; otherwise WS.
+
+### The container bus delivers per recipient: a hub in the provider window
+
+**The defect it closes.** A topic bus says who *sent* a message and nothing about who *receives*
+it. On the InterApplicationBus anything in the security realm that subscribed to a topic got it,
+so a desk could read another participant's reply inbox (`platform/replies/<instanceId>`: tool
+arguments, results, progress) or another app's resource stream (`platform/channels/<id>`, whose
+ids are public in every registration). Attestation proved provenance; nothing limited delivery.
+
+**The shape.** Every container participant connects to one OpenFin Channel, `platform-bus`,
+created by the platform provider window; the provider's hub (`packages/kernel/src/busHub.ts`)
+receives every `sub`, `unsub` and `env` and dispatches each envelope to the endpoints entitled to
+it. The hub is delivery only: it knows connections, subscriptions, reply-inbox claims and a
+policy, and never reads a payload. The policy (`busPolicy.ts`) answers three questions, at three
+different times: *may subscribe* (once, refused only when the answer can never change, loudly),
+*may send* (per envelope, loudly), *may receive* (per recipient at delivery time, silently, so an
+app may subscribe before its registration lands and stops receiving the moment it unregisters).
+The router is a participant like any app; the bridge is one client among others.
+
+**Why the provider window, and not the bridge.** Registration, the router and launch must keep
+working with the bridge down, and the bridge is a separate process that may be. The provider lives
+for the session and is already the identity authority (it holds the registry the policy asks).
+
+**Identity: the runtime for views, a platform-issued key for outside processes.** A Channel
+provider is handed the client's identity by the core (`connectToChannel` builds it from the
+core's own record of the sender plus a minted `endpointId`), so a view cannot claim another
+view's uuid or name. An outside process can: the .NET adapter connects under a uuid the process
+chose, and the core marks the connection `entityType: "external connection"` (or, when the
+process sent a `requestingIdentity`, takes that as given and sets `runtimeUuid`). So an
+outside-marked connection never gets an app id or the router role, whatever it says; with the bus
+key — 32 random bytes the provider mints at start, shown in the router window and given to the
+bridge as `Bridge:BusKey` — it gets the bridge role, and a key that does not match is refused at
+connect. A view never gets the bridge role, key or not. This is the container's API-key idea: the
+platform issues and verifies, and the operator checks the key out of the platform's own UI. The
+router role needs uuid **and** name, because a desk the router launches is a child window of the
+router's application and shares its uuid; an identity with no name never matches it.
+
+**Only windows and views speak for an app.** The core puts an `entityType` on every renderer
+message (`window`, `view` or `iframe`) and `connectToChannel` hands it to the provider. An iframe
+shares its host window's uuid under a frame name, so believing it would let any page that embeds a
+frame put a second identity on its own app — or, under the router's uuid, on another app. An iframe,
+or any other or missing entity type, is admitted like an outsider without a key: open topics and
+its own inbox only.
+
+**Reply inboxes are bound to an identity, not just claimed.** Instance ids are not secret — every
+envelope carries one — so if a released inbox were first-come, a desk could take the bridge's or
+the router's during a brief drop and read their replies (and send as them). The first claim of an
+inbox therefore binds it to the claimant's identity key: the role for a role connection (a
+reconnecting bridge is a new endpoint and often a new runtime uuid, but the same role), and
+`uuid + name` for a window or view. The claim ends with the connection; the binding does not, and
+only the same identity may claim the id again. A binding is dropped when nobody has held it for ten
+minutes, or when the kernel reports the instance unregistered or evicted.
+
+**A channel id has ONE owner.** The kernel refuses, per item, a resource or result channel whose id
+a live instance of a different app already declares, and the hub's policy asks `channelOwner(id)`
+for send and delivery — otherwise an app could join any channel by naming its id in its own
+registration, since ids are public. Residual gap: the FIRST live registrant of a channel id owns it, so an app that registers an id while its rightful owner is not live (before it starts, or while it reloads or is evicted) holds it until it goes away, and the owner's own registration of that resource is refused meanwhile — nothing declares channel ownership ahead of time (the app directory does not list channels).
+
+**Channels are written only by their owner and the platform.** The owner publishes data and answers
+snapshot requests to the requester's inbox; the bridge and router publish listener counts and ask
+for snapshots. Any other desk sending on `platform/channels/<id>` could forge data the bridge
+believes, or read the stream by asking the owner for snapshots it would answer to the asker. So the
+policy allows a send there only from a role or from the app that owns `<id>`,
+judged per envelope like delivery.
+
+**Sender binding ends `source` spoofing.** An `env` must carry a `source.instanceId` whose inbox
+the connection holds right now (which only its bound identity can), and from an app a
+`source.appId` equal to its attested app. The kernel's attested-registration check remains, as
+the second line, and both use one function (`attestedAppId`) so the app a registration may claim
+and the app the bus delivers to cannot disagree.
+
+**Alternatives rejected.** Encrypting payloads per recipient on the IAB (key distribution is the
+same problem as identity, and topic metadata still leaks); per-app topics with obscure names
+(security by an id that every registration publishes); deciding delivery at subscribe time
+(it races registration and goes stale on unregistration); putting the hub in the bridge (makes
+the container's own registration depend on an optional process).
+
+**What it costs, stated.** A provider reload destroys the hub. Every client's disconnection fires
+and its bus reconnects to the new hub (clients connect with `wait: true`), which is the reload
+gotcha the interop broker already has, now applying to the bus; the new hub has a new key, so
+the bridge must be restarted with it — acceptable because a provider reload is already an
+unsupported state. The policy applies only under OpenFin: the dev `/bus` hub delivers by topic and
+is untouched, by decision.
+
+**The residual gap: squatting the name.** Clients connect to whoever holds `platform-bus`, and they
+cannot check who that is reliably. The provider identity a client is handed is the core's channel
+record, `{ ...getEntityIdentity(creator), channelName, channelId }` (`browser-process.js`,
+`createChannel`), and `getEntityIdentity` keeps the outside markers only when it finds the creator
+among the external connections by the uuid presented; an outside process that sends a
+`requestingIdentity` naming an existing window comes back as `{ uuid, name, isExternal: false }`,
+its `runtimeUuid` and `entityType` dropped. So an outside process that creates the channel first,
+naming the provider window, is indistinguishable from the provider to every client. The mitigation
+is on the provider's side: it claims the name as the first step of its boot (before
+`fin.Platform.init`; `Channel.create` needs nothing platform init provides), and if the name is
+already taken it FAILS CLOSED: no hub, no seat of its own, no control plane, an `unauthorized`
+entry and a console error naming the squat, the kernel window showing the bus compromised. No
+retry, and no fallback to another fabric, which would reopen the fan-out the hub exists to close.
+This is the same exposure class as squatting the broker's `interop-broker-<uuid>` channel. The
+hub's own check of its clients is unaffected: `connectToChannel` hands the provider
+`{ ...e, endpointId, connectionUrl }` with the sender's raw identity, so a client's outside markers
+always arrive; only the provider record passes through `getEntityIdentity`. Because the hub lives in the kernel window, the
+container has no app-direct arrangement: `Bridge:Transport=openfin` requires
+`Bridge:Topology=kernel` and the bridge refuses to start otherwise. App-direct remains a dev-hub
+topology.
 
 ### Topic space
 

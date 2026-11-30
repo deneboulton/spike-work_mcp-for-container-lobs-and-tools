@@ -589,6 +589,161 @@ describe('ingress → router → app', () => {
     expect(app.handled[0]).toMatchObject({ pair: 'EURUSD', type: 'demo.fx.order' });
   });
 
+  it('reports a launch to the kernel BEFORE creating the window, and withdraws it when the launch fails', async () => {
+    // The kernel's launch ledger is what makes a window under the router's uuid an app, so the
+    // report must precede the window (a desk that connects before its report would get no app id).
+    const order: string[] = [];
+    const launcher: AppLauncher = {
+      name: 'fake-window',
+      windowName: (entry) => entry.appId,
+      launch: async () => {
+        order.push('launch');
+        throw new Error('window creation failed');
+      },
+    };
+    const { hub, satellite } = await harness(
+      [{ appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] }],
+      launcher,
+    );
+    const spy = bus(hub, 'spy');
+    await spy.start();
+    cleanups.push(() => spy.close());
+    spy.subscribe(KernelTopics.kernelQuery, (env) => {
+      const type = (env.payload as { type?: string }).type;
+      if (type !== 'kernel.query.handlers') order.push(`${type} ${JSON.stringify(env.payload)}`);
+    });
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order', payload: {}, timeoutMs: 900 },
+      }),
+    ).rejects.toBeDefined();
+
+    // One launch id threads the report and its withdrawal, so the withdrawal can only remove the
+    // entry this launch created.
+    const launchId = /"launchId":"([^"]+)"/.exec(order[0]!)?.[1];
+    expect(launchId).toBeTruthy();
+    expect(order).toEqual([
+      `kernel.query.launch {"type":"kernel.query.launch","name":"fx-sales","appId":"fx-sales","launchId":"${launchId}"}`,
+      'launch',
+      `kernel.query.launchAborted {"type":"kernel.query.launchAborted","name":"fx-sales","launchId":"${launchId}"}`,
+    ]);
+  });
+
+  it('fails a launch whose report the kernel refuses, with an activity line, and never creates the window', async () => {
+    const launched: string[] = [];
+    const launcher: AppLauncher = {
+      name: 'fake-window',
+      windowName: (entry) => entry.appId,
+      launch: async (entry) => {
+        launched.push(entry.appId);
+      },
+    };
+    const { hub, satellite, router } = await harness(
+      [{ appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] }],
+      launcher,
+    );
+    // Stand in for the kernel's refusal: a second answerer on the query topic refusing launch reports.
+    const refuser = bus(hub, 'refuser');
+    await refuser.start();
+    cleanups.push(() => refuser.close());
+    refuser.handleRequests(KernelTopics.kernelQuery, (payload) => {
+      if ((payload as { type?: string }).type === 'kernel.query.launch') {
+        throw new PlatformError(ErrorCodes.Unauthorized, 'interop-router/fx-sales is already held by a live connection');
+      }
+      return IGNORE_REQUEST;
+    });
+    const lines: string[] = [];
+    router.events.on('activity', (a) => lines.push(a.text));
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order', payload: {}, timeoutMs: 900 },
+      }),
+    ).rejects.toBeDefined();
+    expect(launched).toEqual([]);
+    expect(lines.some((l) => /refused/.test(l) && /fx-sales/.test(l))).toBe(true);
+  });
+
+  it('withdraws a launch whose report failed, since its acknowledgement may just have been lost', async () => {
+    const seen: string[] = [];
+    const launched: string[] = [];
+    const launcher: AppLauncher = {
+      name: 'fake-window',
+      windowName: (entry) => entry.appId,
+      launch: async (entry) => {
+        launched.push(entry.appId);
+      },
+    };
+    const { hub, satellite } = await harness(
+      [{ appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] }],
+      launcher,
+    );
+    const lossy = bus(hub, 'lossy');
+    await lossy.start();
+    cleanups.push(() => lossy.close());
+    lossy.handleRequests(KernelTopics.kernelQuery, (payload) => {
+      const p = payload as { type?: string; launchId?: string };
+      if (p.type === 'kernel.query.launch') {
+        seen.push(`launch ${p.launchId}`);
+        // The report may have been recorded; the answer is what got lost.
+        throw new PlatformError(ErrorCodes.Internal, 'reply lost');
+      }
+      if (p.type === 'kernel.query.launchAborted') {
+        seen.push(`aborted ${p.launchId}`);
+        return { recorded: false };
+      }
+      return IGNORE_REQUEST;
+    });
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order', payload: {}, timeoutMs: 900 },
+      }),
+    ).rejects.toBeDefined();
+    await wait(50);
+    expect(launched).toEqual([]);
+    const id = seen[0]!.split(' ')[1];
+    expect(seen).toEqual([`launch ${id}`, `aborted ${id}`]);
+  });
+
+  it('retries a failed launch-aborted report, up to three attempts', async () => {
+    let aborts = 0;
+    const launcher: AppLauncher = {
+      name: 'fake-window',
+      windowName: (entry) => entry.appId,
+      launch: async () => {
+        throw new Error('window creation failed');
+      },
+    };
+    const { hub, satellite } = await harness(
+      [{ appId: 'fx-sales', url: 'http://localhost:5174', intents: ['CreateFxOrder'] }],
+      launcher,
+    );
+    const failer = bus(hub, 'failer');
+    await failer.start();
+    cleanups.push(() => failer.close());
+    failer.handleRequests(KernelTopics.kernelQuery, (payload) => {
+      if ((payload as { type?: string }).type === 'kernel.query.launchAborted') {
+        aborts++;
+        throw new PlatformError(ErrorCodes.Internal, 'not now');
+      }
+      return IGNORE_REQUEST;
+    });
+
+    await expect(
+      satellite.request(KernelTopics.kernelIngress, {
+        type: 'kernel.ingress',
+        invocation: { type: 'intent', intent: 'CreateFxOrder', contextType: 'demo.fx.order', payload: {}, timeoutMs: 900 },
+      }),
+    ).rejects.toBeDefined();
+    await wait(600);
+    expect(aborts).toBe(3);
+  });
+
   it('launches a registered-but-not-running app on intent, waits for its live registration, then raises', async () => {
     const hub = new MemoryHub();
     let launches = 0;
