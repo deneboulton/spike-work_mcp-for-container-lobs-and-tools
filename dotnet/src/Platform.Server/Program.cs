@@ -267,18 +267,24 @@ app.UseWebSockets(new WebSocketOptions
 
 // Dev-mode platform bus: frontend apps connect here when not running under OpenFin. This is
 // the bus transport, not a protocol surface — it stays a host concern alongside the seat.
-app.Map("/bus", async context =>
+// Mapped only with the development transport: the hub accepts any local WebSocket client and
+// checks no Origin, and on the container's fabric nothing should join it and the bridge is not
+// on it either, so leaving it mapped there would be attack surface with no user.
+if (app.Services.GetRequiredService<BridgeOptions>().Transport.Equals("wshub", StringComparison.OrdinalIgnoreCase))
 {
-    if (!context.WebSockets.IsWebSocketRequest)
+    app.Map("/bus", async context =>
     {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await context.Response.WriteAsync("expected a websocket upgrade");
-        return;
-    }
-    var handler = context.RequestServices.GetRequiredService<WebSocketHubHandler>();
-    using var socket = await context.WebSockets.AcceptWebSocketAsync();
-    await handler.HandleAsync(socket, context.RequestAborted);
-});
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsync("expected a websocket upgrade");
+            return;
+        }
+        var handler = context.RequestServices.GetRequiredService<WebSocketHubHandler>();
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        await handler.HandleAsync(socket, context.RequestAborted);
+    });
+}
 
 // Let every registered protocol surface map its own endpoints (MCP → /mcp, FDC3 → /fdc3).
 // The host maps none of them by name: adding a third protocol is one more AddXSurface() call.

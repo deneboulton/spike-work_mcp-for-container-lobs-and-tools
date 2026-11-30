@@ -437,6 +437,28 @@ public sealed class IntentFanoutTests
         Assert.Empty(peerCh.SentOfType(IntentMessageTypes.FindIntentRequest));
     }
 
+    /// <summary>
+    /// findIntentsByContext with nothing anywhere answers the same verdict findIntent does. The API
+    /// names the case: "This includes the case where no intents with associated apps are found, when
+    /// the `ResolveError.NoAppsFound` message should be used" (spec/fdc3/v2.2.3/website/docs/api/ref/
+    /// DesktopAgent.md). An empty list would read as "asked everyone, found nothing" with no error,
+    /// which is the same fact told in a shape the API does not use for it.
+    /// </summary>
+    [Fact]
+    public async Task FindIntentsByContext_with_no_apps_anywhere_answers_NoAppsFound()
+    {
+        await using var registry = Build();
+        var (asker, askerCh) = await Frames.ConnectAsync(registry, "acme", "req-a");
+
+        await registry.DeliverAsync(asker, Frames.Utf8("""
+            { "type": "findIntentsByContextRequest", "payload": { "context": { "type": "fdc3.instrument", "id": { "ticker": "AAPL" } } },
+              "meta": { "requestUuid": "fibc-1", "timestamp": "2026-07-27T10:00:00.000Z", "source": { "appId": "acme-app" } } }
+            """), CancellationToken.None);
+
+        var response = await WaitForFrame(askerCh, "findIntentsByContextResponse");
+        Assert.Equal("NoAppsFound", response.GetProperty("payload").GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task A_findIntent_targeted_at_an_unconnected_agent_is_DesktopAgentNotFound()
     {

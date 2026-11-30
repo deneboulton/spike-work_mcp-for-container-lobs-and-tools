@@ -89,38 +89,46 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         // before any tool is judged. Like templates, views are not acked per item (the ack shape
         // stays tools + resources). A bad view is stripped and logged, it drags Accepted down,
         // and every tool that named it is refused in the ack, which is where the app sees it.
+        //
+        // Every list is read with `?? []` and every element may be null: a peer can send
+        // `"views": null` or `"tools": [null]`, and either must cost the registration nothing but
+        // the item (or the empty list) it describes.
         var acceptedViews = new List<ViewDefinition>();
         var viewNames = new HashSet<string>(StringComparer.Ordinal);
         var allViewsAccepted = true;
-        foreach (var view in registration.Views)
+        foreach (var view in registration.Views ?? [])
         {
-            var error = ValidateView(view) ?? (viewNames.Add(view.Name) ? null : $"duplicate view name '{view.Name}'");
-            if (error is null) acceptedViews.Add(view);
+            var error = ValidateView(view) ?? (viewNames.Add(view!.Name) ? null : $"duplicate view name '{view.Name}'");
+            if (error is null) acceptedViews.Add(view!);
             else
             {
                 allViewsAccepted = false;
-                log.LogWarning("rejected view {View} from {AppId}: {Error}", view.Name, registration.AppId, error);
+                log.LogWarning("rejected view {View} from {AppId}: {Error}", view?.Name, registration.AppId, error);
             }
         }
 
-        var toolResults = new List<RegistrationItemResult>();
-        var acceptedTools = new List<ToolDefinition>();
-        foreach (var tool in registration.Tools)
-        {
-            var error = ValidateTool(tool) ?? ValidatePresentation(tool, viewNames);
-            toolResults.Add(new RegistrationItemResult { Name = tool.Name, Accepted = error is null, Error = error });
-            if (error is null) acceptedTools.Add(tool);
-            else log.LogWarning("rejected tool {Tool} from {AppId}: {Error}", tool.Name, registration.AppId, error);
-        }
-
+        // Resources before tools: the one cross-item rule on tools (a result channel must not be a
+        // resource's channel, see ValidateResultChannel) is judged against the resources that were
+        // ACCEPTED, so a resource refused for its own reasons cannot also cost a tool its place.
         var resourceResults = new List<RegistrationItemResult>();
         var acceptedResources = new List<ResourceDefinition>();
-        foreach (var resource in registration.Resources)
+        foreach (var resource in registration.Resources ?? [])
         {
             var error = ValidateResource(resource);
-            resourceResults.Add(new RegistrationItemResult { Name = resource.Uri, Accepted = error is null, Error = error });
-            if (error is null) acceptedResources.Add(resource);
-            else log.LogWarning("rejected resource {Uri} from {AppId}: {Error}", resource.Uri, registration.AppId, error);
+            resourceResults.Add(new RegistrationItemResult { Name = resource?.Uri ?? "(no uri)", Accepted = error is null, Error = error });
+            if (error is null) acceptedResources.Add(resource!);
+            else log.LogWarning("rejected resource {Uri} from {AppId}: {Error}", resource?.Uri, registration.AppId, error);
+        }
+        var resourceChannels = acceptedResources.Select(r => r.Binding.ChannelId).ToHashSet(StringComparer.Ordinal);
+
+        var toolResults = new List<RegistrationItemResult>();
+        var acceptedTools = new List<ToolDefinition>();
+        foreach (var tool in registration.Tools ?? [])
+        {
+            var error = ValidateTool(tool) ?? ValidatePresentation(tool!, viewNames) ?? ValidateResultChannel(tool!, resourceChannels);
+            toolResults.Add(new RegistrationItemResult { Name = tool?.Name ?? "(unnamed)", Accepted = error is null, Error = error });
+            if (error is null) acceptedTools.Add(tool!);
+            else log.LogWarning("rejected tool {Tool} from {AppId}: {Error}", tool?.Name, registration.AppId, error);
         }
 
         // Resource templates ride the same bulk registration. They validate but are not
@@ -129,14 +137,14 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         // rejected item, so a client still learns its registration wasn't wholly clean.
         var acceptedTemplates = new List<ResourceTemplateDefinition>();
         var allTemplatesAccepted = true;
-        foreach (var template in registration.ResourceTemplates)
+        foreach (var template in registration.ResourceTemplates ?? [])
         {
             var error = ValidateResourceTemplate(template);
-            if (error is null) acceptedTemplates.Add(template);
+            if (error is null) acceptedTemplates.Add(template!);
             else
             {
                 allTemplatesAccepted = false;
-                log.LogWarning("rejected resource template {Uri} from {AppId}: {Error}", template.UriTemplate, registration.AppId, error);
+                log.LogWarning("rejected resource template {Uri} from {AppId}: {Error}", template?.UriTemplate, registration.AppId, error);
             }
         }
 
@@ -244,15 +252,56 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
     public CapabilityRegistration? FindInstance(string instanceId) =>
         _byInstance.TryGetValue(instanceId, out var app) ? app.Registration : null;
 
-    private static string? ValidateTool(ToolDefinition tool)
+    // ---- Per-item checks. ------------------------------------------------------------------
+    //
+    // These are the shared wire schema's rules (packages/interop/src/protocol/capabilities.ts)
+    // restated, because the two must agree on what a valid item is: in the container topology
+    // the provider parses the registration with that zod schema before forwarding it, while an app-direct registration
+    // reaches only these checks, so a rule missing here is an item app-direct accepts and the
+    // container refuses. Where this side is stricter (an absolute resource URI, a template with a
+    // placeholder, a whitespace-only description) it is on purpose, and noted at the check.
+    //
+    // Null is checked explicitly for every required reference member. `required` stops a C#
+    // caller omitting a member, not a peer sending JSON `null` for one, and this registry is the
+    // boundary that must survive whatever the wire carries: an exception here would fail the
+    // WHOLE registration, where a refusal costs only the one item.
+
+    /// <summary>The ceiling every <c>timeoutMs</c> shares: <c>z.number().int().positive().max(120_000)</c>.</summary>
+    private const int MaxTimeoutMs = 120_000;
+
+    private static string? CheckTimeout(int? timeoutMs) =>
+        timeoutMs is { } t && (t <= 0 || t > MaxTimeoutMs)
+            ? $"timeoutMs must be a positive integer of at most {MaxTimeoutMs} (omit it for the default)"
+            : null;
+
+    /// <summary><c>title: z.string().min(1).optional()</c>: absent is fine, empty is a mistake.</summary>
+    private static string? CheckTitle(string? title) =>
+        title is { Length: 0 } ? "title must not be empty (omit it instead)" : null;
+
+    /// <summary><c>icons: z.array(IconSchema)</c> with <c>src: z.string().min(1)</c>.</summary>
+    private static string? CheckIcons(List<IconDefinition>? icons) =>
+        icons?.Any(i => i is null || string.IsNullOrEmpty(i.Src)) == true ? "every icon needs a non-empty src" : null;
+
+    private static string? ValidateTool(ToolDefinition? tool)
     {
-        if (!ToolNamePattern().IsMatch(tool.Name)) return "tool name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
+        if (tool is null) return "a tool must not be null";
+        if (tool.Name is null || !ToolNamePattern().IsMatch(tool.Name)) return "tool name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
+        // Stricter than min(1) on purpose: a description of only spaces tells a model nothing.
         if (string.IsNullOrWhiteSpace(tool.Description)) return "description is required";
+        if (CheckTitle(tool.Title) is { } badTitle) return badTitle;
         if (tool.InputSchema.ValueKind != JsonValueKind.Object) return "inputSchema must be a JSON Schema object";
-        if (!tool.InputSchema.TryGetProperty("type", out var type) || type.GetString() != "object")
+        if (!tool.InputSchema.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "object")
             return "inputSchema must describe an object";
+        if (tool.OutputSchema is { ValueKind: not JsonValueKind.Object and not JsonValueKind.Null })
+            return "outputSchema must be a JSON Schema object";
+        if (CheckTimeout(tool.TimeoutMs) is { } badTimeout) return badTimeout;
+        if (CheckIcons(tool.Icons) is { } badIcons) return badIcons;
+        if (tool.Binding is null) return "binding is required";
         return tool.Binding.Type switch
         {
+            // Before the pairing rule below, which reads "present" as non-null and would let an
+            // empty id pass as a channel to stream over.
+            "intent" when tool.Binding.ResultChannelId is { Length: 0 } => "intent binding resultChannelId must not be empty",
             "intent" when string.IsNullOrWhiteSpace(tool.Binding.Intent) => "intent binding requires an intent name",
             "intent" when string.IsNullOrWhiteSpace(tool.Binding.ContextType) => "intent binding requires a contextType",
             "intent" when tool.Binding.ResultType is { } rt && string.IsNullOrWhiteSpace(rt)
@@ -273,18 +322,22 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         };
     }
 
-    private static string? ValidateResource(ResourceDefinition resource)
+    private static string? ValidateResource(ResourceDefinition? resource)
     {
+        if (resource is null) return "a resource must not be null";
         if (string.IsNullOrWhiteSpace(resource.Uri)) return "uri is required";
         if (!Uri.TryCreate(resource.Uri, UriKind.Absolute, out _)) return "uri must be a valid absolute URI";
         if (string.IsNullOrWhiteSpace(resource.Name)) return "name is required";
+        if (CheckIcons(resource.Icons) is { } badIcons) return badIcons;
+        if (resource.Binding is null) return "binding is required";
         if (resource.Binding.Type != "channel") return $"unknown binding type '{resource.Binding.Type}'";
         if (string.IsNullOrWhiteSpace(resource.Binding.ChannelId)) return "channel binding requires a channelId";
         return null;
     }
 
-    private static string? ValidateResourceTemplate(ResourceTemplateDefinition template)
+    private static string? ValidateResourceTemplate(ResourceTemplateDefinition? template)
     {
+        if (template is null) return "a resource template must not be null";
         if (string.IsNullOrWhiteSpace(template.UriTemplate)) return "uriTemplate is required";
         // A template must declare at least one `{variable}` — a template with none is just a
         // resource, and would match nothing through the level-1 expansion matcher.
@@ -292,6 +345,12 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
             return "uriTemplate must contain at least one {variable} placeholder";
         if (string.IsNullOrWhiteSpace(template.Name)) return "name is required";
         if (string.IsNullOrWhiteSpace(template.ReadTopic)) return "readTopic is required";
+        if (CheckTitle(template.Title) is { } badTitle) return badTitle;
+        if (CheckTimeout(template.TimeoutMs) is { } badTimeout) return badTimeout;
+        if (CheckIcons(template.Icons) is { } badIcons) return badIcons;
+        // completions: z.array({ variable: z.string().min(1), topic: z.string().min(1) })
+        if (template.Completions?.Any(c => c is null || string.IsNullOrEmpty(c.Variable) || string.IsNullOrEmpty(c.Topic)) == true)
+            return "every completion needs a variable and a topic";
         return null;
     }
 
@@ -303,13 +362,16 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
     /// undeclared domains", apps.mdx), and second-guessing it here would only refuse things a
     /// host might accept.
     /// </summary>
-    private static string? ValidateView(ViewDefinition view)
+    private static string? ValidateView(ViewDefinition? view)
     {
+        if (view is null) return "a view must not be null";
         // Null is checked explicitly throughout. `required` stops a C# caller omitting a member,
         // not a peer sending JSON `null` for one, and this registry is the boundary that must
         // survive whatever the wire carries.
         if (view.Name is null || !ToolNamePattern().IsMatch(view.Name)) return "view name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$";
         if (string.IsNullOrWhiteSpace(view.ReadTopic)) return "readTopic is required";
+        if (CheckTitle(view.Title) is { } badTitle) return badTitle;
+        if (CheckTimeout(view.TimeoutMs) is { } badTimeout) return badTimeout;
         if (view.Permissions is { } permissions)
         {
             // Empty is refused for the same reason as an empty visibility, and to match the TS
@@ -350,6 +412,19 @@ public sealed partial class CapabilityRegistry(ILogger<CapabilityRegistry> log, 
         }
         return null;
     }
+
+    /// <summary>
+    /// A tool's result channel must be a channel of its own, not one a resource of the same
+    /// registration streams over. Both front doors express demand on a channel as an ABSOLUTE
+    /// <c>channel.listeners</c> count on that channel's topic: the result-channel registry counts
+    /// listening holders, the resource coordinator counts MCP subscribers. One channel serving both
+    /// would have each overwrite the other's count, and the app's producer would start and stop on
+    /// whichever count was published last rather than on the demand that exists.
+    /// </summary>
+    private static string? ValidateResultChannel(ToolDefinition tool, IReadOnlySet<string> resourceChannels) =>
+        tool.Binding?.ResultChannelId is { } channel && resourceChannels.Contains(channel)
+            ? $"resultChannelId '{channel}' is also a resource's channel; a result channel must be a channel of its own"
+            : null;
 
     /// <summary>
     /// Structural equality via the wire encoding: cheap (registrations are small,

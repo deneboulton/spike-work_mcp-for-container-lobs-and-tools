@@ -747,4 +747,20 @@ public class ProtocolJsonTests
         Assert.NotNull(parsed?.Envelope);
         Assert.Equal("t/x", parsed.Envelope.Topic);
     }
+
+    [Theory]
+    [InlineData("SOMETHING_NEWER", "INTERNAL")]
+    [InlineData("TIMEOUT", "TIMEOUT")]
+    [InlineData("UNAUTHORIZED", "UNAUTHORIZED")]
+    public void A_received_error_keeps_a_known_code_and_reads_an_unknown_one_as_internal(string sent, string read)
+    {
+        // The same rule as errors.ts fromSerialized: a newer peer must not break an older one, and
+        // both languages must read the same wire the same way, so every switch on the code
+        // (the MCP error text, the bridging error map) sees only codes this build knows.
+        var received = PlatformBusException.From(new ErrorPayload { Code = sent, Message = "peer said so", Retryable = true });
+
+        Assert.Equal(read, received.Code);
+        Assert.Equal("peer said so", received.Message);
+        Assert.True(received.Retryable);
+    }
 }

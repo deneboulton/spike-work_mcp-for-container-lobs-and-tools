@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Platform.Core.Admission;
 using Platform.Core.Bridge;
 using Platform.Hosting;
 using ModelContextProtocol;
@@ -434,7 +436,7 @@ public static class McpSurfaceExtensions
                 }
                 catch (Platform.Core.Protocol.PlatformBusException ex)
                 {
-                    throw new McpException($"{ex.Code}: {ex.Message}");
+                    throw McpSurfaceMap.ReadFailure(ex, ctx.Server);
                 }
             })
             .WithCompleteHandler(async (ctx, ct) =>
@@ -523,11 +525,44 @@ public static class McpSurfaceExtensions
 /// The MCP surface's <see cref="IProtocolSurface"/>: maps /mcp and contributes the MCP
 /// slice of /readyz. The host composes the surface through this and never names an MCP type.
 /// </summary>
-internal sealed class McpProtocolSurface(McpSessionRegistry sessions, McpListenStreams streams, BridgeOptions options) : IProtocolSurface
+internal sealed class McpProtocolSurface(
+    McpSessionRegistry sessions,
+    McpListenStreams streams,
+    BridgeOptions options,
+    ILogger<McpProtocolSurface> log) : IProtocolSurface
 {
     public string Name => "mcp";
 
-    public void MapEndpoints(IEndpointRouteBuilder endpoints) => endpoints.MapMcp("/mcp");
+    /// <summary>
+    /// Maps <c>/mcp</c> behind the transport's Origin rule: "Servers **MUST** validate the
+    /// <c>Origin</c> header on all incoming connections to prevent DNS rebinding attacks", and "If the
+    /// <c>Origin</c> header is present and invalid, servers **MUST** respond with HTTP 403
+    /// Forbidden" (spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/transports/
+    /// streamable-http.mdx). The SDK does not do it, so every endpoint it maps here (POST, and the
+    /// GET and DELETE an initialize-handshake session uses) is wrapped by a convention that runs
+    /// the shared <see cref="OriginPolicy"/> first. A native MCP client sends no Origin and is
+    /// admitted; a browser origin must be listed in <c>Bridge:McpAllowedOrigins</c>, which is empty
+    /// by default. The body is plain text: the spec permits a JSON-RPC error with no id there but
+    /// does not require one, and a refused browser reads the status either way.
+    /// </summary>
+    public void MapEndpoints(IEndpointRouteBuilder endpoints) =>
+        endpoints.MapMcp("/mcp").Add(endpoint =>
+        {
+            var inner = endpoint.RequestDelegate;
+            if (inner is null) return;
+            endpoint.RequestDelegate = async context =>
+            {
+                var origin = context.Request.Headers.Origin.ToString();
+                if (!OriginPolicy.IsAllowed(origin, options.McpAllowedOrigins))
+                {
+                    log.LogWarning("MCP request refused: origin {Origin} is not in Bridge:McpAllowedOrigins", origin);
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsync("origin not allowed");
+                    return;
+                }
+                await inner(context);
+            };
+        });
 
     public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
     {
@@ -573,10 +608,17 @@ internal sealed class McpProtocolSurface(McpSessionRegistry sessions, McpListenS
 /// <summary>
 /// The MCP surface's runtime lifecycle. Attaches the client-facing event forwarders (the
 /// listChanged notifier and the logging-channel forwarder) before any bus traffic can flow,
-/// then owns the task-store sweep. The listChanged/logging attach must happen before the bus
-/// connects (the host's BridgeWorker) — registering this surface ahead of that worker in the
-/// composition root gives that ordering, since hosted services start in registration order and
-/// each Attach runs in this service's synchronous prelude.
+/// then owns the task-store sweep.
+///
+/// <para>The attach must happen before the bus connects (the host's BridgeWorker), because an
+/// event raised before a subscriber attaches is never seen by it. The composition root registers
+/// this surface ahead of that worker, and the host calls each hosted service's StartAsync in
+/// registration order — but that order binds only work done inside StartAsync. Since .NET 10,
+/// BackgroundService.StartAsync hands the whole of ExecuteAsync to Task.Run and returns at once
+/// (.NET 9 ran the synchronous prelude inline), so an attach written at the top of ExecuteAsync is
+/// merely queued first and races the bridge worker's own queued body. Hence the StartAsync
+/// override: the attach is complete before the host moves on to the next service.
+/// StartOrderTests pins this.</para>
 ///
 /// The task sweep lives here, not in the host's neutral worker, because tasks are an MCP
 /// concept (ITaskStore is Mcp.Core): the surface that owns the store owns its housekeeping.
@@ -588,14 +630,16 @@ internal sealed class McpSurfaceWorker(
     BridgeOptions options,
     ILogger<McpSurfaceWorker> log) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    public override Task StartAsync(CancellationToken cancellationToken)
     {
-        // Synchronous prelude (runs during StartAsync, before the host's bus worker starts):
-        // subscribe the client-facing forwarders so no registration/lifecycle event is missed.
         // The forwarders are singletons; the container disposes them (detaching) on shutdown.
         notifier.Attach();
         logForwarder.Attach();
+        return base.StartAsync(cancellationToken);
+    }
 
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
         // The task retention sweep is a pure function of the clock, so it only needs a tick.
         using var sweepTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(options.SweepIntervalMs));
         try
@@ -702,6 +746,28 @@ internal static class McpSurfaceMap
     private static bool IsModern(McpServer server) =>
         server.NegotiatedProtocolVersion is { } version
         && string.CompareOrdinal(version, ModernRevision) >= 0;
+
+    /// <summary>
+    /// The JSON-RPC error for a failed <c>resources/read</c>. A URI that no live app serves
+    /// (<c>NO_HANDLER</c>, whether nobody ever provided it or its provider is offline right now) is
+    /// the spec's "does not exist" case, and the code for it is the one thing that differs by era:
+    /// [MCP 2026-07-28] "If the requested resource does not exist, servers **MUST** return a
+    /// JSON-RPC error with code <c>-32602</c> (Invalid Params). Servers **SHOULD** return
+    /// <c>-32603</c> for internal errors." (spec/mcp/2026-07-28/docs/specification/2026-07-28/
+    /// server/resources.mdx), while [MCP 2025-11-25] lists "Resource not found: <c>-32002</c>"
+    /// (the same page in spec/mcp/2025-11-25). The SDK's own fallback read handler makes exactly
+    /// this choice by negotiated version; its helper is internal, so the decision is restated here,
+    /// where every era decision lives. Everything else (a timeout, a malformed answer) is an
+    /// internal error, which the SDK's plain exception already maps to -32603. The message keeps
+    /// the platform code either way, so a person reading it learns why.
+    /// </summary>
+    public static McpException ReadFailure(Platform.Core.Protocol.PlatformBusException failure, McpServer server)
+    {
+        var message = $"{failure.Code}: {failure.Message}";
+        return failure.Code == Platform.Core.Protocol.ErrorCodes.NoHandler
+            ? new McpProtocolException(message, IsModern(server) ? McpErrorCode.InvalidParams : McpErrorCode.ResourceNotFound)
+            : new McpException(message);
+    }
 
     // ------------------------------------------------------------------------------------------
     // MCP Apps on the wire. Everything a host reads lives here: whether a client renders views,

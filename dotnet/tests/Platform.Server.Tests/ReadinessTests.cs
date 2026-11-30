@@ -88,7 +88,7 @@ public sealed class ReadinessTests
         foreach (var bound in new[]
         {
             "maxFrameBytes", "outboundQueueDepth", "maxInFlightRequestsPerAgent",
-            "maxRequestsPerSecondPerAgent", "maxRemoteHops", "handshakeTimeoutMs", "agentTtlMs",
+            "maxRequestsPerSecondPerAgent", "handshakeTimeoutMs", "agentTtlMs",
             "degradedGraceMs", "sweepIntervalMs", "peerRequestTimeoutMs", "forwardRaiseTimeoutMs",
             "drainTimeoutMs",
         })
@@ -156,6 +156,26 @@ public sealed class ReadinessTests
         // than one reading a 200 does.
         Assert.Equal("openfin", Str(body, "transport"));
         Assert.True(body.TryGetProperty("fdc3Limits", out _));
+    }
+
+    /// <summary>
+    /// The development hub is a fabric of its own, and it accepts any local WebSocket client with
+    /// no Origin check. On the container's fabric nothing should ever join it, and the bridge is
+    /// not on it either, so an endpoint left mapped there is attack surface with no user.
+    /// </summary>
+    [Theory]
+    [InlineData("wshub", HttpStatusCode.BadRequest)] // mapped: a plain GET is refused as "expected a websocket upgrade"
+    [InlineData("openfin", HttpStatusCode.NotFound)]  // not mapped at all
+    public async Task The_development_hub_endpoint_exists_only_with_the_development_transport(string transport, HttpStatusCode expected)
+    {
+        using var host = BridgeHost.Create(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Bridge:Transport"] = transport },
+            overrides: transport == "openfin" ? services => services.AddSingleton<IBusConnection>(new DisconnectedBus()) : null);
+
+        using var client = host.CreateClient();
+        var response = await client.GetAsync("/bus");
+
+        Assert.Equal(expected, response.StatusCode);
     }
 
     [Fact]

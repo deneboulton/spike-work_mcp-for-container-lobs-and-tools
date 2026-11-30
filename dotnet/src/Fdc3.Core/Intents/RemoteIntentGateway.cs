@@ -129,7 +129,7 @@ public sealed class RemoteIntentGateway(
     }
 
     /// <summary>
-    /// Measured around the rules rather than inside them: a raise refused by the hop limit or the
+    /// Measured around the rules rather than inside them: a raise refused by the self-target rule or the
     /// loop guard is still a raise the container asked for and did not get, and an error rate that
     /// only counted the ones that reached a socket would look implausibly healthy under exactly
     /// the runaway conditions those guards exist for.
@@ -205,27 +205,7 @@ public sealed class RemoteIntentGateway(
                 RemoteRaisePhase.Resolution);
         }
 
-        // Chain length, and a cycle already visible in the route. See RemoteRaiseIntentRequest's
-        // docs for why a route can never cross the socket — this bounds what we CAN see.
-        var route = request.Route ?? [];
-        if (route.Count >= options.MaxRemoteHops)
-        {
-            log.LogWarning("fdc3 remote raise of '{Intent}' refused: hop limit {Limit} reached ({Route})",
-                request.Intent, options.MaxRemoteHops, string.Join(" → ", route));
-            return RemoteRaiseIntentResponse.Failed(
-                ResolveError.IntentDeliveryFailed,
-                $"remote raise hop limit ({options.MaxRemoteHops}) reached",
-                RemoteRaisePhase.Resolution);
-        }
-        if (route.Contains(targetAgent, StringComparer.Ordinal))
-        {
-            return RemoteRaiseIntentResponse.Failed(
-                ResolveError.IntentDeliveryFailed,
-                $"'{targetAgent}' is already on this raise's route — refusing to close the loop",
-                RemoteRaisePhase.Resolution);
-        }
-
-        // The cycle the route cannot see: this app is currently HANDLING a raise that came from
+        // The cycle a self-target check cannot see: this app is currently HANDLING a raise that came from
         // the very agent it now wants to raise at.
         if (loopGuard.WouldReenter(request.Source?.AppId, targetAgent))
         {

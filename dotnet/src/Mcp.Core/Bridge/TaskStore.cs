@@ -62,7 +62,7 @@ public interface ITaskStore
     /// <summary>Update a non-terminal task's status message (used to mark Working with a note).</summary>
     TaskRecord? UpdateStatus(string taskId, TaskState state, string? statusMessage);
 
-    /// <summary>Settle a task terminally with its result payload; a no-op on a task already Cancelled.</summary>
+    /// <summary>Settle a task terminally with its result payload; a no-op on a task already settled (the first settlement wins).</summary>
     TaskRecord? StoreResult(string taskId, TaskState terminal, JsonElement result);
 
     /// <summary>The stored terminal result payload, if any.</summary>
@@ -136,9 +136,12 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
         if (!_tasks.TryGetValue(taskId, out var entry)) return null;
         lock (entry)
         {
-            // A cancel that raced ahead wins — don't overwrite a Cancelled terminal with a
-            // late Completed/Failed from the (now cancelled) executor.
-            if (entry.Record.State == TaskState.Cancelled) return entry.Record;
+            // The first settlement wins, whatever it was. A cancel that raced ahead must not be
+            // revived by the (now cancelled) executor's late result, and a Completed or Failed
+            // task must not change its answer either: a client polling tasks/get may already
+            // have acted on the terminal record it saw, so a second answer would be a silent
+            // contradiction rather than a correction.
+            if (entry.Record.IsTerminal) return entry.Record;
             var now = time.GetUtcNow();
             entry.Record = entry.Record with
             {

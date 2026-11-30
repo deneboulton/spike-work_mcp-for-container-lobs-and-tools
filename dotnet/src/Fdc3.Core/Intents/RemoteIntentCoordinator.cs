@@ -1,5 +1,6 @@
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging;
+using Platform.Core.Bridge;
 using Platform.Core.Bus;
 using Platform.Core.Diagnostics;
 using Platform.Core.Protocol;
@@ -18,9 +19,10 @@ namespace Fdc3.Core.Intents;
 /// is the sibling of <c>SamplingCoordinator</c>: attach at startup, decline anything that is not
 /// ours with <see cref="IgnoreRequest"/>, and let the request/response correlation do the rest.</para>
 ///
-/// <para>It holds no policy of its own — binding a payload and calling
-/// <see cref="IRemoteIntentGateway"/> is the whole job — so the FDC3 rules stay in one place and
-/// the bus stays a transport detail.</para>
+/// <para>Its one rule is who may ask: the container's provider only (<c>Bridge:KernelAppId</c>),
+/// because only its broker originates these requests. Beyond that it binds a payload and calls
+/// <see cref="IRemoteIntentGateway"/>, so the FDC3 rules stay in one place and the bus stays a
+/// transport detail.</para>
 /// </summary>
 public interface IRemoteIntentCoordinator : IDisposable
 {
@@ -31,6 +33,7 @@ public interface IRemoteIntentCoordinator : IDisposable
 public sealed class RemoteIntentCoordinator(
     IBusConnection bus,
     IRemoteIntentGateway gateway,
+    BridgeOptions bridgeOptions,
     ILogger<RemoteIntentCoordinator> log) : IRemoteIntentCoordinator
 {
     private IDisposable? _subscription;
@@ -45,6 +48,18 @@ public sealed class RemoteIntentCoordinator(
             // Not ours. The topic is FDC3's alone today, but declining rather than failing is what
             // lets a second handler share it later without a coordinated change.
             return IgnoreRequest.Instance;
+        }
+
+        // Only the container's provider asks: its broker is the one producer of these requests, and
+        // what they can do (discover and raise at connected peer agents, under a source app the
+        // request itself names) is not something any other bus participant should be able to
+        // drive. The same trust anchor as delegated registration, with the same honest limit: the
+        // envelope's source is a claim wherever the transport does not attest it (section on
+        // attested identity in ARCHITECTURE).
+        if (!string.Equals(env.Source.AppId, bridgeOptions.KernelAppId, StringComparison.Ordinal))
+        {
+            log.LogWarning("fdc3 remote {Type} from {Source} refused: only {Provider} may ask", type, env.Source.AppId, bridgeOptions.KernelAppId);
+            throw new PlatformBusException(ErrorCodes.Unauthorized, $"only the container's provider ({bridgeOptions.KernelAppId}) may send {type}");
         }
 
         switch (type)

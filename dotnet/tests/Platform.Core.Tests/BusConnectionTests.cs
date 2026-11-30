@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using Platform.Core.Bus;
 using Platform.Core.Protocol;
 using static Platform.Core.Tests.TestHelpers;
@@ -254,5 +255,60 @@ public class BusConnectionTests
         // Absent, not empty: a producer with nothing to say sends the envelope it always sent.
         lock (aSent.Sent) Assert.All(aSent.Sent, e => Assert.Null(e.Traceparent));
         lock (bSent.Sent) Assert.All(bSent.Sent, e => Assert.Null(e.Traceparent));
+    }
+
+    /// <summary>
+    /// A TypeScript handler that returns nothing replies with no `payload` member at all (JSON
+    /// drops an undefined value), which arrives here as an undefined element: not null, not a
+    /// value, and something most consumers cannot serialise or validate. The bus is the one seam
+    /// every reply passes, so it reads "no payload" as JSON null once, and every consumer (tool
+    /// results, template reads, intent results) sees a value it can handle. A .NET handler that
+    /// returns null already sends JSON null, so the two languages now agree.
+    /// </summary>
+    [Fact]
+    public async Task A_reply_with_no_payload_reads_as_json_null()
+    {
+        await using var bus = new BusConnection("asker", new AnswersWithoutPayload(), NullLogger<BusConnection>.Instance);
+        await bus.StartAsync(CancellationToken.None);
+
+        var reply = await bus.RequestAsync("t/void", new { n = 1 }, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        Assert.Equal(JsonValueKind.Null, reply.ValueKind);
+    }
+
+    /// <summary>A fabric whose only peer answers every request the way a void TypeScript handler does.</summary>
+    private sealed class AnswersWithoutPayload : IBusTransport
+    {
+        private IBusTransportSession? _session;
+
+        public string Name => "answers-without-payload";
+
+        public Task ConnectAsync(IBusTransportSession session, CancellationToken ct)
+        {
+            _session = session;
+            return Task.CompletedTask;
+        }
+
+        public Task SubscribeAsync(string topic, CancellationToken ct) => Task.CompletedTask;
+
+        public Task UnsubscribeAsync(string topic, CancellationToken ct) => Task.CompletedTask;
+
+        public Task SendAsync(Envelope envelope, CancellationToken ct)
+        {
+            if (envelope.Kind == MessageKind.Request)
+            {
+                _session!.OnEnvelope(new Envelope
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Kind = MessageKind.Response,
+                    Topic = Topics.Replies(envelope.Source.InstanceId),
+                    CorrelationId = envelope.Id,
+                    Source = new Participant("ts-app", "ts-app-1"),
+                });
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task CloseAsync() => Task.CompletedTask;
     }
 }

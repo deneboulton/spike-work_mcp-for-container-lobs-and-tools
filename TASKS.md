@@ -35,7 +35,7 @@ the section it belongs to.
 
 **Ready now: library and repo hygiene, no decision needed**
 
-1. [ ] **Registry: a JSON `null` in a required member is refused per item, not thrown.**
+1. [x] **Registry: a JSON `null` in a required member is refused per item, not thrown.** (Done in A8 below.)
    `CapabilityRegistry.ValidateTool` calls `ToolNamePattern().IsMatch(tool.Name)`, and a tool
    whose `"name"` arrives as `null` makes that throw. The exception fails the whole
    registration instead of refusing one tool in the ack. A `null` `binding` would throw in the
@@ -83,6 +83,45 @@ the section it belongs to.
 
 Gates before any commit: `dotnet test dotnet` and `npm test`. Build gotchas — a running bridge
 locks DLLs, and a zero-byte `rpswa.dswa.cache.json` breaks every later build — are in `CLAUDE.md`.
+
+### Review-found defects (opened 2026-11-29, branch `fix/review3-defects`)
+
+Found by the third independent review of the build guide; every item was re-checked against code, spec, SDK 2.3.0
+or the OpenFin 44.146.101.5 runtime bundle. Dene: "Always fix". Decisions below are made; implement test-first.
+
+**Batch A — small .NET fixes (orchestrator, inline) — DONE.** Unit and assembled-host tests for each; live against a
+real bridge with the official TypeScript client in both eras (missing-resource codes, `/mcp` Origin 403, `/bus`).
+- [x] A1 `McpSurfaceWorker`: attach the notifier and log forwarder in an overridden `StartAsync`, not in
+  `ExecuteAsync`. .NET 10's `BackgroundService.StartAsync` runs the whole body via `Task.Run` (9.0 ran the prelude
+  inline), so registration order no longer guarantees attach-before-bus-connect. Test: assembled host, a probe
+  hosted service registered last records whether the notifier had subscribed to `registry.Changed`, and on which thread.
+- [x] A2 Resource read of a URI no app serves (`NO_HANDLER`): throw `McpProtocolException` with `InvalidParams`
+  (-32602) for 2026-07-28, `ResourceNotFound` (-32002) for 2025-11-25 — the SDK's own default handler does exactly this
+  (`UseInvalidParamsForMissingResource`). Era decision goes in `McpSurfaceMap`. Other codes stay -32603.
+- [x] A3 `TaskStore.StoreResult`: guard every terminal state, not only `Cancelled` (first settlement wins).
+- [x] A4 `findIntentsByContext`: answer `NoAppsFound` when no intents and no error sources (FDC3 API "should").
+- [x] A5 .NET reads an unknown error code from a peer as `INTERNAL` (message kept), matching `errors.ts`.
+- [x] A6 Map `/bus` only when `Bridge:Transport=wshub`.
+- [x] A7 Remote-intent coordinator: refuse a request whose envelope source is not `Bridge:KernelAppId`
+  (`UNAUTHORIZED`). Still attached in every topology and with bridging off (the code review showed gating it would
+  stall every container discovery on the broker's own deadline, including the app-direct-beside-a-kernel recipe).
+- [x] A8 Bridge per-item validation aligned with the zod item schemas (`timeoutMs` positive ≤ 120 000, and every other
+  rule zod enforces that `CapabilityRegistry` does not); fold in Next-up item 1 (JSON `null` in required members);
+  refuse a tool whose result channel id equals a resource channel id in the same registration.
+- [x] A9 A reply with no payload (handler returned nothing), and a `task.complete` with no `result`, read as JSON
+  `null` at the bridge (`PlatformJson.NullIfAbsent`, applied at the bus connection and the control plane).
+- [x] A10 Origin: move `OriginPolicy` to `Platform.Core`; empty allowlist admits only an absent `Origin`. Apply to
+  `/fdc3` and add the MCP transport's MUST to `/mcp` (new `Bridge:McpAllowedOrigins`, 403 on a present, unlisted
+  Origin). Quote the vendored transport text first.
+- [x] A11 Delete the inert remote-intent `route` field and `Fdc3:MaxRemoteHops` (nothing ever fills the route; the
+  self-target refusal and loop guard stay), TS and C# shapes and every doc in the same commit.
+
+**Batch B — provider, router and client: ready to hand to a Fable agent** as
+[Brief 4](#brief-4--the-native-plane-and-the-provider-as-the-runtime-actually-behaves-written-2026-11-29). Six items
+(B1–B6), every decision made there; the live OpenFin run is the orchestrator's.
+
+After Brief 4 lands: bring `design-transfer/mcp-bridge-build-guide.md` (untracked) up to the fixed code — its sections
+3.3–3.5, 5.2, 9.1–9.3, 10.5, 11.2, 11.4, 11.9, 13, 14 and 20 describe these defects as built.
 
 ## Core build → tagged `v0.1-app-direct`
 
@@ -2269,6 +2308,81 @@ span and the log still carry it verbatim — asserted, not asserted-about; every
 verdict still records the real name; the cardinality test is rebuilt on registered tools and still
 discriminates (it must fail if the views are removed); and the four docs above state only the part
 that is still open. Both suites green, zero warnings.
+
+### Brief 4 — the native plane and the provider, as the runtime actually behaves (written 2026-11-29)
+
+*Library work in `packages/kernel` (provider and router), `packages/platform` (client) and `packages/interop`.
+Found by the third independent review of the build guide and re-checked against code and the OpenFin 44.146.101.5
+runtime bundle (`%LOCALAPPDATA%\OpenFin\runtime\44.146.101.5\OpenFin\resources\app.asar`, readable with
+`grep -a` or `npx @electron/asar extract`). Every decision below is made; if one turns out wrong against the
+runtime, stop and say so rather than choosing. TS only: no C# shape changes (`platform.nativeResult` and the
+provider's ack are TS↔TS or already twinned). Agent's half: `npm test` green, `npx tsc` clean for each package,
+tests written first. Orchestrator's half: the live OpenFin run in CLAUDE.md for B2–B5.*
+
+**B1 — the provider acknowledges and forwards per item.** Today `KernelControlPlane.handleControlRequest`
+(`packages/kernel/src/controlPlane.ts`) parses the whole payload with `RegisterCapabilitiesSchema` and throws
+`PROTOCOL_ERROR` if any item fails, so one bad tool costs the app its whole surface, and `connectPlatform` re-sends
+forever (`client.ts` sync loop). Decision: parse the envelope and the registration header strictly (type, appId,
+instanceId, appTitle, and that each item list is an array), then each tool, resource, template and view with its own
+item schema. Refused tools and resources appear in the ack as `{ name, accepted: false, error }` (the first zod
+issue's message; `name` falls back to `"(unnamed)"`/`"(no uri)"` as the bridge does); refused templates and views are
+dropped and only clear `accepted`, matching the bridge (`CapabilityRegistry`). Forward only the items that parsed. A
+malformed header still refuses the whole message with `PROTOCOL_ERROR`. Tests in `packages/kernel/test`: one bad
+tool among good ones is refused alone, the forward carries only the good ones, the ack's per-item shape.
+
+**B2 — container discovery reads what the runtime actually sends.** Runtime facts (main.js): FDC3 2.0
+`findIntent(intent, context, resultType)` sends `getInfoForIntent({ name, context, metadata: { resultType } })`;
+`findIntentsByContext(context, resultType)` sends `context` alone, or `{ context, metadata: { resultType } }` when a
+result type is given. The override (`interopBroker.ts` `handleInfoForIntent`, `handleInfoForIntentsByContext`)
+reads a top-level `resultType` and the argument's own `type`. Decision: read `metadata.resultType` (keep the
+top-level read as a fallback only if a test shows the runtime ever uses it; otherwise drop it), unwrap the by-context
+wrapper when the argument has an object `context` and a `metadata` member, pass the result type to
+`localIntentsForContext` (extend `KernelRegistry.liveIntentsForContextType(contextType, resultType)` with the same
+per-app `resultTypeMatches` rule `liveHandlersOf` uses), and send the bridge the real context plus `resultType`
+(`RemoteFindIntentsByContextSchema` already has it). Launchable apps stay out of container discovery on purpose: a
+container raise cannot launch (the broker parks a raise at a closed app, see B4), so listing them would advertise
+apps a container caller cannot reach. Tests: the two runtime payload shapes, by fixture.
+
+**B3 — a handler's fault never reaches the runtime.** Runtime facts: the FDC3 2.0 listener wrapper publishes
+`{ error: true }` on the result topic when the handler throws, `getResult()` then rejects with
+`IntentHandlerRejected` (the handler's message and code are lost: an MCP caller sees `INTERNAL:
+IntentHandlerRejected`, a bridging caller `IntentDeliveryFailed`), and the broker's `setIntentTarget` catches the
+rejected delivery and marks that listener NOT READY, so every later raise of that intent at that app parks until the
+listener registers again. Decision: the client's native intent listener (`packages/platform/src/client.ts`, the
+`native.fdc3.addIntentListener` wiring) catches every fault (validation included) and RETURNS
+`{ type: 'platform.nativeResult', error: <SerializedError> }` instead of throwing; `wrapNativeResult`/
+`unwrapNativeResult` (`packages/interop/src/transport/nativeFdc3.ts`) gain the error arm, and the router's unwrap
+throws `PlatformError.fromSerialized(error)`, so `HANDLER_ERROR` and `VALIDATION_FAILED` arrive with their message.
+Extend the zod/doc for the envelope; add the A.2 row in docs. Tests: client and router units for both arms.
+
+**B4 — a parked raise cannot run after its caller gave up.** Runtime facts: `setIntentTarget` matches the target by
+window NAME only and never rejects; with no ready listener it parks the intent and `intentHandlerRegistered` later
+delivers the last parked one. So a raise at an app with no ready native listener answers `TIMEOUT` at the router's
+deadline and can still run afterwards. Decision: the router stamps the invocation's absolute deadline on the context
+of a native raise as the reserved member `"platform.deadline"` (epoch ms); the client's native listener strips that
+member before validation and the handler, and if `Date.now()` is past it, returns the B3 error envelope with
+`TIMEOUT` without running the handler. Remove the uuid-only retry in `targetIntent` (unreachable against this
+runtime) and say in its comment that the runtime targets by name. Tests: stamping in the router, the drop and the strip
+in the client.
+
+**B5 — a failed resource handover is retried.** Today a failed engage in `NativeResourceBridge` (raise or
+`getResult` past the 3 s handover, a channel that cannot be joined) is logged and nothing retries until the bridge's
+count leaves zero again, while a natively attached app's producer stays stopped (its resource host takes demand from
+the native plane only). Decision: retry with backoff (1 s doubling to a 15 s cap, jittered with the existing `backoff`
+helper) while the channel's last count is above zero; cancel on count 0, disengage, rebind or stop. Tests with fake timers.
+
+**B6 — the client refuses a result channel that is also a resource's channel.** The bridge now refuses such a tool per
+item (both publish an absolute `channel.listeners` count on the channel, so they would overwrite each other).
+Decision: `registerIntentTool` with `resultChannel.channelId` equal to a registered resource's `channelId`, and
+`registerResource` with a `channelId` already hosting a result channel, throw `PlatformError` `VALIDATION_FAILED`
+at registration, like the icon rule. Tests in `packages/platform/test`.
+
+**Done when** (agent): all six with tests, `npm test` and `dotnet test dotnet` green, docs updated in the same change
+(APP-TEAMS for B3/B4/B6, FLOWS for B3/B4, CAPABILITIES for every boundary that moved, FDC3-WIRE-SPEC A.2 envelope).
+(Orchestrator): fresh OpenFin container per CLAUDE.md, then: a handler that throws reaches an MCP caller as
+`HANDLER_ERROR` with its message, and a SECOND call of the same intent still delivers; a result-typed
+`findIntentsByContext` from a desk is filtered; a raise at a desk with no native listener times out and does NOT run
+when the listener appears; a resource handover forced to fail recovers without the subscriber re-subscribing.
 
 ## Dependency refresh (2026-10-25)
 

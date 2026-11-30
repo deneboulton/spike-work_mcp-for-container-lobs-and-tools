@@ -109,6 +109,14 @@ evolves, so rather than pin it here: open Claude's connector/integration setting
 a connector of the **streamable HTTP** type, and paste the URL above. Anthropic's own
 connector documentation has the current click-path — follow that for the latest UI.
 
+Native MCP clients (Claude Desktop, Claude Code, an MCP client in Node, MCP Inspector's own
+proxy) send no `Origin` header and are always admitted. A client that connects to `/mcp` **from a
+browser page** sends that page's `Origin`, and the bridge refuses it with `403` (`origin not
+allowed`) unless that exact origin is listed in `Bridge:McpAllowedOrigins` — for example
+`--Bridge:McpAllowedOrigins:0=<the page's origin>`. The MCP transport requires this check so that a
+page you happen to visit cannot drive your desk through `localhost`; the list is empty by default.
+The bridge sends no CORS headers, so a page in an ordinary browser still cannot complete a call when its origin is listed: the browser's preflight fails. A listed origin admits a client that sends an `Origin` without enforcing CORS, such as a proxy forwarding a page's request. So use MCP Inspector through its proxy, not directly from its browser UI.
+
 Once connected, Claude can see the desk's tools. If it can't, jump to
 [Troubleshooting](#troubleshooting) — usually the desk window just needs to be open.
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Platform.Core.Bridge;
 using Platform.Core.Bus;
@@ -122,6 +123,55 @@ public class ControlPlaneTests
 
         var terminal = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal("FILLED", terminal.GetProperty("status").GetString());
+    }
+
+    /// <summary>
+    /// <c>resolveDeferred(id)</c> with no value sends a <c>task.complete</c> with no <c>result</c>
+    /// member (the schema allows it; JSON drops undefined). The waiting call must receive JSON
+    /// null, the same rule the bus applies to a reply with no payload, not an undefined element.
+    /// </summary>
+    [Fact]
+    public async Task Task_complete_with_no_result_settles_the_deferral_with_json_null()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var appBus = await ConnectAsync(hub, "fx-trader");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        var deferrals = new DeferredInvocationRegistry();
+        using var plane = Attach(bridgeBus, registry, deferrals: deferrals);
+        using var handle = deferrals.Register(IDeferredInvocationRegistry.Key("fx-trader", "ORD-1"));
+
+        appBus.Publish(Topics.Control, new { type = "task.complete", appId = "fx-trader", deferralId = "ORD-1" });
+
+        var terminal = await handle.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(JsonValueKind.Null, terminal.ValueKind);
+    }
+
+    /// <summary>
+    /// A registration with a refused resource is acknowledged with that resource refused: after
+    /// registering, the control plane re-announces listener counts, and it must do so from the
+    /// ACCEPTED items, or a refused resource's null binding would fail the whole request.
+    /// </summary>
+    [Fact]
+    public async Task A_registration_with_a_refused_resource_is_acknowledged_not_failed()
+    {
+        var hub = NewHub();
+        await using var bridgeBus = await ConnectAsync(hub, "mcp-bridge");
+        await using var appBus = await ConnectAsync(hub, "fx-trader");
+        var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
+        using var plane = Attach(bridgeBus, registry);
+
+        // Raw JSON, because the case is an explicit null (what a TypeScript sender writes); the .NET
+        // serialiser would drop a null property and turn it into a missing one, a different case.
+        var payload = JsonOf($$"""
+            { "type": "capabilities.register",
+              "registration": { "appId": "fx-trader", "instanceId": "{{appBus.Identity.InstanceId}}", "tools": [],
+                "resources": [ { "uri": "app://a", "name": "a", "binding": null } ] } }
+            """);
+        var reply = await appBus.RequestAsync(Topics.Control, payload, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        var ack = PlatformJson.Deserialize<RegistrationAck>(reply)!;
+        Assert.False(Assert.Single(ack.Resources).Accepted);
     }
 
     [Fact]

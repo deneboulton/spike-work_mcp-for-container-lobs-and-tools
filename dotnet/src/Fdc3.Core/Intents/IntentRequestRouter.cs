@@ -385,6 +385,11 @@ public sealed class IntentRequestRouter(
             }, route.Peer, ct).ConfigureAwait(false);
         }
 
+        // findIntent's failure rule: "This includes the case where no apps are found that resolve the
+        // intent, when the ResolveError.NoAppsFound message should be used" (spec/fdc3/v2.2.3/website/
+        // docs/api/ref/DesktopAgent.md, findIntent; link markup removed). Only when everyone asked
+        // answered: with a failing peer the honest answer is the partial one, an empty success
+        // carrying errorSources, because that peer might have had the app.
         if (apps.Count == 0 && collation.ErrorSources.Count == 0)
         {
             SendError(session, IntentMessageTypes.FindIntentResponse, ResolveError.NoAppsFound, requestUuid, $"no app registers intent '{intent}'");
@@ -434,6 +439,18 @@ public sealed class IntentRequestRouter(
             .OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => new AppIntent { Intent = new IntentMetadata { Name = kv.Key }, Apps = kv.Value })
             .ToList();
+        // findIntentsByContext's failure rule: "This includes the case where no intents with
+        // associated apps are found, when the `ResolveError.NoAppsFound` message should be used"
+        // (spec/fdc3/v2.2.3/website/docs/api/ref/DesktopAgent.md, findIntentsByContext). The same
+        // condition as findIntent: NoAppsFound only when nothing was found AND everyone asked
+        // answered. With a failing peer the honest answer is the partial one (an empty list plus
+        // errorSources), because that peer might have had the app.
+        if (appIntents.Count == 0 && collation.ErrorSources.Count == 0)
+        {
+            SendError(session, IntentMessageTypes.FindIntentsByContextResponse, ResolveError.NoAppsFound, requestUuid,
+                "no app registers an intent for this context");
+            return;
+        }
         SendCollated(session, IntentMessageTypes.FindIntentsByContextResponse,
             new FindIntentsByContextSuccessResponsePayload { AppIntents = appIntents }, requestUuid, collation);
     }

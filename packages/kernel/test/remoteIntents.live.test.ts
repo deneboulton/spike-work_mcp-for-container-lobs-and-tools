@@ -84,7 +84,9 @@ suite('the container asks the bridge about apps it cannot see', () => {
       },
     });
     await provider.connect();
-    interop = await connectInterop({ appId: 'kernel-remote-intent-test', busUrl: BUS_URL });
+    // The provider's own app id: the bridge answers remote-intent requests from the provider only
+    // (Bridge:KernelAppId), because only its broker originates them.
+    interop = await connectInterop({ appId: 'platform-kernel', busUrl: BUS_URL });
   }, 30000);
 
   afterAll(async () => {

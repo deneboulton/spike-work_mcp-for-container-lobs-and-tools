@@ -32,7 +32,11 @@ asking every connected agent, never registered into `CapabilityRegistry`.
 
 - **Demo-grade:** `DevOpenAgentAuthenticator` accepts every agent; `Fdc3:AuthRequired=false`. The
   bridge binds loopback, but loopback is **not** an authorisation boundary — any local process can
-  reach it. Comment: `dotnet/src/Fdc3.Core/Connection/IAgentAuthenticator.cs`.
+  reach it. Comment: `dotnet/src/Fdc3.Core/Connection/IAgentAuthenticator.cs`. A *browser* page is
+  already refused: `/fdc3` and `/mcp` admit a request carrying an `Origin` only if it is listed
+  (`Fdc3:AllowedOrigins`, `Bridge:McpAllowedOrigins`; both empty by default), while an absent
+  `Origin` (every native client) is admitted. That is scoping, not authentication — a local
+  process can omit the header.
 - **Production:** implement `IAgentAuthenticator` against the spec's JWT scheme (`sub` = signing
   key UUID, `iat` = timestamp) and set `Fdc3:AuthRequired=true`. The seam and the
   `authRequired`/`authenticationFailed` path are complete; only the verifier is missing (and it
@@ -115,12 +119,14 @@ response frame for them, so answering would be the invention.
 
 ### Remote-raise loop protection cannot span a peer agent
 
-- **Demo-grade:** the `route` hop history rides OUR bus message only. FDC3 bridging frames are
-  spec-fixed, so a route cannot be carried across a socket to a peer agent — a cycle that leaves
-  through agent *A*, is re-emitted by *A* as a fresh raise, and returns is bounded by
-  `Fdc3:MaxRemoteHops` only for the hops this bridge can see. The in-process guard
-  (`IRaiseLoopGuard`) catches the immediate app↔agent re-entry, and nothing catches a longer cycle
-  through two cooperating agents.
+- **Demo-grade:** FDC3 bridging frames are spec-fixed, so no hop record can be carried across a
+  socket to a peer agent — and our own bus message carries none either, because only the
+  container's provider sends `fdc3.remote.*` requests, so a route could only ever hold the
+  container itself, which the self-target refusal already covers. A cycle that leaves through
+  agent *A*, is re-emitted by *A* as a fresh raise, and returns is therefore caught only where it
+  re-enters this bridge: the in-process guard (`IRaiseLoopGuard`) catches the immediate app↔agent
+  re-entry, and nothing but the per-agent quotas bounds a longer cycle through two cooperating
+  agents.
 - **Production:** the honest fix is a standards-track one (a bridging-level correlation or hop
   field), not a private extension — a non-spec field on a conformant frame would break every agent
   that validates it. Until then the mitigation is the per-agent quotas
@@ -194,7 +200,7 @@ Every control in the design's limits table is now enforced, and each bounds a di
 | Dispatch capacity | `Fdc3:MaxInFlightRequestsPerAgent` | that request, refused; the agent stays connected |
 | Request rate | `Fdc3:MaxRequestsPerSecondPerAgent` | that request, refused; the allowance returns next second |
 | Time, per peer | `Fdc3:PeerRequestTimeoutMs` / `ForwardRaiseTimeoutMs` | becomes an `errorSource`; the caller is never blocked |
-| Cycle length | `Fdc3:MaxRemoteHops` | the raise, refused |
+| Cycle through the container | self-target refusal, `IRaiseLoopGuard` | the raise, refused |
 
 - **What the two quotas bound, and what they do not.** Both are **per agent session**, admitted at
   the entry to a socket-origin intent request (`IntentRequestRouter.HandleAsync`) and released in a
@@ -264,7 +270,7 @@ per-agent states are reported in `fdc3Agents`; they are not the verdict.
 (host: heartbeat/TTL/sweep, `hubMaxFrameBytes`, `webSocketKeepAliveMs`, OpenFin runtime/realm, and
 `openFinLicenseKeyConfigured` as a **boolean, never the key**), `mcpLimits` (the deadlines, the
 sampling token default, and `maxCompletionValues (spec-fixed)` flagged so nobody tries to tune it),
-and `fdc3Limits` (frame ceiling, queue depth, both quotas, hop count, every timeout, and
+and `fdc3Limits` (frame ceiling, queue depth, both quotas, every timeout, and
 `authRequired` as a posture rather than a credential). Everything here is a bound or a boolean;
 no key material is reported on an unauthenticated endpoint.
 

@@ -601,15 +601,29 @@ CORS. Without a local rule, any page the user visits could complete the connecti
 raise intents across their desk.
 
 Hence `Fdc3:AllowedOrigins`, applied before the upgrade so a refusal is a readable `403` rather
-than an opaque socket close. Two design points carry the decision. **Absence of the `Origin`
+than an opaque socket close. Three design points carry the decision. **Absence of the `Origin`
 header admits unconditionally**, because browsers always send it and native agents never do —
 that asymmetry is what lets an operator scope browser access without a single local desk
-noticing. And precisely because absence admits, **this is scoping, not authentication**: any
+noticing. **A present `Origin` is admitted only if listed, and an empty list admits no browser
+origin**: because absence already protects native agents, the safe default costs them nothing,
+whereas a list that admitted every page until someone configured it would protect nothing on the
+day it matters. And precisely because absence admits, **this is scoping, not authentication**: any
 native process can omit the header. It is deliberately layered *under* the connection protocol
 rather than expressed in it, since bridging defines no notion of an origin and a non-standard
 handshake field would break conformance for every agent that validates our frames. The
 authorisation boundary remains JWT auth. No wildcard syntax is offered: an allowlist that one
 careless `*` can widen to everything is not worth the ergonomics.
+
+**The rule is shared, and `/mcp` takes it too.** `OriginPolicy` lives in `Platform.Core.Admission`
+because both front doors need it and neither may reference the other. The MCP transport requires
+it outright (2026-07-28 `basic/transports/streamable-http.mdx`: "Servers **MUST** validate the
+`Origin` header on all incoming connections to prevent DNS rebinding attacks", and "If the `Origin`
+header is present and invalid, servers **MUST** respond with HTTP 403 Forbidden"), and the SDK does
+not do it, so `McpProtocolSurface` wraps every endpoint `MapMcp` produces (POST, and the GET and
+DELETE of an initialize-handshake session) with the same check against `Bridge:McpAllowedOrigins`
+(empty by default, `403` with body `origin not allowed`). Same threat, same rule, same
+safe-by-default list: the browser the rule exists for is the one that cannot be trusted to be
+absent.
 
 Bridging is `@experimental` — exempt from FDC3's versioning and deprecation policies, with
 breaking changes permitted between versions. Every spec-shaped type and the frame codec
@@ -891,7 +905,20 @@ asks over the platform bus. Not on `platform/kernel/bridge`, though: that link b
 neutral `ControlPlane`, and `Platform.Core` must never learn FDC3 vocabulary. `platform/fdc3/remote`
 is served by `RemoteIntentCoordinator` — the FDC3 sibling of `SamplingCoordinator`, attach-at-start,
 `IgnoreRequest` for anything that is not ours — and both the topic constant and the records live in
-`Fdc3.Core/Protocol`, so the FDC3 dialect stays inside the assembly that owns it.
+`Fdc3.Core/Protocol`, so the FDC3 dialect stays inside the assembly that owns it. The topic is
+answered in every topology and with the bridging surface on or off: the kernel's interop broker
+asks whenever it is installed (an app-direct bridge beside a running kernel window included) and
+waits on its own deadlines, so silence would cost every container discovery that wait, while an
+answer with no agents connected is cheap and correct (empty discovery, `DesktopAgentNotFound` for a
+raise). Who may ask is the rule: a request whose envelope source app id is not
+`Bridge:KernelAppId` is refused `UNAUTHORIZED`. That is a claim, where the
+transport does not attest it: the same trust anchor and the same limit as delegated registration.
+
+**Per item means present-but-invalid, not missing.** The registry refuses per item whatever an item
+carries, a JSON `null` in a required member included, but a registration that OMITS a required
+member fails to bind as a whole before the registry sees it (the C# records mark those members
+`required`). The TypeScript client and the zod schema never omit one, so the edge is only reachable
+by a hand-written peer.
 
 **One fan-out, two origins.** `IntentRequestRouter` keyed every entry point on an `AgentSession` as
 the asker, which is precisely why the container could not be one. The peer machinery moved behind
@@ -908,13 +935,14 @@ is load-bearing; riding an advisory frame would make phase 1 silently loss-prone
 therefore arrive together, and the FDC3 wire is untouched — the peer still sends both messages.
 Recorded in [docs/FDC3-COVERAGE.md](docs/FDC3-COVERAGE.md).
 
-**Loop protection lives on our messages and in bridge state — never on FDC3 frames.** Bridging
+**Loop protection lives in bridge state — never on FDC3 frames.** Bridging
 frame shapes are spec-fixed; a hop counter stamped onto one would break every agent that validates
-them, including our own reference agent. So: a self-target refusal (the mirror of the agent-path
-guard), a bounded `route` on our bus message (`Fdc3:MaxRemoteHops`, with a target already on the
-route refused outright), and `IRaiseLoopGuard` for the cycle a route cannot see — agent *A* raises
+them, including our own reference agent. Nor is there a hop record on our own bus message: only the
+container's provider sends `fdc3.remote.*` requests, so a route could only ever hold the container
+itself, and the self-target refusal already covers that. So: a self-target refusal (the mirror of the agent-path
+guard), and `IRaiseLoopGuard` for the cycle that matters — agent *A* raises
 at container app *X*, and *X*'s handler raises back at *A*. That one crosses a socket that cannot
-carry a route, so the state is bridge-internal: the inbound leg is registered for as long as the
+carry a hop record, so the state is bridge-internal: the inbound leg is registered for as long as the
 container is handling it, and the outbound leg is refused while it overlaps. The key is the *pair*
 (app, agent), not the agent alone, or every unrelated raise at a busy agent would be refused too.
 
@@ -1003,7 +1031,9 @@ So the binding carries `resultChannelId` beside the result type, the registry re
 alone, and `IntentCatalog` reads the arm off the **binding**: the platform mints and returns the
 channel whatever the handler did. A registered `channel<X>` cannot be dishonoured by app code
 because app code is not on that path. What remains uncheckable — that the app actually publishes —
-is named in docs/FDC3-COVERAGE.md rather than papered over.
+is named in docs/FDC3-COVERAGE.md rather than papered over. The same registration also refuses a
+tool whose `resultChannelId` equals a resource's channel id: both publish an absolute
+`channel.listeners` count on that channel, so they would overwrite each other's demand.
 
 **One tool, two protocols, neither degraded.** The handler still runs and still answers, and its
 value is what an MCP `tools/call` of the same tool receives, because MCP has no channel primitive
@@ -1218,8 +1248,13 @@ host's neutral `BridgeWorker` into an `Mcp.Server`-owned hosted service (tasks a
 And `/readyz` no longer names a surface's registries: each surface *contributes* its slice
 (`mcpSessions`, `fdc3Agents`, and its own `limits` object) through `IProtocolSurface`, so the host
 owns only the neutral keys. The seam's ordering obligation — the MCP forwarders must attach before
-the bus starts delivering — is met by registering the surfaces ahead of `BridgeWorker`, since
-hosted services start in registration order.
+the bus starts delivering — is met by registering the surfaces ahead of `BridgeWorker` **and** doing the attach inside
+`McpSurfaceWorker.StartAsync`. Registration order alone is not enough: since .NET 10,
+`BackgroundService.StartAsync` hands the whole of `ExecuteAsync` to `Task.Run` and returns at
+once (.NET 9 ran the synchronous prelude inline), so the host's in-order `StartAsync` calls bind
+only work done inside `StartAsync` itself. An attach written at the top of `ExecuteAsync` is merely
+queued ahead of the bridge worker's own queued body and races it, and an event raised before a
+subscriber attaches is never seen. `StartOrderTests` pins it.
 
 #### Readiness is a verdict, not a listing (Stage 5 batch 4c)
 
@@ -1271,7 +1306,9 @@ Two transports implement the same contract:
   container-mode path.
 - **WebSocket transport (dev mode)** — the bridge hosts a WS hub (`/bus`); clients send
   `bus.subscribe`/`bus.unsubscribe` and the hub routes envelopes by topic. This lets the
-  entire system run and be tested in a plain browser with no OpenFin runtime installed.
+  entire system run and be tested in a plain browser with no OpenFin runtime installed. `/bus` is
+  mapped only when `Bridge:Transport=wshub`: the hub accepts any local WebSocket client and checks
+  no `Origin`, so under `openfin` (404) it would be attack surface with no user.
 
 Transport selection is automatic: if `window.fin` is present, OpenFin; otherwise WS.
 
@@ -1391,7 +1428,13 @@ Resources are backed by interop channels with **listener-count lifecycle**:
 3. Producer output is published as `channel.data`; the bridge caches the latest payload
    and emits MCP `notifications/resources/updated` — down the session, or down the stream.
 4. `resources/read` without a subscription round-trips a `channel.snapshot` request to
-   the app (with timeout + cached fallback).
+   the app (with timeout + cached fallback). A URI no live app serves (`NO_HANDLER` — nobody
+   provides it, or its provider is offline) is the spec's "does not exist" case, and its code is
+   era-dependent, decided in `McpSurfaceMap.ReadFailure`: [MCP 2026-07-28] "If the requested
+   resource does not exist, servers **MUST** return a JSON-RPC error with code `-32602` (Invalid
+   Params). Servers **SHOULD** return `-32603` for internal errors." (`server/resources.mdx`),
+   whereas [MCP 2025-11-25] lists "Resource not found: `-32002`". Every other read failure is
+   `-32603`; the message is `CODE: message` either way.
 
 ### Subscriptions across two revisions: the session push and the listen stream
 
@@ -1507,7 +1550,21 @@ Capabilities leave the surface as deliberately as they join it:
 - **Bounded queues**: outbound publishes buffer (bounded, oldest-dropped) while
   reconnecting; requests fail fast when disconnected.
 - **Structured errors**: one error taxonomy (`TIMEOUT`, `NO_HANDLER`, `VALIDATION_FAILED`,
-  `DISCONNECTED`, `HANDLER_ERROR`, …) mapped consistently to MCP error responses.
+  `DISCONNECTED`, `HANDLER_ERROR`, …) mapped consistently to MCP error responses. A code a peer
+  sends that this side does not know reads as `INTERNAL` with its message kept, on both sides
+  (`fromSerialized` in `errors.ts` and the .NET reader), so a newer peer degrades rather than breaks.
+- **Absent is null**: a reply with no `payload` (a TypeScript handler that returned nothing) and a
+  `task.complete` with no `result` both read as JSON `null` at the bridge
+  (`PlatformJson.NullIfAbsent`), so "returned nothing" is a value, not a decode failure.
+- **The bridge checks per item what the shared zod schema checks**: a `timeoutMs` that is not a
+  positive integer ≤ 120 000, an empty `title`, an icon with an empty `src`, a non-object
+  `outputSchema`, an empty `resultChannelId`, a template completion with neither `variable` nor
+  `topic`, and a JSON `null` in a required member are each refused for that item, never thrown for
+  the registration. It stays deliberately stricter in three places: an absolute resource URI, a
+  template with a `{variable}`, and a non-whitespace description.
+- **Task results settle once**: `InMemoryTaskStore.StoreResult` never overwrites a settled task
+  (Completed, Failed or Cancelled), so the first settlement wins, whichever of a result and a
+  cancel arrives second.
 - **Observability**: structured logging with correlation ids on both sides; bridge
   exposes `/healthz` and `/readyz`; metrics and spans on one `Meter`/`ActivitySource` (below).
 
@@ -1664,8 +1721,8 @@ FDC3 API, which has no place for the field.
 
 Where the trace **does** stop is the FDC3 socket, and the reason is **conformance**: Desktop
 Agent Bridging frames are spec-fixed, and a non-standard field on a conformant frame breaks every
-agent that validates it — the same argument that keeps the remote-raise `route` off the socket
-and on our own bus message (`Fdc3BridgeOptions.MaxRemoteHops`). Trace context cannot cross that
+agent that validates it — the same argument that keeps any loop-protection state off the socket
+and in the bridge's own memory (`IRaiseLoopGuard`). Trace context cannot cross that
 boundary without a standards-track change, so the raise that continued the desk's trace through
 the bridge ends at the peer's door, and the peer's own work is a separate trace
 (`RemoteIntentTests.A_container_origin_raise_joins_the_envelopes_trace_and_puts_nothing_on_the_socket`

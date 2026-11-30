@@ -162,7 +162,8 @@ OpenFin software on the desktop. In container mode, intent calls ride the native
 fabric (watch for "native fdc3" in the router window).
 
 Everything below runs without OpenFin: dev mode swaps the InterApplicationBus for a
-WebSocket hub hosted by the bridge (`ws://localhost:7346/bus`); the protocol, the
+WebSocket hub hosted by the bridge (`ws://localhost:7346/bus`, mapped only with the dev transport
+`Bridge:Transport=wshub`); the protocol, the
 registration flow and the MCP surface are identical.
 
 ### App-direct demo (one command)
@@ -175,7 +176,8 @@ Open http://localhost:5173, then connect an MCP client to `http://localhost:7346
 
 ```bash
 claude mcp add --transport http fx-bridge http://localhost:7346/mcp
-# or: npx @modelcontextprotocol/inspector  (Streamable HTTP)
+# or: npx @modelcontextprotocol/inspector  (Streamable HTTP, through its proxy, which sends no Origin;
+#     the bridge serves no CORS, so a browser page cannot call /mcp directly)
 ```
 
 Things to try — each one is real UI, watch the *Platform Activity* feed:
@@ -337,7 +339,10 @@ cached bridge state:
 3. `resources/read` `fx://orders/ORD-…` (pick one from the completion). The bridge matches
    the concrete URI to the template, routes the read to the desk, and returns *that* order's
    detail from the blotter (`{ orderId, status, pair, side, notional, rate, … }`). Read an
-   id that never existed → a clean `NO_HANDLER`/`HANDLER_ERROR` error, never a hang.
+   id that never existed → a clean `NO_HANDLER`/`HANDLER_ERROR` error, never a hang. A URI no live
+   app serves is a JSON-RPC `-32602` (Invalid Params) to a 2026-07-28 client and `-32002`
+   (Resource not found) to a 2025-11-25 session — the two revisions name "does not exist"
+   differently — and every other read failure is `-32603`.
 
 In MCP Inspector, watch the fx-trader *Platform Activity* feed: each completion and read
 logs an `order … read` line — the frontend app is doing the work. In the kernel topology the
@@ -980,7 +985,7 @@ A healthy bridge answers `200`:
                   "taskApprovalTimeoutMs": 300000, "maxCompletionValues (spec-fixed)": 100 },
   "fdc3Limits": { "maxFrameBytes": 1048576, "outboundQueueDepth": 256,
                   "maxInFlightRequestsPerAgent": 64, "maxRequestsPerSecondPerAgent": 200,
-                  "peerRequestTimeoutMs": 1500, "maxRemoteHops": 4, "authRequired": false }
+                  "peerRequestTimeoutMs": 1500, "authRequired": false }
 }
 ```
 

@@ -83,13 +83,51 @@ public sealed class OriginAdmissionTests
     }
 
     [Fact]
-    public async Task With_no_allowlist_configured_any_browser_origin_connects()
+    public async Task With_no_allowlist_configured_a_browser_origin_is_refused_and_a_native_agent_is_not()
     {
         // The shipped default, asserted so that a future change to it is a deliberate act with a
-        // failing test attached rather than a silent tightening that breaks existing deployments.
+        // failing test attached. Empty admits no browser origin: an allowlist that admits every
+        // page until someone configures it protects nothing on the day it matters.
         using var host = BridgeHost.Create();
 
-        Assert.Null(await TryConnectAsync(host, "https://anything.test"));
+        var failure = await TryConnectAsync(host, "https://anything.test");
+        Assert.NotNull(failure);
+        Assert.Contains("403", failure.Message, StringComparison.Ordinal);
+        Assert.Null(await TryConnectAsync(host, origin: null));
+    }
+
+    /// <summary>
+    /// The MCP transport's own rule, on <c>/mcp</c>: "Servers **MUST** validate the <c>Origin</c>
+    /// header on all incoming connections to prevent DNS rebinding attacks", and "If the <c>Origin</c>
+    /// header is present and invalid, servers **MUST** respond with HTTP 403 Forbidden"
+    /// (spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/transports/streamable-http.mdx).
+    /// The same policy as <c>/fdc3</c>: a native MCP client sends no Origin and is admitted; a
+    /// browser origin must be listed in <c>Bridge:McpAllowedOrigins</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("https://anything.test", null, true)]
+    [InlineData("https://host.example.com", "https://host.example.com", false)]
+    [InlineData("https://other.example.com", "https://host.example.com", true)]
+    public async Task The_mcp_endpoint_refuses_an_unlisted_browser_origin_with_403(string? origin, string? allowed, bool refused)
+    {
+        var settings = McpHarness.Settings();
+        if (allowed is not null) settings["Bridge:McpAllowedOrigins:0"] = allowed;
+        using var host = BridgeHost.Create(settings);
+        using var client = host.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", System.Text.Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        if (origin is not null) request.Headers.Add("Origin", origin);
+
+        using var response = await client.SendAsync(request);
+
+        if (refused) Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        else Assert.NotEqual(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     [Fact]

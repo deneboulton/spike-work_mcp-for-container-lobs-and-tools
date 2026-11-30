@@ -219,6 +219,10 @@ internal sealed class FakeApp : IAsyncDisposable
         return new FakeApp(appId, id, bus);
     }
 
+    /// <summary>A plain request on any topic, as this app; for surfaces with no dedicated helper here.</summary>
+    public Task<JsonElement> RequestAsync(string topic, object payload, TimeSpan timeout, CancellationToken ct = default) =>
+        _bus.RequestAsync(topic, payload, timeout, ct);
+
     /// <summary>
     /// Register capabilities and wait for the bridge's ack.
     ///
