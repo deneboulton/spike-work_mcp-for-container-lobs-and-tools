@@ -3,6 +3,7 @@ using Fdc3.Core.Connection;
 using Fdc3.Core.Intents;
 using Fdc3.Core.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Platform.Core.Bridge;
 using Platform.Core.Protocol;
 using Platform.Core.Registry;
@@ -28,10 +29,13 @@ public sealed class IntentCatalogTests
         public JsonElement Result { get; init; } = JsonDocument.Parse("""{"type":"fdc3.fx.orderStatus","status":"QUOTED"}""").RootElement;
         public PlatformBusException? Throws { get; init; }
         public ResolvedInvocation? LastInvocation { get; private set; }
+        /// <summary>Runs inside the dispatch — stands in for a launch landing (the app registering) mid-call.</summary>
+        public Action? OnDispatch { get; set; }
 
         public Task<JsonElement> DispatchAsync(ResolvedInvocation invocation, IProgress<InvocationProgress>? progress, CancellationToken ct)
         {
             LastInvocation = invocation;
+            OnDispatch?.Invoke();
             return Throws is not null ? Task.FromException<JsonElement>(Throws) : Task.FromResult(Result);
         }
     }
@@ -99,14 +103,15 @@ public sealed class IntentCatalogTests
 
     private static (IntentCatalog Catalog, CapabilityRegistry Registry, LaunchDirectory Launch, FakeDispatcher Dispatcher) Build(
         FakeDispatcher? dispatcher = null,
-        IResultChannelRegistry? resultChannels = null)
+        IResultChannelRegistry? resultChannels = null,
+        TimeProvider? time = null)
     {
         var registry = new CapabilityRegistry(NullLogger<CapabilityRegistry>.Instance);
         var launch = new LaunchDirectory();
         var options = new BridgeOptions();
         var resolver = new ProviderResolver(registry, launch, options);
         var disp = dispatcher ?? new FakeDispatcher();
-        var catalog = new IntentCatalog(resolver, disp, Contexts.Standard, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance, resultChannels);
+        var catalog = new IntentCatalog(resolver, disp, Contexts.Standard, new Fdc3BridgeOptions(), NullLogger<IntentCatalog>.Instance, resultChannels, time);
         return (catalog, registry, launch, disp);
     }
 
@@ -464,6 +469,106 @@ public sealed class IntentCatalogTests
         var result = await accepted.Result;
         Assert.Null(result.Result.Context); // the void arm
         Assert.Null(result.Result.Channel);
+    }
+
+    [Fact]
+    public async Task A_launched_app_that_declares_a_result_channel_answers_with_the_Channel_arm_for_its_real_instance()
+    {
+        // A launch target has no registration when the raise is accepted, so its binding — and
+        // with it any result channel — is unknown until the launch lands. Reading the channel
+        // spec up front therefore silently downgrades a launched app's `channel<X>` to the
+        // handler's plain value. The spec must be read AFTER the dispatch, from the instance the
+        // launch registered, and the channel minted for that instance (not the app id, which no
+        // registry lookup would ever find, so the channel would close at the next change).
+        var channels = new FakeResultChannels();
+        var launching = new FakeDispatcher();
+        var (catalog, registry, launch, _) = Build(launching, channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+        launch.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Intent] }]);
+        launching.OnDispatch = () =>
+            registry.Register(ChannelRegistration("fx-sales", "sales-1", "channel<demo.fx.quote>"), "sess-2");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-sales" }, CancellationToken.None));
+        Assert.Null(accepted.EarlyResolution); // a launch target answers resolution with the result
+        var result = await accepted.Result;
+
+        Assert.Equal("pc-test", result.Result.Channel!.Id);
+        Assert.Null(result.Result.Context);
+        Assert.Equal(("fx-sales", "sales-1", "fx-sales.stream", "demo.fx.quote"), Assert.Single(channels.Minted));
+        Assert.Equal("sales-1", result.Resolution.Source.InstanceId);
+    }
+
+    [Fact]
+    public async Task A_launched_app_that_has_not_registered_yet_is_waited_for_before_its_result_is_shaped()
+    {
+        // The registry can lag the launch: in the container topology the provider forwards a
+        // registration to the bridge without waiting. The catalog waits (bounded) for the launched
+        // instance rather than shaping the result from a binding it cannot see.
+        var channels = new FakeResultChannels();
+        var (catalog, registry, launch, _) = Build(resultChannels: channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+        launch.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Intent] }]);
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-sales" }, CancellationToken.None));
+        await Task.Delay(50);
+        registry.Register(ChannelRegistration("fx-sales", "sales-1", "channel<demo.fx.quote>"), "sess-2");
+        var result = await accepted.Result;
+
+        Assert.Equal("pc-test", result.Result.Channel!.Id);
+        Assert.Equal(("fx-sales", "sales-1", "fx-sales.stream", "demo.fx.quote"), Assert.Single(channels.Minted));
+    }
+
+    [Fact]
+    public async Task A_launched_app_is_found_by_intent_even_under_a_different_tool_name()
+    {
+        // A latent joins a group by the intents its directory entry lists, so the launched app may
+        // register the intent under its own tool name and land in another group. The readback
+        // matches by intent, so it finds the app at once instead of waiting out the bound and
+        // answering without the binding.
+        var channels = new FakeResultChannels();
+        var launching = new FakeDispatcher();
+        var (catalog, registry, launch, _) = Build(launching, channels);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+        launch.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Intent] }]);
+        var sales = ChannelRegistration("fx-sales", "sales-1", "channel<demo.fx.quote>");
+        launching.OnDispatch = () =>
+            registry.Register(sales with { Tools = [sales.Tools[0] with { Name = "quote-sales-order" }] }, "sess-2");
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-sales" }, CancellationToken.None));
+        var result = await accepted.Result;
+
+        Assert.Equal(("fx-sales", "sales-1", "fx-sales.stream", "demo.fx.quote"), Assert.Single(channels.Minted));
+        Assert.Equal("sales-1", result.Resolution.Source.InstanceId);
+    }
+
+    [Fact]
+    public async Task A_launched_app_that_never_registers_is_answered_without_a_channel_after_the_wait()
+    {
+        // The safety property behind the bound: if the launched instance never reaches the
+        // registry, the answer names the app id and is shaped WITHOUT a binding. It must never
+        // mint a channel for an instance id no lookup would find (it would close at the next
+        // registry change and strand its holder).
+        var channels = new FakeResultChannels();
+        var time = new FakeTimeProvider();
+        var (catalog, registry, launch, _) = Build(resultChannels: channels, time: time);
+        registry.Register(ChannelRegistration("fx-trader", "inst-1", "channel<demo.fx.quote>"), "sess-1");
+        launch.Set([new LaunchableApp { AppId = "fx-sales", Title = "FX Sales", Intents = [Intent] }]);
+
+        var accepted = Assert.IsType<RaiseOutcome.Accepted>(
+            await catalog.RaiseAsync(Intent, Context(), new AppIdentifier { AppId = "fx-sales" }, CancellationToken.None));
+        for (var i = 0; i < 200 && !accepted.Result.IsCompleted; i++)
+        {
+            time.Advance(TimeSpan.FromMilliseconds(25));
+            await Task.Delay(1);
+        }
+        var result = await accepted.Result;
+
+        Assert.Empty(channels.Minted);
+        Assert.Null(result.Result.Channel);
+        Assert.Equal("fx-sales", result.Resolution.Source.InstanceId);
     }
 
     [Fact]

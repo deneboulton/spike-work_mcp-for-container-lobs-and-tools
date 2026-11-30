@@ -1143,6 +1143,13 @@ desk's actions. The resource plane already relies on the same mechanism in the o
 (an app mints, the router consumes — proven live), which is why this is built rather than deferred;
 and it fails safe either way, costing an unsubscribed stream rather than wrong data.
 
+A raise that has to **launch** its app learns the app's binding only after the launch lands, so the
+catalog reads the launched provider back after the dispatch, by intent, waiting at most 2 s.
+Deliberate edge: if a second window of the same app registers while that launch is in flight, the
+readback may name that window rather than the one that answered, because the router's reply does
+not carry the answering instance. Both are live instances of the right app, so the channel's
+creator is still alive.
+
 ### What one agent is guaranteed against another (Stage 5 batch 4b)
 
 Bridging is a star with untrusted-ish spokes: loopback is not an authorisation boundary, so any

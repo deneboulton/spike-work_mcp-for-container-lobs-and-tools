@@ -93,8 +93,13 @@ public sealed class IntentCatalog(
     ContextSchemaCatalog contexts,
     Fdc3BridgeOptions options,
     ILogger<IntentCatalog> log,
-    IResultChannelRegistry? resultChannels = null) : IIntentCatalog
+    IResultChannelRegistry? resultChannels = null,
+    TimeProvider? time = null) : IIntentCatalog
 {
+    // The clock the launch readback waits on. Injected so a test can run the full wait in
+    // milliseconds, and monotonic-safe because only elapsed time is ever compared.
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
     /// <summary>
     /// The channel a raise of this binding answers with: the app's hosted bus channel plus the
     /// context type its stream carries. Null for every ordinary binding.
@@ -222,8 +227,10 @@ public sealed class IntentCatalog(
         // Launch target: dispatch first (the kernel launches and raises), THEN read back the
         // instance the app registered, because IntentResolution.source.instanceId MUST be set
         // and the id does not exist until the launch lands. Resolution and result therefore
-        // arrive together for a cold app — honest, and the app had to start anyway.
-        var deferred = DispatchThenResolveAsync(intent, appId, capability, invocation, channel, ct);
+        // arrive together for a cold app — honest, and the app had to start anyway. The result
+        // channel is read back the same way: `channel` here is always null, because a latent app
+        // has no registration and so no binding to declare one.
+        var deferred = DispatchThenResolveAsync(intent, appId, capability, invocation, ct);
         return new RaiseOutcome.Accepted(EarlyResolution: null, deferred);
     }
 
@@ -242,8 +249,19 @@ public sealed class IntentCatalog(
         }
     }
 
+    /// <summary>
+    /// How long a launch-target raise waits, after its dispatch answered, for the launched instance
+    /// to appear in the registry. The router answered only once the app registered with the
+    /// PROVIDER; the bridge's registry hears of it through the provider's forward, which is sent
+    /// without waiting, so it can trail by the length of one bus hop. Two seconds is generous for
+    /// that and short beside the launch the caller has already paid for.
+    /// </summary>
+    internal static readonly TimeSpan LaunchRegistrationWait = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan LaunchRegistrationPoll = TimeSpan.FromMilliseconds(25);
+
     private async Task<RaiseResult> DispatchThenResolveAsync(
-        string intent, string appId, string capability, ResolvedInvocation invocation, ResultChannelSpec? channel, CancellationToken ct)
+        string intent, string appId, string capability, ResolvedInvocation invocation, CancellationToken ct)
     {
         JsonElement result;
         try
@@ -257,22 +275,60 @@ public sealed class IntentCatalog(
             throw new Fdc3IntentException(Fdc3ErrorMap.ForDispatchFailure(ex, afterResolution: false), ex.Message);
         }
 
-        // The app is now running and registered; recover the instance it was given so the
-        // resolution names a real one. Fall back to the appId only if the registry has not yet
-        // caught up (a best-effort id beats an empty one the schema forbids).
-        var liveInstance = resolver.Groups()
-            .FirstOrDefault(g => g.Name == capability)?.Providers
-            .FirstOrDefault(p => p.App.AppId == appId)?.App.InstanceId;
-        if (liveInstance is null)
+        // The app is now running and registered. Read back the provider it became, because two
+        // things that shape the answer exist only now: the instance id the resolution must name,
+        // and the binding that says whether the result is a CHANNEL. Reading the channel spec
+        // before the launch (as the live path can) would silently answer a launched app's
+        // `channel<X>` with its handler's plain value instead of the stream it declared.
+        var provider = await LaunchedProviderAsync(intent, appId, ct).ConfigureAwait(false);
+        if (provider is null)
         {
-            log.LogWarning("fdc3 raise of '{Intent}' launched '{App}' but no live instance was found to name in the resolution", intent, appId);
+            // The registry never caught up within the wait. Name the app id as the instance (a
+            // best-effort id beats an empty one the schema forbids) and shape the result without
+            // a binding. A channel cannot be minted honestly here: its creator would be an
+            // instance id no registry lookup finds, so it would close at the next change.
+            log.LogWarning("fdc3 raise of '{Intent}' launched '{App}' but no live instance registered within {Wait}; answering without its binding", intent, appId, LaunchRegistrationWait);
+            var fallback = new IntentResolution
+            {
+                Intent = intent,
+                Source = new AppIdentifier { AppId = appId, InstanceId = appId, DesktopAgent = options.ContainerAgentName },
+            };
+            return new RaiseResult(fallback, ToIntentResult(result, appId, appId, channel: null));
         }
+
+        var instanceId = provider.App.InstanceId;
         var resolution = new IntentResolution
         {
             Intent = intent,
-            Source = new AppIdentifier { AppId = appId, InstanceId = liveInstance ?? appId, DesktopAgent = options.ContainerAgentName },
+            Source = new AppIdentifier { AppId = appId, InstanceId = instanceId, DesktopAgent = options.ContainerAgentName },
         };
-        return new RaiseResult(resolution, ToIntentResult(result, appId, liveInstance ?? appId, channel));
+        return new RaiseResult(resolution, ToIntentResult(result, appId, instanceId, ChannelSpecOf(provider.Tool.Binding)));
+    }
+
+    /// <summary>
+    /// The launched app's provider of <paramref name="intent"/>, waiting up to
+    /// <see cref="LaunchRegistrationWait"/> for the registry to catch up. It is matched by INTENT
+    /// across every group that declares it, not by the tool name the raise resolved through: a
+    /// latent joins a group by the intents its directory entry lists, so the app may register the
+    /// intent under a different tool name and land in another group. Looking only in the resolved
+    /// group would then miss it every time and always pay the full wait.
+    ///
+    /// <para>It polls a cheap in-memory read rather than subscribing to registry changes, because
+    /// the catalog is given the resolver seam, not the registry, and a few 25 ms reads on a path
+    /// that has just paid for a window launch cost nothing worth widening that seam for.</para>
+    /// </summary>
+    private async Task<LiveProvider?> LaunchedProviderAsync(string intent, string appId, CancellationToken ct)
+    {
+        var started = _time.GetTimestamp();
+        while (true)
+        {
+            var provider = IntentGroups(intent)
+                .SelectMany(g => g.Providers)
+                .FirstOrDefault(p => p.App.AppId == appId &&
+                    string.Equals(p.Tool.Binding.Intent, intent, StringComparison.Ordinal));
+            if (provider is not null || _time.GetElapsedTime(started) >= LaunchRegistrationWait) return provider;
+            await Task.Delay(LaunchRegistrationPoll, _time, ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -321,13 +377,13 @@ public sealed class IntentCatalog(
     /// <see cref="AppsOf"/> reads <c>resultType</c> per provider: a merged capability group is
     /// several apps' claims, and one desk streaming does not make another one stream.
     /// </summary>
-    private ResultChannelSpec? ChannelSpecFor(ProviderGroup capability, string appId)
-    {
-        var binding = capability.Providers.FirstOrDefault(p => p.App.AppId == appId)?.Tool.Binding;
-        return binding?.ResultChannelId is { } busChannelId
+    private ResultChannelSpec? ChannelSpecFor(ProviderGroup capability, string appId) =>
+        ChannelSpecOf(capability.Providers.FirstOrDefault(p => p.App.AppId == appId)?.Tool.Binding);
+
+    private static ResultChannelSpec? ChannelSpecOf(ToolBinding? binding) =>
+        binding?.ResultChannelId is { } busChannelId
             ? new ResultChannelSpec(busChannelId, ResultTypes.ContextTypeOf(binding.ResultType))
             : null;
-    }
 
     // --- projection helpers --------------------------------------------------
 

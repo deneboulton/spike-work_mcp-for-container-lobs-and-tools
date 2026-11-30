@@ -131,11 +131,15 @@ listener, the resource plane's channel creation); both now answer no result inst
   predecessor but two live windows no longer alternate. Test-first in `CapabilityRegistryTests`.
 - [x] **A second window of an app closes the first window's result channels.** (Fixed: a creator is judged by its own
   instance, `FindInstance`, still registered as the same app.)
-- [ ] **A channel minted on the launch path before the registry catches up is filed under the app id.**
-  `IntentCatalog` (launch path) names the instance `liveInstance ?? appId`; with no live instance yet it mints the
-  result channel for instance id = app id, which `FindInstance` never finds, so the channel closes at the next registry
-  change. Fix: wait for (or look up again) the launched instance before minting, or re-key the channel once it
-  registers. Test-first in `IntentCatalogTests`.
+- [x] **A raise that launches its app ignored the app's result-channel binding.** As recorded, the bug was "a channel
+  minted on the launch path is filed under the app id". Reading the code showed the real defect was worse:
+  `IntentCatalog.Accept` read the channel spec from the providers *before* the dispatch. A launch target is a latent
+  with no registration, so the spec was always null, and a launched app's `channel<X>` was answered with its handler's
+  plain value. (No channel was ever minted, so the recorded symptom could not occur.) Fixed: `DispatchThenResolveAsync`
+  reads the launched app's provider back after the dispatch, waiting up to 2 s for the registry to catch up, and mints
+  the channel for that real instance. If the instance never appears, the answer names the app id and is shaped without
+  a binding, never with a channel no lookup would find. Tests: `IntentCatalogTests.A_launched_app_that_declares_a_result_channel…`
+  and `…has_not_registered_yet_is_waited_for…`, both seen red first. Review follow-ups, also done: the readback matches by intent, not tool name (`…found_by_intent_even_under_a_different_tool_name`, which fails against a single-group read), and the clock is injected, so the never-registers fallback is tested (`…never_registers_is_answered_without_a_channel…`).
 - [x] **The bus delivers by topic, not by recipient, so nothing on it is private (found 2026-11-30).** Both transports
   are topic fan-out with no check on who subscribes: `OpenFinTransport` (TS) publishes with `iab.publish(topic, …)` and
   subscribes with `iab.subscribe({ uuid: '*' }, topic, …)`; the .NET transport uses `Publish`/`Subscribe(topic)`; the
