@@ -199,15 +199,25 @@ export class KernelRegistry {
    * Every named intent some live instance handles for `contextType`, with its handlers — the
    * context-first shape of the query above, and the container's own half of
    * `fdc3.findIntentsByContext`.
+   *
+   * `resultType` narrows per app with exactly {@link liveHandlersOf}'s rule (`resultTypeMatches`:
+   * exact or a bare `channel` widening, and an app that declared none is excluded from a
+   * result-typed query). `findIntentsByContext` is the context-first form of the same question —
+   * *"Find all the available intents for a particular context, and optionally a desired result
+   * context type"* (`spec/fdc3/v2.2.3/website/docs/api/ref/DesktopAgent.md`) — so its answer about
+   * a desk must not differ from `findIntent`'s. An intent whose every candidate is filtered out is not listed at all,
+   * because an `AppIntent` with no apps would advertise an intent nobody can be raised for.
    */
   liveIntentsForContextType(
     contextType?: string,
+    resultType?: string,
   ): Array<{ intent: string; apps: Array<{ appId: string; instanceId: string; title?: string; resultType?: string }> }> {
     const byIntent = new Map<string, Array<{ appId: string; instanceId: string; title?: string; resultType?: string }>>();
     for (const reg of this.all()) {
       for (const tool of reg.tools) {
         if (tool.binding.type !== 'intent' || !tool.binding.intent) continue;
         if (contextType !== undefined && tool.binding.contextType !== contextType) continue;
+        if (!resultTypeMatches(tool.binding.resultType, resultType)) continue;
         const apps = byIntent.get(tool.binding.intent) ?? [];
         // One app may register several tools on one intent; it is still one candidate.
         if (!apps.some((a) => a.instanceId === reg.instanceId)) {

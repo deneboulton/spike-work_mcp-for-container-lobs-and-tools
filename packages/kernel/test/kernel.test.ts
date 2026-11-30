@@ -152,6 +152,96 @@ describe('KernelControlPlane', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
   });
 
+  /**
+   * Per-item acceptance, the bridge's rule (`CapabilityRegistry`) applied one hop earlier. One bad
+   * tool must cost the app that tool, not its whole surface — and a whole-message refusal is worse
+   * than it looks, because the client's sync loop re-sends the same bad set forever.
+   */
+  it('refuses one malformed tool alone, acks it per item and forwards only the good ones', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    const good = registrationOf('fx-trader', 'trader-1');
+    const registration = {
+      ...good,
+      tools: [
+        ...good.tools,
+        // No description and no binding: fails ToolDefinitionSchema.
+        { name: 'broken-tool', inputSchema: { type: 'object' } },
+        // Not even a name to report it under.
+        { description: 'nameless' },
+      ],
+      resources: [
+        { uri: 'fx://blotter', name: 'Blotter', mimeType: 'application/json', binding: { type: 'channel', channelId: 'blotter' } },
+        { name: 'no uri at all', binding: { type: 'channel', channelId: 'x' } },
+      ],
+    };
+
+    const ack = await app.request<RegistrationAck>(Topics.control, { type: 'capabilities.register', registration });
+
+    expect(ack.accepted).toBe(false);
+    expect(ack.tools[0]).toEqual({ name: 'create-fx-order', accepted: true });
+    expect(ack.tools[1]).toMatchObject({ name: 'broken-tool', accepted: false, error: expect.any(String) });
+    expect(ack.tools[2]).toMatchObject({ name: '(unnamed)', accepted: false });
+    expect(ack.resources[0]).toEqual({ name: 'fx://blotter', accepted: true });
+    expect(ack.resources[1]).toMatchObject({ name: '(no uri)', accepted: false, error: expect.any(String) });
+
+    await wait(50);
+    expect(bridge.forwarded).toHaveLength(1);
+    expect(bridge.forwarded[0]!.registration.tools.map((t) => t.name)).toEqual(['create-fx-order']);
+    expect(bridge.forwarded[0]!.registration.resources.map((r) => r.uri)).toEqual(['fx://blotter']);
+  });
+
+  it('drops a malformed template or view without an ack row, clearing only `accepted`', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    const registration = {
+      ...registrationOf('fx-trader', 'trader-1'),
+      resourceTemplates: [
+        { uriTemplate: 'fx://orders/{orderId}', name: 'FX order', mimeType: 'application/json', readTopic: 'platform/templates/fx-trader/orders/read' },
+        { uriTemplate: 'fx://broken/{id}' },
+      ],
+      views: [{ name: 'ticket', readTopic: 'platform/views/fx-trader/ticket/read' }, { title: 'nameless view' }],
+    };
+
+    const ack = await app.request<RegistrationAck>(Topics.control, { type: 'capabilities.register', registration });
+
+    expect(ack.accepted).toBe(false);
+    expect(ack.tools).toEqual([{ name: 'create-fx-order', accepted: true }]);
+    expect(ack.resources).toEqual([]);
+    await wait(50);
+    expect(bridge.forwarded[0]!.registration.resourceTemplates?.map((t) => t.name)).toEqual(['FX order']);
+    expect(bridge.forwarded[0]!.registration.views?.map((v) => v.name)).toEqual(['ticket']);
+  });
+
+  it('still refuses the whole message when the registration header is malformed', async () => {
+    const { hub, bridge } = await harness();
+    const app = bus(hub, 'fx-trader', 'trader-1');
+    await app.start();
+    cleanups.push(() => app.close());
+
+    // `tools` not an array: there is no item list to judge per item, so nothing can be acked.
+    await expect(
+      app.request(Topics.control, {
+        type: 'capabilities.register',
+        registration: { ...registrationOf('fx-trader', 'trader-1'), tools: { name: 'not-a-list' } },
+      }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' });
+    await expect(
+      app.request(Topics.control, {
+        type: 'capabilities.register',
+        registration: { ...registrationOf('fx-trader', 'trader-1'), appId: '' },
+      }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' });
+    await wait(50);
+    expect(bridge.forwarded).toHaveLength(0);
+  });
+
   it('relays known heartbeats to the bridge and answers unknown ones with a resync', async () => {
     const { hub, bridge } = await harness();
     const app = bus(hub, 'fx-trader', 'trader-1');
@@ -888,11 +978,71 @@ describe('router native FDC3 delivery', () => {
     // The result came back from the native resolution, not a bus handler.
     expect(result).toEqual({ status: 'QUOTED', rate: 1.234 });
     expect(native.raises).toHaveLength(1);
-    // Targeted by appId only, and the FDC3 context type was stamped onto the tool arguments.
+    // Targeted by appId only; the FDC3 context type was stamped onto the tool arguments, and so was
+    // the raise's absolute deadline, which the app's native listener strips before the handler.
     expect(native.raises[0]).toEqual({
       intent: 'CreateFxOrder',
-      context: { pair: 'EURUSD', side: 'BUY', notional: 1_000_000, type: 'demo.fx.order' },
+      context: {
+        pair: 'EURUSD',
+        side: 'BUY',
+        notional: 1_000_000,
+        type: 'demo.fx.order',
+        'platform.deadline': expect.any(Number),
+      },
       target: { appId: 'fx-sales' },
+    });
+  });
+
+  it('stamps the invocation absolute deadline on the context of a native raise', async () => {
+    const native = new FakeNativeFdc3();
+    const { satellite } = await harness(native);
+    const before = Date.now();
+    await satellite.request(KernelTopics.kernelIngress, {
+      type: 'kernel.ingress',
+      invocation: {
+        type: 'intent',
+        intent: 'CreateFxOrder',
+        contextType: 'demo.fx.order',
+        payload: { pair: 'EURUSD' },
+        target: { appId: 'fx-sales' },
+        timeoutMs: 900,
+      },
+    });
+    const deadline = native.raises[0]!.context['platform.deadline'] as number;
+    // The router's own deadline: inside the caller's budget (the kernel and router each take a
+    // hop margin off it), and in the future when the raise was made.
+    expect(deadline).toBeGreaterThan(before);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 900);
+  });
+
+  it('turns the fault arm into the handler PlatformError, code and message intact', async () => {
+    const native = new FakeNativeFdc3();
+    const { satellite } = await harness(native);
+    const invocation = {
+      type: 'intent',
+      intent: 'CreateFxOrder',
+      contextType: 'demo.fx.order',
+      payload: { pair: 'EURUSD' },
+      target: { appId: 'fx-sales' },
+      timeoutMs: 900,
+    };
+
+    native.result = { type: 'platform.nativeResult', fault: { code: 'HANDLER_ERROR', message: 'desk closed', retryable: false } };
+    await expect(satellite.request(KernelTopics.kernelIngress, { type: 'kernel.ingress', invocation })).rejects.toMatchObject({
+      code: ErrorCodes.HandlerError,
+      message: 'desk closed',
+    });
+
+    native.result = { type: 'platform.nativeResult', fault: { code: 'VALIDATION_FAILED', message: 'invalid input for tool x' } };
+    await expect(satellite.request(KernelTopics.kernelIngress, { type: 'kernel.ingress', invocation })).rejects.toMatchObject({
+      code: ErrorCodes.ValidationFailed,
+      message: 'invalid input for tool x',
+    });
+
+    // And the value arm still unwraps to the bare handler result.
+    native.result = { type: 'platform.nativeResult', value: { status: 'FILLED' } };
+    await expect(satellite.request(KernelTopics.kernelIngress, { type: 'kernel.ingress', invocation })).resolves.toEqual({
+      status: 'FILLED',
     });
   });
 

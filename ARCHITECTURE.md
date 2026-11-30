@@ -191,7 +191,16 @@ recorded with the why). Nothing here is a bug.
   drops them (`getResult()` → NoResultReturned), so the app-side native listener wraps
   every handler result in a `platform.nativeResult` envelope and the router unwraps at
   the raise seam — apps and the bridge never see it, and the bus plane carries none of
-  it. Live-run observation: OpenFin's
+  it. The envelope has a second arm, `{ type, fault: SerializedError }`, and the native
+  listener never throws: a thrown handler reaches the raiser's `getResult()` only as the
+  bare literal `IntentHandlerRejected` and makes the runtime's broker mark that listener
+  not ready, so every fault (validation included) is returned and the router re-throws it
+  with its own code and message. The member is `fault` because the runtime's `getResult()`
+  rejects any result with a truthy `error` member before it reads `type`. The runtime also
+  cannot cancel a raise (`setIntentTarget` targets by window name, never rejects, and parks
+  an intent until a listener registers), so the router stamps its deadline on the context
+  as `platform.deadline` and the listener refuses a late delivery with `TIMEOUT` without
+  running the handler. Live-run observation: OpenFin's
   FDC3 2.0 implementation delivers no `metadata.source.appId` to the intent listener, so
   a native call's `meta.raisedBy` is the honest fallback `'native'` rather than the
   raiser's identity. 4C's attestation work did NOT deliver per-edge raiser attribution and was

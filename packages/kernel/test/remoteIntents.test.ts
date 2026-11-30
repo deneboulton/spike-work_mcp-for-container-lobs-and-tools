@@ -2,6 +2,7 @@ import {
   RemoteIntentMessageTypes,
   type Fdc3Context,
   type RemoteChannelEventRequest,
+  type RemoteFindIntentsByContext,
   type RemoteRaiseIntent,
 } from '@platform/interop';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -76,13 +77,97 @@ describe('kernel broker: FDC3 discovery merges the container and the bridge', ()
     });
     const broker = await factory(FakeInteropBroker);
 
+    // The payload exactly as the FDC3 2.0 client in the OpenFin 44 runtime builds it:
+    // `findIntent(e,t,n)` → `getInfoForIntent({ name: e, context: t, metadata: { resultType: n } })`.
     const answer = await broker.handleInfoForIntent(
-      { name: 'ViewChart', context: { type: 'fdc3.instrument' }, resultType: 'fdc3.chart' },
+      { name: 'ViewChart', context: { type: 'fdc3.instrument' }, metadata: { resultType: 'fdc3.chart' } },
       { uuid: 'fx-trader', name: 'fx-trader' },
     );
 
     expect(asked).toEqual(['fdc3.chart']);
     expect(answer.apps.map((a: { appId: string }) => a.appId)).toEqual(['fx-trader', 'blotter']);
+  });
+
+  it('reads no result type from a findIntent that passed none (metadata.resultType undefined)', async () => {
+    // The runtime always sends the `metadata` member, with `resultType: undefined` when the caller
+    // gave none — so "metadata present" must not be read as "result-typed".
+    const asked: Array<string | undefined> = [];
+    let remoteResultType: string | undefined = 'unset';
+    const factory = createKernelInteropOverride({
+      localAppsForIntent: (_intent, _contextType, resultType) => {
+        asked.push(resultType);
+        return [];
+      },
+      findRemoteIntent: async (request) => {
+        remoteResultType = request.resultType;
+        return { appIntent: { intent: { name: request.intent }, apps: [] } };
+      },
+    });
+    const broker = await factory(FakeInteropBroker);
+
+    await broker.handleInfoForIntent(
+      { name: 'ViewChart', context: { type: 'fdc3.instrument' }, metadata: { resultType: undefined } },
+      { uuid: 'fx-trader', name: 'fx-trader' },
+    );
+
+    expect(asked).toEqual([undefined]);
+    expect(remoteResultType).toBeUndefined();
+  });
+
+  /**
+   * `findIntentsByContext(context, resultType)` in the OpenFin 44 runtime's FDC3 2.0 client:
+   * `const n = t ? { context: e, metadata: { resultType: t } } : e` — the context alone without a
+   * result type, a wrapper around it with one. Both shapes arrive at the same broker method.
+   */
+  it('unwraps the result-typed findIntentsByContext wrapper and filters both halves on it', async () => {
+    const localAsked: Array<[string | undefined, string | undefined]> = [];
+    let remoteRequest: RemoteFindIntentsByContext | undefined;
+    const factory = createKernelInteropOverride({
+      localIntentsForContext: (contextType, resultType) => {
+        localAsked.push([contextType, resultType]);
+        return [{ intent: { name: 'CreateFxOrder' }, apps: [{ appId: 'fx-trader', instanceId: 'local-1' }] }];
+      },
+      findRemoteIntentsByContext: async (request) => {
+        remoteRequest = request;
+        return { appIntents: [] };
+      },
+    });
+    const broker = await factory(FakeInteropBroker);
+
+    const context = { type: 'demo.fx.order', pair: 'EURUSD' };
+    const answer = await broker.handleInfoForIntentsByContext(
+      { context, metadata: { resultType: 'demo.fx.orderAck' } },
+      { uuid: 'fx-sales', name: 'fx-sales' },
+    );
+
+    expect(localAsked).toEqual([['demo.fx.order', 'demo.fx.orderAck']]);
+    // The bridge is sent the REAL context, not the wrapper, and the result type beside it.
+    expect(remoteRequest?.context).toEqual(context);
+    expect(remoteRequest?.resultType).toBe('demo.fx.orderAck');
+    expect(answer.map((a: { intent: { name: string } }) => a.intent.name)).toEqual(['CreateFxOrder']);
+  });
+
+  it('takes a bare context to findIntentsByContext as unfiltered by result type', async () => {
+    const localAsked: Array<[string | undefined, string | undefined]> = [];
+    let remoteRequest: RemoteFindIntentsByContext | undefined;
+    const factory = createKernelInteropOverride({
+      localIntentsForContext: (contextType, resultType) => {
+        localAsked.push([contextType, resultType]);
+        return [];
+      },
+      findRemoteIntentsByContext: async (request) => {
+        remoteRequest = request;
+        return { appIntents: [] };
+      },
+    });
+    const broker = await factory(FakeInteropBroker);
+
+    const context = { type: 'demo.fx.order', pair: 'EURUSD' };
+    await broker.handleInfoForIntentsByContext(context, { uuid: 'fx-sales', name: 'fx-sales' });
+
+    expect(localAsked).toEqual([['demo.fx.order', undefined]]);
+    expect(remoteRequest?.context).toEqual(context);
+    expect(remoteRequest).not.toHaveProperty('resultType');
   });
 
   it('still answers with container apps when the bridge link is down', async () => {
@@ -418,7 +503,7 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
     expect(handler(stampedContext(broker, 0))).toEqual(chartResult('first'));
   });
 
-  it('answers a delivery that correlates to nothing with a rejection, not a silent void result', async () => {
+  it('answers a delivery that correlates to nothing with no result, and never throws into the runtime', async () => {
     const container = installFakeContainer();
     const broker = await remoteBroker([chartResult('shown')]);
     await raise(broker, { type: 'fdc3.instrument' });
@@ -426,9 +511,11 @@ describe('kernel broker: the proxy listener that settles a remote getResult()', 
 
     handler(stampedContext(broker));
     // A result is claimed exactly once; a repeat (or anything else targeted at the kernel) has no
-    // answer waiting, and a listener that returned nothing would look like a legitimate void.
-    expect(() => handler(stampedContext(broker))).toThrow(/no remote answer is waiting/);
-    expect(() => handler({ type: 'fdc3.instrument' })).toThrow(/no remote answer is waiting/);
+    // answer waiting. Throwing would be the more honest word, but in the runtime a listener that
+    // throws is marked NOT READY and this proxy listener never re-registers, so one stray delivery
+    // would park every later remote raise of the intent. No result is the lesser cost.
+    expect(handler(stampedContext(broker))).toBeUndefined();
+    expect(handler({ type: 'fdc3.instrument' })).toBeUndefined();
   });
 
   it('never targets the proxy when the remote raise failed', async () => {
@@ -759,5 +846,20 @@ describe('kernel registry: the container half of FDC3 discovery', () => {
     // Absent, not empty-string: the FDC3 field is nullable so an agent that does not know says
     // nothing, and `AppMetadata` must not carry an invented value.
     expect(apps.find((a) => a.appId === 'fx-sales')).not.toHaveProperty('resultType');
+  });
+
+  it('narrows the context-first answer by result type with the same rule as liveHandlersOf', () => {
+    const registry = new KernelRegistry();
+    registry.register(registration('fx-trader', 'i-1', 'CreateFxOrder', 'demo.fx.order', 'demo.fx.orderAck') as never);
+    registry.register(registration('fx-sales', 'i-2', 'CreateFxOrder', 'demo.fx.order') as never);
+    registry.register(registration('fx-sales', 'i-3', 'ViewChart', 'demo.fx.order') as never);
+
+    const typed = registry.liveIntentsForContextType('demo.fx.order', 'demo.fx.orderAck');
+    // Only the declaring desk survives, and an intent left with no candidate is not listed at all.
+    expect(typed).toEqual([
+      { intent: 'CreateFxOrder', apps: [expect.objectContaining({ appId: 'fx-trader', resultType: 'demo.fx.orderAck' })] },
+    ]);
+    // Unnarrowed is unchanged.
+    expect(registry.liveIntentsForContextType('demo.fx.order').map((e) => e.intent)).toEqual(['CreateFxOrder', 'ViewChart']);
   });
 });

@@ -4,8 +4,11 @@ import {
   KernelQueryHandlersSchema,
   KernelTopics,
   PlatformError,
-  RegisterCapabilitiesSchema,
+  ResourceDefinitionSchema,
+  ResourceTemplateDefinitionSchema,
+  ToolDefinitionSchema,
   TraceAttributes,
+  ViewDefinitionSchema,
   annotateSpan,
   SamplingCreateMessageSchema,
   Topics,
@@ -31,6 +34,64 @@ import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatche
 import { KernelRegistry, type LiveInstance } from './registry.js';
 
 const ControlPayloadSchema = z.looseObject({ type: z.string() });
+
+/**
+ * The part of a `capabilities.register` that is judged as ONE thing: the message type, who is
+ * registering, and that each item list is a list. Everything the kernel needs to bind and route
+ * the registration lives here, so a fault in it leaves nothing to accept and refuses the whole
+ * message. The items themselves are `unknown` at this stage on purpose — each is judged on its
+ * own by {@link admitItems}, which is what keeps one bad tool from costing an app its surface.
+ */
+export const RegistrationHeaderSchema = z.object({
+  type: z.literal('capabilities.register'),
+  registration: z.object({
+    appId: z.string().min(1),
+    instanceId: z.string().min(1),
+    appTitle: z.string().optional(),
+    tools: z.array(z.unknown()),
+    resources: z.array(z.unknown()),
+    resourceTemplates: z.array(z.unknown()).optional(),
+    views: z.array(z.unknown()).optional(),
+  }),
+});
+
+/** One row of a registration ack. */
+type RegistrationItemResult = RegistrationAck['tools'][number];
+
+/** The ack row's name for an item that does not say what it is called — the bridge's spellings. */
+const UNNAMED_TOOL = '(unnamed)';
+const UNNAMED_RESOURCE = '(no uri)';
+
+/** One item list after per-item judgement: what parsed, and the ack rows (if the list has any). */
+interface Admitted<T> {
+  items: T[];
+  results: RegistrationItemResult[];
+  allAccepted: boolean;
+}
+
+/**
+ * Judge every item of one list with its own schema. A refused item becomes an ack row carrying
+ * the first zod issue's message, named by whatever string the item offers under `nameKey` (or the
+ * bridge's fallback), and is left out of `items` — so only what parsed is stored and forwarded.
+ */
+function admitItems<T>(list: readonly unknown[], schema: z.ZodType<T>, nameKey: string, fallbackName: string): Admitted<T> {
+  const items: T[] = [];
+  const results: RegistrationItemResult[] = [];
+  let allAccepted = true;
+  for (const raw of list) {
+    const claimed = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)[nameKey] : undefined;
+    const name = typeof claimed === 'string' ? claimed : fallbackName;
+    const parsed = schema.safeParse(raw);
+    if (parsed.success) {
+      items.push(parsed.data);
+      results.push({ name, accepted: true });
+    } else {
+      allAccepted = false;
+      results.push({ name, accepted: false, error: parsed.error.issues[0]?.message ?? 'invalid' });
+    }
+  }
+  return { items, results, allAccepted };
+}
 
 /**
  * Container uuids trusted to host OTHER apps' windows.
@@ -255,14 +316,52 @@ export class KernelControlPlane {
 
   // ---------------------------------------------------------------- app-facing
 
+  /**
+   * Accept a registration item by item — the same granularity the bridge's `CapabilityRegistry`
+   * uses, applied one hop earlier because the kernel is what answers the app in this topology.
+   *
+   * Two levels, and the line between them is "is there anything left to accept?". The header
+   * (type, appId, instanceId, appTitle, and each item list being a list) is what the kernel binds,
+   * attests and routes on; a fault there refuses the whole message with `PROTOCOL_ERROR`. Each
+   * tool, resource, template and view is then judged on its own: a refused one is dropped, and
+   * only what parsed is stored and forwarded. The alternative — one schema over the whole
+   * payload — cost an app its entire surface for one bad tool, and worse, never converged: the
+   * client's sync loop re-sends its full set until acked, so a whole-message refusal becomes a
+   * retry storm of the same bad set.
+   *
+   * The ack mirrors the bridge's shape exactly: tools and resources each get a row (refused ones
+   * with `accepted: false` and the first zod issue's message), templates and views get none and
+   * only clear the top-level `accepted`, because `RegistrationAck` carries no list for them.
+   */
   private handleControlRequest(payload: unknown, env: Envelope): RegistrationAck {
-    const parsed = RegisterCapabilitiesSchema.safeParse(payload);
-    if (!parsed.success) {
+    const header = RegistrationHeaderSchema.safeParse(payload);
+    if (!header.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed capabilities.register payload', {
-        details: { issues: parsed.error.issues.slice(0, 3).map((i) => i.message) },
+        details: { issues: header.error.issues.slice(0, 3).map((i) => i.message) },
       });
     }
-    const registration = parsed.data.registration;
+    const claimed = header.data.registration;
+    const tools = admitItems(claimed.tools, ToolDefinitionSchema, 'name', UNNAMED_TOOL);
+    const resources = admitItems(claimed.resources, ResourceDefinitionSchema, 'uri', UNNAMED_RESOURCE);
+    const templates =
+      claimed.resourceTemplates !== undefined
+        ? admitItems(claimed.resourceTemplates, ResourceTemplateDefinitionSchema, 'name', '')
+        : undefined;
+    const views = claimed.views !== undefined ? admitItems(claimed.views, ViewDefinitionSchema, 'name', '') : undefined;
+    // The registration the kernel stores and forwards holds only what parsed. Optional lists keep
+    // their absence (a registration that sent none still sends none), so a clean registration is
+    // forwarded byte-for-byte as it arrived.
+    const registration: CapabilityRegistration = {
+      appId: claimed.appId,
+      instanceId: claimed.instanceId,
+      ...(claimed.appTitle !== undefined ? { appTitle: claimed.appTitle } : {}),
+      tools: tools.items,
+      resources: resources.items,
+      ...(templates ? { resourceTemplates: templates.items } : {}),
+      ...(views ? { views: views.items } : {}),
+    };
+    const allAccepted =
+      tools.allAccepted && resources.allAccepted && (templates?.allAccepted ?? true) && (views?.allAccepted ?? true);
 
     // Two gates, and the difference between them is the point. First: the same anti-spoof rule
     // the bridge applied in app-direct mode — an app may only register itself, and delegation
@@ -310,6 +409,7 @@ export class KernelControlPlane {
     this.activity(
       'register',
       `${registration.appId} registered ${registration.tools.length} tool(s), ${registration.resources.length} resource(s)` +
+        (allAccepted ? '' : ' — some items refused') +
         (env.attested ? ` [container ${env.attested.uuid}/${env.attested.name}]` : ''),
     );
 
@@ -318,10 +418,10 @@ export class KernelControlPlane {
     void this.forwardRegistration(registration);
 
     return {
-      accepted: true,
+      accepted: allAccepted,
       bridgeSessionId: this.sessionId,
-      tools: registration.tools.map((t) => ({ name: t.name, accepted: true })),
-      resources: registration.resources.map((r) => ({ name: r.uri, accepted: true })),
+      tools: tools.results,
+      resources: resources.results,
     };
   }
 

@@ -11,6 +11,7 @@ import {
   TypedEmitter,
   createLogger,
   sleep,
+  NATIVE_DEADLINE_MEMBER,
   unwrapNativeResult,
   withTimeout,
   type AppRegistryEntry,
@@ -310,10 +311,17 @@ export class InteropRouterCore {
     // the app's real intent listener. The bus never carries this call's data — only its
     // control/registration rode the bus. Targeting is by appId only (our manifests set
     // uuid === appId); the invocation's instanceId has no native mapping in this batch.
+    //
+    // The native context also carries this invocation's absolute deadline as the reserved member
+    // `platform.deadline` (see NATIVE_DEADLINE_MEMBER). The runtime cannot cancel a raise: with no
+    // ready listener it parks the intent and delivers it whenever the listener registers, possibly
+    // long after the TIMEOUT below was answered. The app's native listener compares the stamp with
+    // its clock and refuses a late delivery without running the handler, and strips the member
+    // either way, so app code receives exactly the context it would on the bus plane.
     if (this.native) {
       this.activity('raise', `${invocation.intent} → ${target.appId} (native fdc3)`);
       progress.report(`raising ${invocation.intent} → ${target.appId} (native)`);
-      return this.raiseNative(invocation.intent, context, target.appId, deadline);
+      return this.raiseNative(invocation.intent, { ...context, [NATIVE_DEADLINE_MEMBER]: deadline }, target.appId, deadline);
     }
 
     const raise: IntentRaise = {
@@ -335,6 +343,12 @@ export class InteropRouterCore {
    * and `getResult()` are raced against the remaining deadline so a slow app surfaces as a clean
    * TIMEOUT rather than a hang; any thrown fault maps through the platform's error taxonomy
    * (`IntentResolution.getResult()` is thinner than ours, so we normalise at this seam).
+   *
+   * A handler's failure arrives as the `fault` arm of the `platform.nativeResult` envelope, never
+   * as a rejection: the app's listener returns it because a thrown handler reaches `getResult()`
+   * only as the bare literal `IntentHandlerRejected`. `unwrapNativeResult` re-throws it as
+   * `PlatformError.fromSerialized(fault)`, so the caller sees the handler's own code and message
+   * (`HANDLER_ERROR`, `VALIDATION_FAILED`, `TIMEOUT`) exactly as it would on the bus plane.
    */
   private async raiseNative(
     intent: string,

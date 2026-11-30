@@ -457,11 +457,115 @@ describe('PlatformClient registration', () => {
     });
     expect(reached).toBe(1);
 
-    // A bad context is rejected by the SAME schema check and never reaches the handler.
-    await expect(native.fire('SetBanner', { type: 'demo.banner', text: '' })).rejects.toMatchObject({
-      code: 'VALIDATION_FAILED',
+    // A bad context is rejected by the SAME schema check and never reaches the handler. On the
+    // native plane the rejection is RETURNED as the fault arm rather than thrown: a throw would
+    // reach the runtime as a bare `IntentHandlerRejected` and mark the listener not ready.
+    await expect(native.fire('SetBanner', { type: 'demo.banner', text: '' })).resolves.toMatchObject({
+      type: 'platform.nativeResult',
+      fault: { code: 'VALIDATION_FAILED', message: 'invalid input for tool set-banner' },
     });
     expect(reached).toBe(1);
+  });
+
+  it('returns a throwing handler`s fault as the envelope, and the listener keeps serving', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    let calls = 0;
+    client.registerIntentTool({
+      name: 'place-order',
+      description: 'order',
+      input: z.object({ pair: z.string() }),
+      intent: 'PlaceOrder',
+      contextType: 'demo.fx.order',
+      handler: ({ pair }) => {
+        calls++;
+        if (calls === 1) throw new PlatformError(ErrorCodes.HandlerError, `desk closed for ${pair}`);
+        if (calls === 2) throw new Error('plain failure');
+        return { filled: pair };
+      },
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    const first = await native.fire('PlaceOrder', { type: 'demo.fx.order', pair: 'EURUSD' });
+    expect(first).toEqual({
+      type: 'platform.nativeResult',
+      fault: { code: 'HANDLER_ERROR', message: 'desk closed for EURUSD', retryable: false },
+    });
+    // Never an `error` member: the runtime's getResult() rejects any truthy one.
+    expect(first).not.toHaveProperty('error');
+    await expect(native.fire('PlaceOrder', { type: 'demo.fx.order', pair: 'GBPUSD' })).resolves.toMatchObject({
+      fault: { code: 'HANDLER_ERROR', message: 'plain failure' },
+    });
+    await expect(native.fire('PlaceOrder', { type: 'demo.fx.order', pair: 'USDJPY' })).resolves.toEqual({
+      type: 'platform.nativeResult',
+      value: { filled: 'USDJPY' },
+    });
+  });
+
+  it('strips the router`s deadline member before validation and the handler', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    const seen: unknown[] = [];
+    client.registerIntentTool({
+      name: 'place-order',
+      description: 'order',
+      // Strict: an unknown member would fail validation, so passing proves the strip.
+      input: z.strictObject({ type: z.string(), pair: z.string() }),
+      intent: 'PlaceOrder',
+      contextType: 'demo.fx.order',
+      handler: (input) => {
+        seen.push(input);
+        return 'ok';
+      },
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    await expect(
+      native.fire('PlaceOrder', { type: 'demo.fx.order', pair: 'EURUSD', 'platform.deadline': Date.now() + 5_000 }),
+    ).resolves.toEqual({ type: 'platform.nativeResult', value: 'ok' });
+    expect(seen).toEqual([{ type: 'demo.fx.order', pair: 'EURUSD' }]);
+  });
+
+  it('drops a delivery that arrives past its deadline with TIMEOUT, without running the handler', async () => {
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+    const native = new FakeNativeFdc3();
+    client.interop.native = native;
+
+    let reached = 0;
+    client.registerIntentTool({
+      name: 'place-order',
+      description: 'order',
+      input: z.object({ pair: z.string() }),
+      intent: 'PlaceOrder',
+      contextType: 'demo.fx.order',
+      handler: () => {
+        reached++;
+        return 'ran';
+      },
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    // A raise the runtime parked until the listener appeared, delivered after the caller gave up.
+    await expect(
+      native.fire('PlaceOrder', { type: 'demo.fx.order', pair: 'EURUSD', 'platform.deadline': Date.now() - 1 }),
+    ).resolves.toMatchObject({ type: 'platform.nativeResult', fault: { code: 'TIMEOUT' } });
+    expect(reached).toBe(0);
   });
 
   it('unregisterTool unwires BOTH the bus and native intent listeners', async () => {
@@ -820,6 +924,46 @@ describe('PlatformClient registration', () => {
     });
   });
 
+  /**
+   * A result channel and a resource's channel both publish an absolute `channel.listeners` count on
+   * their channel id, so sharing one id makes each overwrite the other's demand. The bridge refuses
+   * such a tool per item; the client refuses it at registration so the author hears it where the
+   * mistake was made, before anything is hosted.
+   */
+  it('refuses a result channel on a registered resource channel, in either order', async () => {
+    const hub = new MemoryHub();
+    const client = await makeClient(hub);
+    const quoteTool = (name: string, channelId: string) => ({
+      name,
+      description: 'stream quotes',
+      intent: 'StreamQuotes',
+      contextType: 'fdc3.instrument',
+      resultType: 'channel<demo.fx.quote>',
+      resultChannel: { channelId, start: () => () => undefined },
+      handler: () => 'ok',
+    });
+
+    client.registerResource({ uri: 'fx://quotes', name: 'Quotes', channelId: 'fx.quotes', snapshot: () => null });
+    let refused: unknown;
+    try {
+      client.registerIntentTool(quoteTool('stream-quotes', 'fx.quotes'));
+    } catch (err) {
+      refused = err;
+    }
+    expect(refused).toBeInstanceOf(PlatformError);
+    expect((refused as PlatformError).code).toBe(ErrorCodes.ValidationFailed);
+    // Refused BEFORE anything was put: the same name registers cleanly on a channel of its own.
+    client.registerIntentTool(quoteTool('stream-quotes', 'fx.quotes.stream'));
+
+    // And the other way round: a resource may not take a channel a result channel already hosts.
+    expect(() =>
+      client.registerResource({ uri: 'fx://quotes-2', name: 'Quotes 2', channelId: 'fx.quotes.stream', snapshot: () => null }),
+    ).toThrow(expect.objectContaining({ code: ErrorCodes.ValidationFailed }));
+    // Once the tool is gone, its channel is free for a resource.
+    client.unregisterTool('stream-quotes');
+    client.registerResource({ uri: 'fx://quotes-2', name: 'Quotes 2', channelId: 'fx.quotes.stream', snapshot: () => null });
+  });
+
   it('refuses a second view under one name, since one name is one ui:// address', async () => {
     const hub = new MemoryHub();
     const client = await makeClient(hub);
@@ -1044,5 +1188,31 @@ describe('PlatformClient registration', () => {
     expect(pc.disconnected).toBe(true); // live PC disconnected
     expect(native.has(intent)).toBe(false); // native intent listener unwired
     expect(native.unsubscribed).toContain(intent);
+  });
+
+  it('a stream handover whose PrivateChannel cannot be created answers no result, never a throw', async () => {
+    // A throw from a native listener makes the runtime mark it NOT READY, and every later stream
+    // raise would park forever; no result instead reads to the router as a failed handover, which
+    // it retries.
+    const hub = new MemoryHub();
+    const bridge = new FakeBridge(hub);
+    await bridge.start();
+    const client = await makeClient(hub);
+    const native = new FakeNativeFdc3();
+    native.fdc3.createPrivateChannel = () => Promise.reject(new Error('fabric refused'));
+    client.interop.native = native;
+
+    client.registerResource<{ tick: number }>({
+      uri: 'gallery://ticks',
+      name: 'ticks',
+      channelId: 'gallery.ticks',
+      snapshot: () => ({ tick: 0 }),
+    });
+    await client.whenRegistered();
+    await wait(5);
+
+    const intent = resourceStreamIntent('gallery.ticks');
+    await expect(native.fire(intent, { type: RESOURCE_REQUEST_CONTEXT, channelId: 'gallery.ticks' })).resolves.toBeUndefined();
+    expect(native.has(intent)).toBe(true);
   });
 });

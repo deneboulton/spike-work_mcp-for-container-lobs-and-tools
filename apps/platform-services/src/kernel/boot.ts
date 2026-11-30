@@ -231,8 +231,8 @@ async function boot(): Promise<KernelBoot> {
     // broker with the bridge's fan-out so an app sees one desktop rather than two halves.
     localAppsForIntent: (intent, contextType, resultType) =>
       (kernel?.registry.liveHandlersOf(intent, contextType, resultType) ?? []).map(containerApp),
-    localIntentsForContext: (contextType): Fdc3AppIntent[] =>
-      (kernel?.registry.liveIntentsForContextType(contextType) ?? []).map((entry) => ({
+    localIntentsForContext: (contextType, resultType): Fdc3AppIntent[] =>
+      (kernel?.registry.liveIntentsForContextType(contextType, resultType) ?? []).map((entry) => ({
         intent: { name: entry.intent },
         apps: entry.apps.map(containerApp),
       })),

@@ -20,6 +20,8 @@ import {
   type Heartbeat,
   type Icon,
   type IntentHandler,
+  NATIVE_DEADLINE_MEMBER,
+  wrapNativeFault,
   wrapNativeResult,
   type Fdc3Listener,
   type Interop,
@@ -186,7 +188,10 @@ export interface IntentToolSpec<In extends z.ZodType = EmptyInput> extends ToolS
    * `addContextListener(X, …)` match.
    */
   resultChannel?: {
-    /** Bus channel id this stream lives on. Must not collide with a registered resource's channel. */
+    /**
+     * Bus channel id this stream lives on. Must not be a registered resource's channel: either
+     * order of registering the two throws `VALIDATION_FAILED`.
+     */
     channelId: string;
     /**
      * The producer. Called on the first subscriber, its returned function on the last leaving —
@@ -289,6 +294,23 @@ function assertIconsSafe(icons: Icon[] | undefined, label: string): void {
       );
     }
   }
+}
+
+/**
+ * Registration-time rule: a channel id is EITHER a resource's channel OR a result channel, never
+ * both. Each of the two publishes an absolute `channel.listeners` count on its channel (the bridge
+ * authors a resource's from MCP subscribers, a result channel's from FDC3 holders), so on a shared
+ * id each would overwrite the other's demand and a producer would start or stop on the wrong
+ * party's subscribers. The bridge refuses such a tool per item (`CapabilityRegistry`), which is
+ * the authority; refusing here as well puts the error at the call that made the mistake, before
+ * anything is hosted, rather than in an ack row the author may never read — the same placement
+ * argument as {@link assertIconsSafe}.
+ */
+function channelCollision(label: string, channelId: string, holder: string): PlatformError {
+  return new PlatformError(
+    ErrorCodes.ValidationFailed,
+    `${label}: channel "${channelId}" is already ${holder}; a result channel and a resource cannot share a channel id`,
+  );
 }
 
 /** A tool spec's presentation fields, copied onto the wire only when declared (absence carries meaning). */
@@ -674,6 +696,11 @@ class PlatformClientImpl implements PlatformClient {
   registerIntentTool<In extends z.ZodType = EmptyInput>(spec: IntentToolSpec<In>): void {
     this.assertOpen();
     assertIconsSafe(spec.icons, `tool "${spec.name}"`);
+    if (spec.resultChannel !== undefined) {
+      const { channelId } = spec.resultChannel;
+      const resource = [...this.resources.values()].find((r) => r.binding.channelId === channelId);
+      if (resource) throw channelCollision(`tool "${spec.name}"`, channelId, `the channel of resource ${resource.uri}`);
+    }
     // Omitting `input` means a zero-argument tool; fall back to the shared empty schema for
     // both the wire inputSchema and (below) handler parsing.
     const input = spec.input ?? EMPTY_INPUT;
@@ -748,14 +775,40 @@ class PlatformClientImpl implements PlatformClient {
       // over a real fdc3.raiseIntent — no app code change, which is the point. The wire is
       // fire-and-forget so a slow/failed native attach never delays or breaks the bus registration;
       // the fdc3 Listener promise is held so the composite disposer can await + unsubscribe it.
+      //
+      // The native listener NEVER throws. Every outcome is RETURNED as the context-shaped
+      // `platform.nativeResult` envelope (FDC3 drops a result with no `type`; the router unwraps):
+      // the value arm for a result, the `fault` arm for anything that failed — validation, the
+      // handler, or a delivery past its deadline. A throw would cost twice under the OpenFin
+      // runtime: its listener wrapper reduces it to a bare `IntentHandlerRejected` at the raiser
+      // (code and message lost), and the broker marks this listener NOT READY, so every later raise
+      // of the intent at this app parks until the listener registers again. See `wrapNativeFault`
+      // for why the arm is called `fault`.
       const wireNative = (native: NativeFdc3): void => {
-        const listener = native.fdc3.addIntentListener(spec.intent, async (context, metadata) =>
-          // FDC3 intent results must be context-shaped (a `type` field) or the fabric drops
-          // them; handlers return arbitrary JSON, so wrap here — the router unwraps.
-          wrapNativeResult(
-            await runValidated(context, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
-          ),
-        );
+        const listener = native.fdc3.addIntentListener(spec.intent, async (context, metadata) => {
+          try {
+            // The router stamps the raise's absolute deadline on the context. The runtime cannot
+            // cancel a raise — it parks one at a listener that is not ready and delivers it when the
+            // listener registers — so a delivery can arrive after its caller has already been told
+            // TIMEOUT. Refuse it without running the handler: running it would act (fill an order,
+            // open a ticket) for nobody. Strip the member first either way, so neither the schema nor
+            // the handler ever sees platform plumbing.
+            const { [NATIVE_DEADLINE_MEMBER]: deadline, ...appContext } = context;
+            if (typeof deadline === 'number' && Date.now() > deadline) {
+              return wrapNativeFault(
+                new PlatformError(
+                  ErrorCodes.Timeout,
+                  `${spec.intent} delivered ${Date.now() - deadline}ms past its deadline; the caller had given up, so the handler was not run`,
+                ),
+              );
+            }
+            return wrapNativeResult(
+              await runValidated(appContext, { intent: spec.intent, raisedBy: metadata?.source?.appId ?? 'native' }),
+            );
+          } catch (err) {
+            return wrapNativeFault(err);
+          }
+        });
         listener.catch((err) =>
           this.log.warn('native intent listener wiring failed; bus path unaffected', {
             tool: spec.name,
@@ -852,6 +905,12 @@ class PlatformClientImpl implements PlatformClient {
     };
     if (this.resources.has(spec.uri)) {
       throw new PlatformError(ErrorCodes.ValidationFailed, `resource already registered: ${spec.uri}`);
+    }
+    const resultTool = [...this.tools.values()].find(
+      (t) => t.binding.type === 'intent' && t.binding.resultChannelId === spec.channelId,
+    );
+    if (resultTool) {
+      throw channelCollision(`resource "${spec.uri}"`, spec.channelId, `the result channel of tool ${resultTool.name}`);
     }
     this.resources.set(spec.uri, def);
 

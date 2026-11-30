@@ -116,12 +116,22 @@ real bridge with the official TypeScript client in both eras (missing-resource c
 - [x] A11 Delete the inert remote-intent `route` field and `Fdc3:MaxRemoteHops` (nothing ever fills the route; the
   self-target refusal and loop guard stay), TS and C# shapes and every doc in the same commit.
 
-**Batch B — provider, router and client: ready to hand to a Fable agent** as
-[Brief 4](#brief-4--the-native-plane-and-the-provider-as-the-runtime-actually-behaves-written-2026-11-29). Six items
-(B1–B6), every decision made there; the live OpenFin run is the orchestrator's.
+- [x] **Batch B — provider, router and client: DONE** as
+[Brief 4](#brief-4--the-native-plane-and-the-provider-as-the-runtime-actually-behaves-written-2026-11-29) (B1–B6),
+implemented by an opus agent (Fable unavailable), reviewed, and verified live under OpenFin on a fresh container:
+a handler fault reaches the MCP caller as `HANDLER_ERROR: <message>` and the next call still delivers; result-typed
+discovery is filtered for both calls; a bad registration item is refused alone; a parked raise delivered after its
+deadline is refused without running the handler; a failed handover retries with backoff and recovers without
+re-subscribing. The review also caught two more native listeners that threw into the runtime (the broker's proxy
+listener, the resource plane's channel creation); both now answer no result instead.
+- [ ] **Two live instances of one app flap the surface.** `CapabilityRegistry.LiveByApp` picks the instance with the
+  latest `LastSeen`, which every heartbeat bumps, so with two windows of one app the visible instance flips each
+  heartbeat (found live: a tool listed, then "which no app registers" four seconds later). Decision: pick the most
+  recently REGISTERED instance (a registration time on `RegisteredApp`), so a restarted app still wins over its dying
+  predecessor but two live windows no longer alternate. Test-first in `CapabilityRegistryTests`.
 
-After Brief 4 lands: bring `design-transfer/mcp-bridge-build-guide.md` (untracked) up to the fixed code — its sections
-3.3–3.5, 5.2, 9.1–9.3, 10.5, 11.2, 11.4, 11.9, 13, 14 and 20 describe these defects as built.
+After this lands: bring `design-transfer/mcp-bridge-build-guide.md` (untracked) up to the fixed code — its sections
+5.2, 8.3, 8.8, 9.1–9.3, A.2 and 20 describe the Brief 4 defects as built.
 
 ## Core build → tagged `v0.1-app-direct`
 
@@ -2350,7 +2360,8 @@ IntentHandlerRejected`, a bridging caller `IntentDeliveryFailed`), and the broke
 rejected delivery and marks that listener NOT READY, so every later raise of that intent at that app parks until the
 listener registers again. Decision: the client's native intent listener (`packages/platform/src/client.ts`, the
 `native.fdc3.addIntentListener` wiring) catches every fault (validation included) and RETURNS
-`{ type: 'platform.nativeResult', error: <SerializedError> }` instead of throwing; `wrapNativeResult`/
+`{ type: 'platform.nativeResult', fault: <SerializedError> }` instead of throwing (the member is NOT `error`: the
+runtime's `getResult()` rejects any result with a truthy `error` as `IntentHandlerRejected` before the router sees it); `wrapNativeResult`/
 `unwrapNativeResult` (`packages/interop/src/transport/nativeFdc3.ts`) gain the error arm, and the router's unwrap
 throws `PlatformError.fromSerialized(error)`, so `HANDLER_ERROR` and `VALIDATION_FAILED` arrive with their message.
 Extend the zod/doc for the envelope; add the A.2 row in docs. Tests: client and router units for both arms.

@@ -1,10 +1,11 @@
 import {
   ChannelClient,
-  RegisterCapabilitiesSchema,
+  ResourceDefinitionSchema,
   RESOURCE_DATA_CONTEXT,
   RESOURCE_REQUEST_CONTEXT,
   Topics,
   TypedEmitter,
+  backoffDelay,
   createLogger,
   resourceStreamIntent,
   withTimeout,
@@ -16,10 +17,15 @@ import {
   type PlatformBus,
   type Unsubscribe,
 } from '@platform/interop';
+import { RegistrationHeaderSchema } from './controlPlane.js';
 
 export interface NativeResourceBridgeOptions {
   /** Deadline for a stream handover (raise + getResult) before it degrades to the bus plane. */
   handoverTimeoutMs?: number;
+  /** Ceiling of the first retry after a failed handover; each further failure doubles it. Default 1s. */
+  handoverRetryBaseMs?: number;
+  /** Cap on the retry ceiling. Default 15s. */
+  handoverRetryCapMs?: number;
   logger?: Logger;
 }
 
@@ -41,10 +47,17 @@ interface WatchState {
    * A count edge arrived while a handover was in flight. Edges are deferred (not acted on)
    * during `engaging` — acting mid-flight is how a disengage races the awaited
    * addContextListener into a dangling listener — and reconciled ONCE against the level
-   * after the flight. Once, not level-triggered forever: a persistently failing handover
-   * must wait for the next real edge, never spin.
+   * after the flight. Once, not level-triggered forever: a persistently failing handover is
+   * paced by the retry backoff below, never by re-engaging in a loop.
    */
   dirtyWhileEngaging: boolean;
+  /**
+   * The pending retry of a failed handover, if one is scheduled, and how many handovers have
+   * failed in a row (the backoff exponent). Both reset when demand ends, when the stream is torn
+   * down or rebound, and when a handover lands.
+   */
+  retryTimer: ReturnType<typeof setTimeout> | undefined;
+  retryAttempt: number;
   listenerSub?: Unsubscribe;
   // Explicit `| undefined` (not `?`) so we can reset them to undefined on disengage under the
   // repo's exactOptionalPropertyTypes.
@@ -73,8 +86,17 @@ interface WatchState {
  * data) is a passive bus join, NOT an MCP `resources/subscribe`, so it never inflates the count —
  * the engage edge fires exactly when MCP demand crosses ≥1.
  *
- * A failed handover degrades with a warning and leaves the bus plane working: an app that is not
- * native-attached still reacts to bus counts normally, so mixed containers never break. Crash
+ * A failed handover is RETRIED while demand stands, with jittered exponential backoff (1s doubling
+ * to a 15s cap). Waiting for the next count edge instead is a failure nobody would see in time: a
+ * natively attached app's resource host takes demand from the native plane ONLY, so its producer
+ * stays stopped (and the MCP subscriber holds a resource that never updates) until the count
+ * happens to leave zero and come back. The causes are mostly transient (the owner's listener not
+ * registered yet, a busy runtime past the 3s handover, a channel that would not join), which is
+ * what makes retrying the right answer rather than a louder failure. The retry is level-driven: it
+ * fires only while the channel's last count is above zero, and everything that ends or replaces
+ * the stream cancels it: the count reaching 0, a disengage, a rebind, an unwatch or stop.
+ * Meanwhile the bus plane keeps working: an app that is not native-attached reacts to bus counts
+ * normally, so mixed containers never break. Crash
  * translation (a dead app whose PC never fires `onDisconnect`) is explicitly 4C's job — see the
  * spike.
  */
@@ -84,6 +106,8 @@ export class NativeResourceBridge {
   private readonly channels: ChannelClient;
   private readonly log: Logger;
   private readonly handoverTimeoutMs: number;
+  private readonly retryBaseMs: number;
+  private readonly retryCapMs: number;
 
   private readonly watched = new Map<string, WatchState>();
   /** Channels each live instance declared, so a re-registration or unregister reconciles cleanly. */
@@ -116,6 +140,8 @@ export class NativeResourceBridge {
     this.log = options?.logger ?? createLogger('native-resource-bridge');
     this.channels = new ChannelClient(bus, this.log.child({ area: 'channels' }));
     this.handoverTimeoutMs = options?.handoverTimeoutMs ?? 3_000;
+    this.retryBaseMs = options?.handoverRetryBaseMs ?? 1_000;
+    this.retryCapMs = options?.handoverRetryCapMs ?? 15_000;
   }
 
   /**
@@ -145,14 +171,18 @@ export class NativeResourceBridge {
    * re-raised on the new fabric where MCP demand still stands. Re-raising is driven from the
    * LEVEL (`state.count`) rather than from an edge, because the edge that engaged the stream
    * happened before the restart and will not repeat — the subscriber never left.
+   *
+   * The level covers a channel waiting out a retry too: with retries, a channel with demand that is
+   * neither engaged nor engaging is always one whose handover failed. Its pending retry and backoff
+   * are dropped with the old fabric and it is raised now on the new one, since the failure it was
+   * backing off from may well have been the dead broker itself.
    */
   rebindNative(native: NativeFdc3): void {
     this.native = native;
     if (this.stopped) return;
     for (const [channelId, state] of this.watched) {
-      const wasEngaged = state.pc !== undefined;
       this.disengage(state);
-      if (wasEngaged && state.count > 0 && !state.engaging) void this.engage(channelId, state);
+      if (state.count > 0 && !state.engaging) void this.engage(channelId, state);
     }
     this.activity('native fabric rebound — live resource streams re-raised on the new interop broker');
   }
@@ -160,7 +190,15 @@ export class NativeResourceBridge {
   /** Begin watching a channel's MCP demand (idempotent). Public so tests can drive it directly. */
   watch(channelId: string): void {
     if (this.watched.has(channelId)) return;
-    const state: WatchState = { count: 0, engaging: false, dirtyWhileEngaging: false, pc: undefined, dataListener: undefined };
+    const state: WatchState = {
+      count: 0,
+      engaging: false,
+      dirtyWhileEngaging: false,
+      retryTimer: undefined,
+      retryAttempt: 0,
+      pc: undefined,
+      dataListener: undefined,
+    };
     state.listenerSub = this.channels.onListenerCount(channelId, (count) => this.onCount(channelId, count));
     this.watched.set(channelId, state);
   }
@@ -177,16 +215,21 @@ export class NativeResourceBridge {
   private onControl(env: Envelope): void {
     const payload = env.payload as { type?: string; instanceId?: string };
     if (payload?.type === 'capabilities.register') {
-      const parsed = RegisterCapabilitiesSchema.safeParse(env.payload);
+      // Judged the way the kernel judges it, so discovery agrees with what reached the MCP
+      // surface: the header as one thing (the kernel refuses the whole message without it), then
+      // each resource on its own. A whole-payload parse here would drop every resource of a
+      // registration the kernel accepted with one bad tool, leaving those resources subscribable
+      // over MCP with no native stream behind them.
+      const parsed = RegistrationHeaderSchema.safeParse(env.payload);
       if (!parsed.success) return;
       const reg = parsed.data.registration;
       this.seenInstances.add(reg.instanceId);
       this.resyncAskedAt.delete(reg.instanceId);
-      const next = new Set(
-        reg.resources
-          .filter((r) => r.binding.type === 'channel')
-          .map((r) => r.binding.channelId),
-      );
+      const next = new Set<string>();
+      for (const raw of reg.resources) {
+        const resource = ResourceDefinitionSchema.safeParse(raw);
+        if (resource.success && resource.data.binding.type === 'channel') next.add(resource.data.binding.channelId);
+      }
       this.reconcile(reg.instanceId, next);
     } else if (payload?.type === 'capabilities.unregister' && payload.instanceId) {
       this.seenInstances.delete(payload.instanceId);
@@ -229,13 +272,17 @@ export class NativeResourceBridge {
     }
     if (count > 0 && previous === 0 && !state.pc) {
       void this.engage(channelId, state);
-    } else if (count === 0 && state.pc) {
+    } else if (count === 0) {
+      // Demand ended: tear down a live stream, and drop a pending retry with its backoff, so the
+      // next subscriber starts from a fresh 1s rather than inheriting a long wait.
       this.disengage(state);
     }
   }
 
   private async engage(channelId: string, state: WatchState): Promise<void> {
+    this.cancelRetry(state);
     state.engaging = true;
+    let failed = false;
     try {
       // Untargeted: the kernel broker resolves the owner from its registry (the intent name
       // carries the channelId). The request context tells the app which stream to open. Bounded
@@ -271,13 +318,22 @@ export class NativeResourceBridge {
         this.disengage(state);
         return;
       }
+      state.retryAttempt = 0;
       this.activity(`stream ${channelId} → native (${state.count} MCP subscriber(s))`);
     } catch (err) {
-      // Degrade: the bus plane still serves this channel for any non-native-attached app.
+      failed = true;
+      // The bus plane still serves this channel for any non-native-attached app meanwhile.
       this.log.warn('native resource handover failed; bus plane still serves this channel', {
         channelId,
         err: String(err),
       });
+      // A channel that was handed over but could not be joined is released here: the retry mints
+      // a fresh one, and nothing else holds a reference to this one to ever disconnect it.
+      try {
+        state.pc?.disconnect?.();
+      } catch {
+        // A channel that faulted on join may fault on disconnect too; it is abandoned either way.
+      }
       state.pc = undefined;
       state.dataListener = undefined;
     } finally {
@@ -289,10 +345,40 @@ export class NativeResourceBridge {
           else if (state.count === 0 && state.pc) this.disengage(state);
         }
       }
+      // Retry only if nothing above already re-engaged (a deferred edge reconciled to "engage" is
+      // itself the next attempt) and demand still stands.
+      if (failed && !state.engaging && !state.pc) this.scheduleRetry(channelId, state);
     }
   }
 
+  /**
+   * Schedule the next handover attempt after a failure, while the channel's last count is above
+   * zero. The delay is `backoffDelay`'s full jitter under a ceiling of 1s doubling per consecutive
+   * failure to a 15s cap: the ceiling keeps a persistently failing owner from being hammered, and
+   * the jitter keeps several channels that failed together (one dead owner, several resources) from
+   * retrying in lockstep.
+   */
+  private scheduleRetry(channelId: string, state: WatchState): void {
+    if (this.stopped || this.watched.get(channelId) !== state || state.count === 0) return;
+    const delay = backoffDelay(state.retryAttempt, { baseMs: this.retryBaseMs, capMs: this.retryCapMs });
+    state.retryAttempt += 1;
+    this.activity(`stream ${channelId} handover failed — retry ${state.retryAttempt} in ${delay}ms`);
+    state.retryTimer = setTimeout(() => {
+      state.retryTimer = undefined;
+      if (this.stopped || this.watched.get(channelId) !== state) return;
+      if (state.count > 0 && !state.pc && !state.engaging) void this.engage(channelId, state);
+    }, delay);
+  }
+
+  private cancelRetry(state: WatchState): void {
+    if (state.retryTimer !== undefined) clearTimeout(state.retryTimer);
+    state.retryTimer = undefined;
+  }
+
+  /** Tear down a channel's stream, and with it any pending retry and its backoff. */
   private disengage(state: WatchState): void {
+    this.cancelRetry(state);
+    state.retryAttempt = 0;
     state.dataListener?.unsubscribe();
     state.dataListener = undefined;
     state.pc?.disconnect?.();
