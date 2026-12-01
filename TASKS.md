@@ -2602,11 +2602,145 @@ the hub.
 - With the bridge stopped, apps still register with the provider.
 - The router window's runtime name is confirmed and written into D4's default.
 
-### Brief 6 — the `/mcp` front door: user-issued API keys (outline, 2026-11-30; not yet ready to hand over)
+### Brief 6 — the `/mcp` front door: user-issued API keys (written 2026-12-01)
 
-*The main privacy gap left once Brief 5 lands: `/mcp` does not authenticate callers, so anything made private on the
-bus can still be read through the front door. Direction agreed with Dene. Decisions marked "to decide" must be made
-and runtime/spec facts verified before this becomes a brief.*
+The main privacy gap left after Brief 5: `/mcp` does not authenticate callers, so anything private on the bus can
+still be read through the front door. Brief 6 lands in four small phases, each its own PR:
+- **6a** — keys, verification, scopes, task ownership. **Ready to hand over; below.**
+- **6b** — process binding and revoke-on-misuse. Outline.
+- **6c** — the provider launches the bridge, replacing the copied bus key. Outline.
+- **6d** — pairing and TLS. Outline.
+
+#### Phase 6a — user-issued API keys on `/mcp` (ready to hand to a Fable agent)
+
+*Library work in `packages/kernel` (the key service), `packages/interop` (wire), `apps/platform-services` (the router
+window's UI), `dotnet/src/Platform.Core` (wire twin, options), `dotnet/src/Mcp.Server` (the authentication scheme, the
+scope gate, task ownership) and `dotnet/src/Mcp.Core` (the task store's owner). Every decision is made. If one turns
+out wrong against the SDK, the runtime or the vendored spec, STOP and report. Agent's half: tests first, then
+`npm test`, `npm run typecheck` and `dotnet test dotnet` green. The agent never starts the bridge, the dev servers,
+OpenFin or an MCP client. Orchestrator's half: the live run at the end.*
+
+**Spec position (quote these, verbatim, from `spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/authorization/index.mdx`):**
+- "Authorization is **OPTIONAL** for MCP implementations. When supported: Implementations using an HTTP-based transport
+  **SHOULD** conform to this specification."
+- "Invalid or expired tokens **MUST** receive a HTTP 401 response."
+- The status table maps 401 to "Authorization required or token invalid" and 403 to "Invalid scopes or insufficient
+  permissions". A runtime insufficient scope "**SHOULD**" get "`HTTP 403 Forbidden`" with `WWW-Authenticate: Bearer
+  error="insufficient_scope"` and a `scope` parameter.
+
+A key the user pastes in is not an OAuth 2.1 token: there is no authorization server, no protected-resource metadata
+and no audience. So 6a is a **labelled deviation from that SHOULD**. It keeps every MUST and SHOULD that still
+applies: the `Authorization: Bearer` header on every request, 401 for a missing or invalid key, and 403 with
+`insufficient_scope` for a scope refusal. Responses omit `resource_metadata`, because there is no metadata document;
+say so where the header is written. Label it `[MCP 2026-07-28]`. In code, docs and SPEC-COVERAGE, call it a
+deviation, never conformance.
+
+**SDK facts (ModelContextProtocol.AspNetCore 2.3.0, from the decompiled `StreamableHttpHandler`):**
+- `GetUserIdClaim` takes `context.User`'s `NameIdentifier` (else `sub`, else `upn`) when the identity is
+  authenticated.
+- A 2025-11-25 session remembers that claim, and a later request from a different user is refused with 403
+  "the currently authenticated user does not match the user who initiated the session".
+- So an authentication scheme that sets `context.User` binds sessions to keys with no code of ours.
+
+**Decisions.**
+- **D1. Key format and storage.**
+  - Format: `mcpk_` plus 32 random bytes in base64url, so log scanners can spot one.
+  - The provider (`packages/kernel/src/apiKeys.ts`, a new `ApiKeyService`) generates keys and stores only
+    `{ keyId, label, scope, createdAt, lastUsedAt?, sha256 }`. `keyId` is 8 random hex chars, distinct from the
+    secret.
+  - Storage is the provider window's `localStorage` under `platform.apiKeys`, so keys survive a container restart.
+  - A 256-bit random secret needs no salt: hashing it only means the stored form is not the key.
+  - The full key is shown once, at creation. Comparison is constant time on the hash.
+- **D2. Scopes.** `read` or `read-write`.
+  - A `read` key sees, in `tools/list`, only tools whose annotations say `readOnlyHint: true`.
+  - A `read` key's `tools/call` of any other tool is refused at HTTP level: 403 with
+    `WWW-Authenticate: Bearer error="insufficient_scope", scope="read-write"`, decided from the request body's method
+    and tool name.
+  - Resource reads and listen streams are allowed for both scopes.
+  - State honestly in docs: `readOnlyHint` is the app's own declaration, so a `read` key is only as strict as the apps'
+    annotations. Writes still wait for approval on the app's screen.
+- **D3. Verification.**
+  - The bridge hashes the presented key (SHA-256) and asks the provider `kernel.query.apiKeyVerify { sha256 }` on
+    `platform/kernel/query`. The provider answers `{ valid: true, keyId, label, scope }` or `{ valid: false }`.
+  - The bus policy admits that query **only from the bridge role** (the hub already sets `role` on the sender record).
+    `create`, `list` and `revoke` (D5) are admitted only from the router role.
+  - The provider updates `lastUsedAt` at most once a minute per key.
+- **D4. Cache and revocation.**
+  - The bridge caches a verdict by hash: 30 s for valid, 5 s for invalid *(tuning)*.
+  - On revoke, the provider publishes `kernel.apiKeyRevoked { keyId }` on `platform/kernel/bridge`, and the bridge
+    drops every cached entry for that key at once. The cache bound is only the backstop for a lost push.
+  - On reconnect, the bridge clears the whole cache, because pushes may have been missed.
+- **D5. UI.**
+  - The router window gets an "API keys" panel beside the bus-key panel.
+  - **Create:** label and scope, then the full key shown once with Copy and a "you won't see this again" line.
+  - **List:** label, scope, created, last used.
+  - **Revoke.**
+  - The router talks to the provider with `kernel.query.apiKeyCreate { label, scope }` → `{ keyId, key }`,
+    `kernel.query.apiKeyList` → `{ keys: [...] }` (no hashes) and `kernel.query.apiKeyRevoke { keyId }`.
+- **D6. The authentication scheme** (`dotnet/src/Mcp.Server`, an ASP.NET `AuthenticationHandler`, scheme `McpApiKey`,
+  run by `/mcp`'s own request wrapper after the existing Origin check, not by `RequireAuthorization`, because the
+  authorization middleware runs before endpoint code and would turn a bad Origin into 401 where the transport requires
+  403):
+  - It reads `Authorization: Bearer <key>` and verifies through an `IApiKeyVerifier` seam (the hub-backed
+    implementation in Server, a fake in tests).
+  - On success it sets `context.User` with `NameIdentifier = keyId` and claims `mcp.key.label` and `mcp.key.scope`.
+  - No header: 401, `WWW-Authenticate: Bearer`.
+  - A wrong key: 401, `WWW-Authenticate: Bearer error="invalid_token"`.
+  - Provider unreachable (bus down): **503** with `Retry-After: 5`, not 401. A 401 would tell the client its key is bad
+    and send the user to regenerate a good one.
+  - The scope gate (D2) is an endpoint filter after authentication. It may buffer the body, and must restore it for the
+    SDK.
+- **D7. Options.**
+  - `Bridge:McpAuth` = `ApiKey` | `None`.
+  - `Transport=openfin` requires `ApiKey`, enforced by validation at start.
+  - The development hub defaults to `None`, as scaffolding. The assembled-host suites run with `None` unless a test
+    opts in.
+  - `/readyz` reports `mcpAuth`.
+- **D8. Task ownership.**
+  - A task records the creating key's `keyId` (Core `TaskStore`/`TaskRecord` gains an optional owner).
+  - `tasks/get`, `tasks/update` and `tasks/cancel` from a different key, or from no key while auth is on, behave
+    exactly as for an unknown task (same error, same timing), so a task's existence never leaks.
+  - The adapter reads the current key from `IHttpContextAccessor`. That is the only HTTP-aware piece, and it stays in
+    Server.
+- **D9. Audit.**
+  - The tool-call span gets `mcp.client.key_id`.
+  - Not a metric tag: keys are user-created and unbounded over time.
+  - Logs carry `keyId` and label, never the key or its hash.
+- **D10. Wire discipline.**
+  - The new `kernel.query.apiKey*` messages and `kernel.apiKeyRevoked` are twinned TS zod ↔ C# records, with golden
+    JSON both ways, where the bridge is a party: verify and revoked.
+  - The router-only create, list and revoke stay TS-only, like `kernel.query.busKey`.
+
+**Done when** (agent):
+- **Kernel tests:**
+  - create, verify, revoke;
+  - persistence through a reload of `localStorage`;
+  - the hash, never the key, at rest;
+  - the bus policy admitting verify only from the bridge, and create/list/revoke only from the router.
+- **.NET tests:**
+  - every 401, 403 and 503 case, with its header;
+  - the cache, and the revoke push clearing it;
+  - a 2025-11-25 session refused when presented a different key;
+  - the read scope's list filter and 403 on a write call;
+  - task ownership: a different key gets the unknown-task answer;
+  - options validation;
+  - parity for D10.
+- **Docs in the same change:**
+  - SPEC-COVERAGE: an authorization row, labelled a deviation;
+  - CAPABILITIES: the MCP surface, the kernel and the router window;
+  - ARCHITECTURE: a decision note on keys over OAuth for loopback, why 503 and not 401, and annotations as scope;
+  - FLOWS: a sequence for key creation and a verified call;
+  - README and `docs/USING-WITH-CLAUDE.md`: how to give a client its key;
+  - CLAUDE.md: the live recipe.
+
+**Done when** (orchestrator), on a freshly launched container:
+- a real MCP client with no key gets 401;
+- with a `read-write` key, tools, resources, a stream and an approval task work;
+- with a `read` key, write tools are hidden and a direct call gets 403 `insufficient_scope`;
+- revoking in the router window gets the next call 401 within a second;
+- a task created under one key is unknown to another.
+
+#### Phases 6b–6d — outline (to be briefed after 6a lands)
 
 - **User-issued keys.** The user generates a key in the container UI (label, scope: read-only or read and write),
   copies it and puts it where the AI client reads it. The client sends `Authorization: Bearer <key>` on every request.
@@ -2731,6 +2865,13 @@ Follow-ons from Brief 1 that are recorded as honest gaps in `docs/CAPABILITIES.m
   methods with `RoutingNameParameter = "taskId"`, and `StreamableHttpHandler.ValidateMcpHeaders` then demands the
   header. The bridge replaces those handlers in a `PostConfigure` with copies that have no routing parameter.
   Test: `McpModernEraTests.Task_methods_do_not_require_an_Mcp_Name_header…`, seen red first.
+- [ ] **MRTR `requestState` is client-carried and unprotected, so a client can forge launch consent or a provider pick**
+  (found by the phase 6a review, 2026-12-01; predates 6a). `McpElicitationGate` round-trips the elicitation state as
+  plain JSON in `requestState`. A client can therefore answer "launch: yes" or name a provider without a human ever
+  seeing the question, and with keys on, a read key's read-only call can still launch apps that way. Fix direction:
+  integrity-protect `requestState` with an HMAC keyed per bridge process, binding it to the request and to the caller's
+  key id, and refuse a state that fails the check. Check first what the 2026-07-28 MRTR pattern page says about
+  `requestState` (`spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/patterns/mrtr.mdx`) and quote it.
 - [ ] **The kernel's header keeps showing the last bridge id while no bridge is connected** (same live run). Demo UI
   only.
 - [ ] **`nativeResource.test.ts` "degrades a failed handover without throwing, and re-engages when demand returns" is

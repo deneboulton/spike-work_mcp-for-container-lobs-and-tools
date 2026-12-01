@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { KernelQueryBusKeyResponseSchema, KernelTopics, type AppRegistryEntry } from '@platform/interop';
 import { formatTs, useActivity } from '../useActivity.js';
+import { ApiKeysPanel } from './ApiKeysPanel.js';
 import { bootRouter, type RouterBoot } from './boot.js';
 
 type BusKeyState = { state: 'loading' } | { state: 'ready'; key: string } | { state: 'none'; reason: string };
@@ -118,6 +119,8 @@ export function RouterApp(): React.JSX.Element {
         <section className="column">
           <div className="panel-head"><h2>Bus key</h2></div>
           <BusKeyField busKey={busKey} />
+          <div className="panel-head"><h2>API keys</h2><span className="meta">for AI clients on /mcp</span></div>
+          <ApiKeysPanel bus={boot?.interop.bus} />
           <div className="panel-head"><h2>Hostable apps</h2><span className="meta">{boot?.directory?.entries.length ?? 0}</span></div>
           {boot?.directory?.entries.length ? (
             <table>

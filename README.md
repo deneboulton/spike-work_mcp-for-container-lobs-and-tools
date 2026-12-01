@@ -511,8 +511,10 @@ friction a call deserves:
   it only ever appends a ticket — which is itself a useful hint: a client can treat it
   as lower-risk than a delete.)
 
-The hints are advisory metadata only; the bridge never branches on them. They ride the
-registration wire unchanged through the kernel and surface on `Tool.annotations`.
+The hints ride the registration wire unchanged through the kernel and surface on
+`Tool.annotations`. Dispatch never branches on them; the one thing that does is a **read** API key
+(see "Giving an AI client its API key"), which sees and calls only a tool name that every
+providing desk annotates `readOnlyHint: true`.
 
 #### Branded tools and resources (icons)
 
@@ -881,6 +883,58 @@ dev-hub topology (`npm run demo`). The kernel manifest is now a
 false`) so it can install the interop broker; the router still shows its window for
 the demo.
 
+#### Worked example: giving an AI client its API key
+
+Under the container `/mcp` requires a key (`Bridge:McpAuth=ApiKey`, the default and the only value
+`Transport=openfin` accepts): a loopback port is reachable by every process on the machine, so a
+client proves it is one the user chose. In the **Interop Router** window, under **API keys**, type
+a label (`Claude Desktop`), pick a scope, and **Create key**. The full key (`mcpk_…`) is shown once,
+with Copy; the provider keeps only its hash, so nothing can show it again. Put it where your client
+reads request headers, for example a `.mcp.json` entry:
+
+```jsonc
+{
+  "mcpServers": {
+    "fx-desk": {
+      "type": "http",
+      "url": "http://localhost:7346/mcp",
+      "headers": { "Authorization": "Bearer mcpk_…" }
+    }
+  }
+}
+```
+
+Check it by hand:
+
+```bash
+curl -si -X POST http://localhost:7346/mcp -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/list' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
+  "io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1"},
+  "io.modelcontextprotocol/clientCapabilities":{}}}}'
+# HTTP/1.1 401 Unauthorized   WWW-Authenticate: Bearer                     (no key)
+# add -H 'Authorization: Bearer mcpk_…'  → 200 and the tool list
+# a revoked or mistyped key              → 401, WWW-Authenticate: Bearer error="invalid_token"
+```
+
+What the scopes mean: a **read-write** key can call every tool; a **read** key sees and calls only
+a tool name that **every** desk providing it annotates `readOnlyHint: true` and that no launchable
+desk could also answer (here `get-fx-quote`), and any other call is `403` with
+`WWW-Authenticate: Bearer error="insufficient_scope", scope="read-write"` — `targetAppId` naming a
+read-only desk does not help when another desk providing the same name writes. That is only as
+strict as the apps' own annotations, and an order still waits for **Approve** on the desk either
+way. **Revoke** in the router window and the next call with that key is a 401 within a second: the
+provider pushes the revocation to the bridge, which drops its cached verdict at once **and closes
+what the key has open** — its sessions (their GET streams and resource subscriptions; sampling can
+no longer pick them) and its `subscriptions/listen` streams. If the kernel window is down the
+bridge cannot ask, and answers `503` with `Retry-After: 5` rather than telling your client its good
+key is bad. A session (2025-11-25) is bound to the key that opened it, an MCP task is visible only
+to the key that created it, and a session's log channel narrates only its own key's tool calls.
+`/readyz` reports `"mcpAuth": "ApiKey"`. The keys are a labelled deviation from MCP's OAuth SHOULD
+(docs/SPEC-COVERAGE.md, "authorization"). They are a container setting: the dev hub applies no bus
+policy, so any local process could mint a key or forge the provider's answer there, and the bridge
+refuses `--Bridge:McpAuth=ApiKey` without `--Bridge:Transport=openfin`. On the dev hub `/mcp` is open.
+
 **Native intent delivery (kernel mode, container only).** Under OpenFin the kernel
 installs an `interopOverride` broker, and the router delivers intents over a real
 `fdc3.raiseIntent` rather than the bus. To watch it: run `npm run openfin:kernel`,
@@ -990,6 +1044,7 @@ A healthy bridge answers `200`:
   "topology": "kernel",
   "apps":      [ { "appId": "fx-trader", "tools": 2, "resources": 1 } ],
   "launchable":[ { "appId": "fx-sales", "intents": ["CreateFxOrder"] } ],
+  "mcpAuth": "None",                     // "ApiKey" under the container: /mcp wants Authorization: Bearer
   "mcpSessions": 1,
   "mcpListenStreams": 0,
   "fdc3Agents": [ { "name": "acme", "state": "Active", "lastSeen": "2026-07-28T…" } ],

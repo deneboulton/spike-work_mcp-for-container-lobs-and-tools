@@ -33,6 +33,17 @@ public sealed record CatalogTool
     /// views. Null means the spec default of model and app.
     /// </summary>
     public IReadOnlyList<string>? Visibility { get; init; }
+
+    /// <summary>
+    /// Whether a call of this name can only ever reach a provider that declares it read-only:
+    /// EVERY live provider annotates <c>readOnlyHint: true</c>, and the name has no launchable
+    /// (latent) candidate. <see cref="Annotations"/> is the primary provider's alone, and a call can
+    /// be routed to any provider (<c>targetAppId</c>, the elicited pick) or launch a latent, whose
+    /// annotations nobody knows until it runs — so a decision that has to hold for every route,
+    /// such as what a read-only API key may call, reads this and never <see cref="Annotations"/>.
+    /// Fails closed: one provider that is silent or says otherwise, or one latent, makes it false.
+    /// </summary>
+    public bool ReadOnlyEverywhere { get; init; }
 }
 
 public sealed record ToolCallOutcome
@@ -125,7 +136,12 @@ public interface IToolCatalog
     /// model's. The model is the one caller "app" visibility rules out, and for such a client
     /// no host is there to enforce it.
     /// </param>
-    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false);
+    /// <param name="clientKeyId">
+    /// The id of the API key the caller authenticated with, when the front end authenticates by
+    /// key; recorded on the tool-call span as <see cref="McpDiagnostics.ClientKeyIdTag"/> for audit
+    /// and nowhere else. Null when callers are not authenticated.
+    /// </param>
+    Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false, string? clientKeyId = null);
 }
 
 public sealed class ToolCatalog(
@@ -210,11 +226,13 @@ public sealed class ToolCatalog(
         var providers = group.Providers;
         var primary = group.Primary;
         var latents = group.Latents;
+        var readOnlyEverywhere = latents.Count == 0 && providers.All(p => p.Tool.Annotations?.ReadOnlyHint == true);
         if (providers.Count == 1 && latents.Count == 0)
         {
             return new CatalogTool
             {
                 Name = name,
+                ReadOnlyEverywhere = readOnlyEverywhere,
                 Title = primary.Tool.Title,
                 Description = primary.Tool.Description,
                 InputSchema = primary.Tool.InputSchema,
@@ -233,6 +251,7 @@ public sealed class ToolCatalog(
         return new CatalogTool
         {
             Name = name,
+            ReadOnlyEverywhere = readOnlyEverywhere,
             Title = primary.Tool.Title,
             Description =
                 $"{primary.Tool.Description}\n\nMultiple apps can handle this tool: {described}. " +
@@ -254,7 +273,7 @@ public sealed class ToolCatalog(
     /// its several exits — <see cref="ToolCallOutcome.IsError"/> already carries the verdict, so
     /// there is exactly one place that needs to read it.
     /// </summary>
-    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false)
+    public async Task<ToolCallOutcome> CallAsync(string name, IDictionary<string, JsonElement>? arguments, IProgress<InvocationProgress>? progress, IInteractionGate gate, CancellationToken ct, bool taskAugmented = false, ActivityContext trace = default, bool clientRendersViews = false, string? clientKeyId = null)
     {
         // ActivityKind.Server, parented to the caller's context when it sent one: from the
         // agent's point of view the bridge is the server that took its request, and its trace
@@ -262,6 +281,7 @@ public sealed class ToolCatalog(
         // dispatch span the bus leg records, rather than a fresh root at the bridge's door.
         using var activity = diagnostics?.StartActivity(McpDiagnostics.ToolCallActivityName, ActivityKind.Server, trace);
         activity?.SetTag(DiagnosticTags.Tool, name);
+        if (clientKeyId is not null) activity?.SetTag(McpDiagnostics.ClientKeyIdTag, clientKeyId);
         var started = Stopwatch.GetTimestamp();
         var outcome = DiagnosticOutcomes.Error;
         var unknownTool = false;

@@ -51,6 +51,51 @@ public class BridgeOptionsTests
         Assert.Empty(Validate(new BridgeOptions { Transport = "wshub", Topology = topology }));
     }
 
+    // ---- Bridge:McpAuth ----------------------------------------------------------------------
+
+    [Fact]
+    public void The_container_transport_authenticates_mcp_with_api_keys_by_default()
+    {
+        var options = new BridgeOptions { Transport = "openfin", Topology = "kernel", BusKey = "issued-key" };
+        Assert.Empty(Validate(options));
+        Assert.Equal(BridgeOptions.McpAuthApiKey, options.EffectiveMcpAuth);
+    }
+
+    [Fact]
+    public void The_container_transport_refuses_an_unauthenticated_mcp_endpoint_and_says_why()
+    {
+        var error = Assert.Single(Validate(new BridgeOptions { Transport = "openfin", Topology = "kernel", BusKey = "issued-key", McpAuth = "None" }));
+        Assert.Contains(nameof(BridgeOptions.McpAuth), error.MemberNames);
+        Assert.Contains("Bridge:McpAuth=ApiKey", error.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_dev_hub_leaves_mcp_open_by_default()
+    {
+        Assert.Equal(BridgeOptions.McpAuthNone, new BridgeOptions { Transport = "wshub" }.EffectiveMcpAuth);
+        Assert.Empty(Validate(new BridgeOptions { Transport = "wshub", McpAuth = "None" }));
+    }
+
+    [Theory]
+    [InlineData("app-direct")]
+    [InlineData("kernel")]
+    public void Api_keys_are_refused_on_the_dev_hub_and_the_message_says_why(string topology)
+    {
+        // The dev hub applies no bus policy, so any local process on it could mint itself a key or
+        // answer the bridge's verify question "valid"; and app-direct has no provider to ask at all.
+        var error = Assert.Single(Validate(new BridgeOptions { Transport = "wshub", Topology = topology, McpAuth = "ApiKey" }));
+        Assert.Contains(nameof(BridgeOptions.McpAuth), error.MemberNames);
+        Assert.Contains("Bridge:Transport=openfin", error.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("no bus policy", error.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_unknown_mcp_auth_mode_is_refused()
+    {
+        Assert.Contains(Validate(new BridgeOptions { Transport = "wshub", McpAuth = "OAuth" }),
+            r => r.MemberNames.Contains(nameof(BridgeOptions.McpAuth)));
+    }
+
     [Fact]
     public void The_key_never_appears_in_the_printed_options()
     {

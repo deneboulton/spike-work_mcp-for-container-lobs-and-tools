@@ -33,6 +33,18 @@ public class TaskStoreTests
     }
 
     [Fact]
+    public void A_task_records_its_owner_and_keeps_it_through_every_transition()
+    {
+        var (store, _) = NewStore();
+        Assert.Null(store.Create("open", "", null).Owner);
+        Assert.Equal("0a1b2c3d", store.Create("t1", "", null, owner: "0a1b2c3d").Owner);
+        store.UpdateStatus("t1", TaskState.Working, "note");
+        Assert.Equal("0a1b2c3d", store.Get("t1")!.Owner);
+        store.StoreResult("t1", TaskState.Completed, System.Text.Json.JsonDocument.Parse("{}").RootElement);
+        Assert.Equal("0a1b2c3d", store.Get("t1")!.Owner);
+    }
+
+    [Fact]
     public void Get_and_result_are_session_scoped()
     {
         var (store, _) = NewStore();

@@ -65,6 +65,15 @@ public sealed class McpListenStream
     /// </summary>
     public TaskCompletionSource Acknowledged { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>The API key id the stream was opened under, or null with keys off.</summary>
+    public string? ApiKeyId { get; init; }
+
+    /// <summary>
+    /// Completed to end the stream from the server side: the client closed it, the host is
+    /// stopping, or the stream's key was revoked. The handler holds the request open until then.
+    /// </summary>
+    public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>The subscription id as JSON — a request id is a string or a number, and the tag must echo whichever it was.</summary>
     public JsonNode? SubscriptionIdNode => Id.Id switch
     {
@@ -84,10 +93,37 @@ public sealed class McpListenStream
 public sealed class McpListenStreams
 {
     private readonly ConcurrentDictionary<string, McpListenStream> _streams = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _revokedKeys = new(StringComparer.Ordinal);
 
     public int Count => _streams.Count;
 
-    public void Add(McpListenStream stream) => _streams[stream.Key] = stream;
+    public void Add(McpListenStream stream)
+    {
+        _streams[stream.Key] = stream;
+        // A stream authenticated a moment before its key was revoked and registered a moment after:
+        // ended on arrival rather than slipping past the revocation.
+        if (stream.ApiKeyId is { } keyId && _revokedKeys.ContainsKey(keyId)) stream.Ended.TrySetResult();
+    }
+
+    /// <summary>
+    /// [MCP 2026-07-28 keys] The key was revoked: every stream opened under it is ended now. It
+    /// leaves this set at once, so the notifier cannot send on it again, and its handler answers the
+    /// listen request with the tagged empty result — the same graceful closure as a host shutdown,
+    /// which is the spec's shape for the server ending a stream. Its handler's exit releases the
+    /// demand it held. Returns how many streams were ended.
+    /// </summary>
+    public int CloseKey(string keyId)
+    {
+        _revokedKeys[keyId] = 0;
+        var closed = 0;
+        foreach (var (key, stream) in _streams)
+        {
+            if (stream.ApiKeyId != keyId || !_streams.TryRemove(key, out _)) continue;
+            closed++;
+            stream.Ended.TrySetResult();
+        }
+        return closed;
+    }
 
     public void Remove(string key) => _streams.TryRemove(key, out _);
 
@@ -160,6 +196,7 @@ internal static class McpListenHandler
             Id = request.JsonRpcRequest.Id,
             Server = request.Server,
             Granted = granted,
+            ApiKeyId = McpApiKeyDefaults.KeyIdOf(request.User),
         };
 
         // Registered BEFORE subscribing, so an update that lands between the two finds the
@@ -204,8 +241,9 @@ internal static class McpListenHandler
             // The client's close arrives as cancellation ("close the SSE stream (HTTP)"); the
             // host's shutdown arrives through the application lifetime, and is the one case the
             // spec asks us to answer: "it SHOULD respond to the original `subscriptions/listen`
-            // request with an empty result before closing the stream".
-            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // request with an empty result before closing the stream". A revoked key ends it the
+            // same way (McpListenStreams.CloseKey completes the same source).
+            var ended = stream.Ended;
             using var onClientClosed = ct.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), ended);
             using var onHostStopping = lifetime.ApplicationStopping.Register(static state => ((TaskCompletionSource)state!).TrySetResult(), ended);
             await ended.Task.ConfigureAwait(false);

@@ -106,17 +106,25 @@ public sealed class McpLogForwarder : IDisposable
     public void SetLevel(string sessionId, LoggingLevel level) => _router.SetLevel(sessionId, FromMcp(level));
 
     // ---- explicit Server-layer lifecycle points --------------------------------
+    //
+    // [MCP 2026-07-28 keys] Narration of ONE caller's activity — its tool calls, its launch stages,
+    // its resource subscriptions — goes only to sessions opened under the caller's own API key.
+    // Broadcasting it would let every connected client watch every other client: a read-only key's
+    // session would learn the names of the write tools another key calls, the apps it launches and
+    // what it subscribes to, which is exactly the separation keys exist to make. With keys off the
+    // caller's key is null and the narration goes to every session, as before. Registry lifecycle
+    // (an app registered or evicted) is nobody's activity and stays broadcast.
 
-    public void ToolDispatched(string tool) =>
-        _router.Emit(LoggerTools, BridgeLogLevel.Info, $"tool call dispatched: {tool}",
+    public void ToolDispatched(string tool, string? keyId = null) =>
+        EmitForKey(keyId, LoggerTools, BridgeLogLevel.Info, $"tool call dispatched: {tool}",
             new Dictionary<string, object?> { ["tool"] = tool });
 
-    public void ToolCompleted(string tool, string? answeredBy, double durationMs, bool isError)
+    public void ToolCompleted(string tool, string? answeredBy, double durationMs, bool isError, string? keyId = null)
     {
         var outcome = isError ? "error" : "ok";
         // A failed call is a warning (visible at the default level); a success is info.
         var level = isError ? BridgeLogLevel.Warning : BridgeLogLevel.Info;
-        _router.Emit(LoggerTools, level,
+        EmitForKey(keyId, LoggerTools, level,
             $"tool call {outcome}: {tool}{(answeredBy is null ? "" : $" → {answeredBy}")} in {durationMs:F0}ms",
             new Dictionary<string, object?>
             {
@@ -128,11 +136,11 @@ public sealed class McpLogForwarder : IDisposable
     }
 
     public void ResourceSubscribed(string uri, string sessionId) =>
-        _router.Emit(LoggerResources, BridgeLogLevel.Info, $"resource subscribe: {uri}",
+        EmitForKey(_sessions.KeyOf(sessionId), LoggerResources, BridgeLogLevel.Info, $"resource subscribe: {uri}",
             new Dictionary<string, object?> { ["uri"] = uri });
 
     public void ResourceUnsubscribed(string uri, string sessionId) =>
-        _router.Emit(LoggerResources, BridgeLogLevel.Info, $"resource unsubscribe: {uri}",
+        EmitForKey(_sessions.KeyOf(sessionId), LoggerResources, BridgeLogLevel.Info, $"resource unsubscribe: {uri}",
             new Dictionary<string, object?> { ["uri"] = uri });
 
     /// <summary>
@@ -140,8 +148,22 @@ public sealed class McpLogForwarder : IDisposable
     /// client sees as notifications/progress (when it sent a token) is also available as
     /// a log line (when it turned logging up), so either lens tells the hop story.
     /// </summary>
-    public void LaunchStage(string message) =>
-        _router.Emit(LoggerLaunch, BridgeLogLevel.Info, message);
+    public void LaunchStage(string message, string? keyId = null) =>
+        EmitForKey(keyId, LoggerLaunch, BridgeLogLevel.Info, message);
+
+    /// <summary>To every session when <paramref name="keyId"/> is null (keys off), else only to that key's sessions.</summary>
+    private void EmitForKey(string? keyId, string logger, BridgeLogLevel level, string message, IReadOnlyDictionary<string, object?>? data = null)
+    {
+        if (keyId is null)
+        {
+            _router.Emit(logger, level, message, data);
+            return;
+        }
+        foreach (var sessionId in _sessions.SessionsOf(keyId))
+        {
+            _router.EmitTo(sessionId, logger, level, message, data);
+        }
+    }
 
     // ---- source handlers -------------------------------------------------------
 

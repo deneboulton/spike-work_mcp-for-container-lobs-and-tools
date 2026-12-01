@@ -585,6 +585,55 @@ describe('bus hub', () => {
     });
   });
 
+  describe('API-key queries on platform/kernel/query (narrower than the topic)', () => {
+    const query = (client: Participant, source: { appId: string; instanceId: string }, payload: unknown) =>
+      client.client.dispatch('env', {
+        envelope: createEnvelope({ kind: 'request', topic: KernelTopics.kernelQuery, source, payload }),
+      });
+    const verify = { type: 'kernel.query.apiKeyVerify', sha256: 'a'.repeat(64) };
+    const managing = [
+      { type: 'kernel.query.apiKeyCreate', label: 'cli', scope: 'read' },
+      { type: 'kernel.query.apiKeyList' },
+      { type: 'kernel.query.apiKeyRevoke', keyId: '0a1b2c3d' },
+    ];
+
+    it('admits verify only from the bridge role', async () => {
+      const { seat } = await setup();
+      const router = await seat(ROUTER, 'router-1');
+      const bridge = await seat(BRIDGE, 'bridge-1', { key: KEY });
+      await router.sub(KernelTopics.kernelQuery);
+      await expect(query(router, { appId: 'interop-router', instanceId: 'router-1' }, verify)).rejects.toThrow(
+        /UNAUTHORIZED: .*apiKeyVerify.*bridge/,
+      );
+      await query(bridge, { appId: 'mcp-bridge', instanceId: 'bridge-1' }, verify);
+      await tick();
+      expect(router.received).toHaveLength(1);
+    });
+
+    it.each(managing)('admits $type only from the router role', async (payload) => {
+      const { seat } = await setup();
+      const router = await seat(ROUTER, 'router-1');
+      const bridge = await seat(BRIDGE, 'bridge-1', { key: KEY });
+      await bridge.sub(KernelTopics.kernelQuery);
+      await expect(query(bridge, { appId: 'mcp-bridge', instanceId: 'bridge-1' }, payload)).rejects.toThrow(
+        /UNAUTHORIZED: .*router/,
+      );
+      await query(router, { appId: 'interop-router', instanceId: 'router-1' }, payload);
+      await tick();
+      expect(bridge.received).toHaveLength(1);
+    });
+
+    it('leaves the topic’s other questions to every platform role, as before', async () => {
+      const { seat } = await setup();
+      const router = await seat(ROUTER, 'router-1');
+      const bridge = await seat(BRIDGE, 'bridge-1', { key: KEY });
+      await router.sub(KernelTopics.kernelQuery);
+      await query(bridge, { appId: 'mcp-bridge', instanceId: 'bridge-1' }, { type: 'kernel.query.handlers', intent: 'X' });
+      await tick();
+      expect(router.received).toHaveLength(1);
+    });
+  });
+
   describe('a topic outside every family', () => {
     it('is refused to subscribe and to send', async () => {
       const { seat } = await setup();

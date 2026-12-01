@@ -85,15 +85,24 @@ internal static class McpHarness
         ClientCapabilities? capabilities = null,
         McpClientHandlers? handlers = null,
         string? protocolVersion = LegacyRevision,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? apiKey = null)
     {
+        // A key, when the host runs Bridge:McpAuth=ApiKey, rides every request the way a real client
+        // sends it: "authorization MUST be included in every HTTP request from client to server"
+        // (spec/mcp/2026-07-28 basic/authorization/index.mdx), as `Authorization: Bearer <key>`.
+        var http = host.CreateClient();
+        if (apiKey is not null)
+        {
+            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+        }
         var transport = new HttpClientTransport(
             new HttpClientTransportOptions
             {
                 Endpoint = new Uri(host.Server.BaseAddress, "/mcp"),
                 TransportMode = HttpTransportMode.StreamableHttp,
             },
-            host.CreateClient(),
+            http,
             NullLoggerFactory.Instance,
             ownsHttpClient: true);
 
@@ -121,8 +130,9 @@ internal static class McpHarness
         BridgeHost host,
         ClientCapabilities? capabilities = null,
         McpClientHandlers? handlers = null,
-        CancellationToken ct = default) =>
-        ConnectClientAsync(host, capabilities, handlers, protocolVersion: null, ct);
+        CancellationToken ct = default,
+        string? apiKey = null) =>
+        ConnectClientAsync(host, capabilities, handlers, protocolVersion: null, ct, apiKey);
 
     /// <summary>The MCP session count the host reports on <c>/readyz</c>.</summary>
     public static Task<int> McpSessionsAsync(BridgeHost host) => ReadyzCountAsync(host, "mcpSessions");
@@ -218,6 +228,9 @@ internal sealed class FakeApp : IAsyncDisposable
         await bus.StartAsync(ct).ConfigureAwait(false);
         return new FakeApp(appId, id, bus);
     }
+
+    /// <summary>A plain publish on any topic, as this app (a fake provider's push, say).</summary>
+    public void Publish(string topic, object payload) => _bus.Publish(topic, payload);
 
     /// <summary>A plain request on any topic, as this app; for surfaces with no dedicated helper here.</summary>
     public Task<JsonElement> RequestAsync(string topic, object payload, TimeSpan timeout, CancellationToken ct = default) =>
@@ -547,14 +560,14 @@ internal sealed class ListenStream : IAsyncDisposable
     /// spec's own shape, e.g. <c>new { toolsListChanged = true, resourceSubscriptions = new[] { uri } }</c>).
     /// Returns once the response headers are in; frames arrive on <see cref="Messages"/>.
     /// </summary>
-    public static async Task<ListenStream> OpenAsync(BridgeHost host, object notifications, long requestId = 1)
+    public static async Task<ListenStream> OpenAsync(BridgeHost host, object notifications, long requestId = 1, string? apiKey = null)
     {
         var stream = new ListenStream(host.CreateClient(), requestId);
-        await stream.StartAsync(notifications).ConfigureAwait(false);
+        await stream.StartAsync(notifications, apiKey).ConfigureAwait(false);
         return stream;
     }
 
-    private async Task StartAsync(object notifications)
+    private async Task StartAsync(object notifications, string? apiKey)
     {
         var body = new
         {
@@ -578,6 +591,7 @@ internal sealed class ListenStream : IAsyncDisposable
         };
         request.Headers.Add("MCP-Protocol-Version", ModernRevision);
         request.Headers.Add("Mcp-Method", RequestMethods.SubscriptionsListen);
+        if (apiKey is not null) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
         request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
 

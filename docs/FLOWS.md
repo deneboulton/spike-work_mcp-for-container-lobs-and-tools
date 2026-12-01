@@ -120,6 +120,66 @@ that created it first, naming the kernel window, looks exactly like the kernel),
 happens here: if the name is already taken the kernel fails closed, starts no hub and no seat of its
 own, and shows the bus as compromised with an `unauthorized` entry.
 
+## API keys: creating one, and a verified call
+
+What to notice: **the provider decides, the bridge only asks, and the key never leaves the client
+it was pasted into.** The user mints a key in the router window; the provider keeps only its
+SHA-256. An AI client sends the key on every request; the bridge hashes it and asks the provider,
+over the bus, whether that hash is a live key. The bus hub lets only the router manage keys and only
+the bridge verify them. `[MCP 2026-07-28]` This is a labelled deviation from the authorization
+page's OAuth SHOULD; the status codes are the page's.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as User (router window)
+    participant R as Interop Router
+    participant H as Bus hub (kernel window)
+    participant K as Kernel + ApiKeyService
+    participant C as AI client
+    participant B as Bridge /mcp
+
+    U->>R: Create key "Claude Desktop", scope read-write
+    R->>H: kernel.query.apiKeyCreate on platform/kernel/query
+    Note over H: router role only (any other role: UNAUTHORIZED)
+    H->>K: delivered
+    Note over K: key = mcpk_ + 32 random bytes<br/>stores {keyId, label, scope, createdAt, sha256} in localStorage
+    K-->>R: {keyId, key} — the only time the key exists outside the client
+    R-->>U: shown once, with Copy — "you won't see this again"
+    U->>C: paste into the client's config
+    C->>B: POST /mcp tools/list, Authorization: Bearer mcpk_…
+    Note over B: Origin check first (403 if a listed origin is not matched)
+    B->>H: kernel.query.apiKeyVerify {sha256} on platform/kernel/query
+    Note over H: bridge role only
+    H->>K: delivered
+    K-->>B: {valid: true, keyId, label, scope}
+    Note over B: cached 30 s by hash<br/>User = NameIdentifier keyId + mcp.key.scope
+    B-->>C: 200 — tools/list (a read key sees only readOnlyHint tools)
+    C->>B: POST /mcp tools/call (same key)
+    Note over B: cache hit — no bus round trip
+    B-->>C: 200 — result, span tagged mcp.client.key_id
+    U->>R: Revoke
+    R->>H: kernel.query.apiKeyRevoke {keyId}
+    H->>K: delivered
+    K-->>R: {revoked: true}
+    K->>B: kernel.apiKeyRevoked {keyId} on platform/kernel/bridge
+    Note over B: drops every cached verdict for keyId at once<br/>closes the key's sessions and listen streams
+    C->>B: POST /mcp tools/call (same key)
+    B->>H: kernel.query.apiKeyVerify {sha256}
+    K-->>B: {valid: false}
+    B-->>C: 401 WWW-Authenticate: Bearer error="invalid_token"
+```
+
+The other answers a client can get: no `Authorization` header is `401` with a plain `Bearer`
+challenge; a `read` key's call of a tool not annotated read-only is `403` with `Bearer
+error="insufficient_scope", scope="read-write"`; and a provider that cannot be asked (bus down,
+no answer in 3 s) is `503` with `Retry-After: 5`, never a 401, so a client is not told a good key
+is bad. A 2025-11-25 session is bound by the SDK to the key that opened it, and a task to the key
+that created it: another key's `tasks/get` is "Unknown task", exactly as for an id never issued.
+A `read` key may call a name only if every desk providing it annotates it read-only and no
+launchable desk could answer it. Keys exist only on the container: the dev hub has no bus policy,
+and the bridge refuses `Bridge:McpAuth=ApiKey` there.
+
 ## Capability registration (kernel topology)
 
 What to notice: the app's ack comes from the *kernel* (its registration authority);
@@ -1370,11 +1430,11 @@ sequenceDiagram
 |---|---|---|
 | `platform/control` | request + publish | app-facing control plane: `bridge.hello`, `capabilities.register` → ack, `heartbeat`, `capabilities.unregister` (from an app on graceful close, **and from the kernel on eviction** so the router releases native demand), `bridge.resync`, `task.complete` (deferred terminal result) |
 | `platform/sampling` | request | `sampling.createMessage` — the one **app-initiated, bridge-answered** request (the inverted arrow). Answered by the bridge in app-direct (dev hub only); owned by the kernel and forwarded to the bridge link in kernel topology |
-| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry` |
+| `platform/kernel/bridge` | request + publish | kernel↔bridge link: forwarded control messages (incl. `task.complete`), forwarded `sampling.createMessage` requests, bridge's `hello`/`resync`, `kernel.registry`, `kernel.apiKeyRevoked {keyId}` (the bridge drops that key's cached verdicts) |
 | `platform/fdc3/remote` | request | container → bridge remote intents: `fdc3.remote.findIntent` / `fdc3.remote.findIntentsByContext` (peer fan-out, answered with the `sources`/`errorSources`/`errorDetails` trio; a `findIntentsByContext` that finds nothing and had no failing peer is `NoAppsFound`, the same rule as `findIntent`) and `fdc3.remote.raiseIntent` (forwarded to the owning agent; **both** raise phases come back on the one response) |
 | `platform/kernel/ingress` | request | `kernel.ingress {invocation}` from satellites (the bridge) |
 | `platform/router/route` | request | `router.route {invocation}`, kernel → router after the gate |
-| `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances; `kernel.query.busKey` → the bus key (platform roles only on the container bus, which is why the router can show it and a desk cannot read it) |
+| `platform/kernel/query` | request | `kernel.query.handlers {intent}` → live instances; `kernel.query.busKey` → the bus key (platform roles only on the container bus, which is why the router can show it and a desk cannot read it); the router's launch reports; `kernel.query.apiKeyCreate`/`apiKeyList`/`apiKeyRevoke` (router role only) and `kernel.query.apiKeyVerify {sha256}` → `{valid, keyId?, label?, scope?}` (bridge role only) |
 | `platform/intents/<name>` | request | `intent.raise {context, target?}` → IntentResolution-style response (optionally a `platform.toolResult` wrapper carrying `resourceLinks`) |
 | `platform/channels/<id>` | publish + request | `channel.data`, `channel.listeners`, `channel.snapshot` (request); on the container bus sent only by platform roles and the ONE app that owns `<id>` (a second app's declaration is refused at registration) |
 | `platform/broadcast/<type>` | publish | FDC3-style context broadcast (e.g. `demo.fx.instrument`) |

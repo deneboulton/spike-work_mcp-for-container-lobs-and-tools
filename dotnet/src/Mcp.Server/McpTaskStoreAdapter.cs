@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Mcp.Core.Bridge;
+using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using Platform.Core.Bridge;
@@ -64,12 +65,44 @@ internal sealed class McpTaskStoreAdapter : IMcpTaskStore
     private readonly object _inputGate = new();
     private readonly Dictionary<string, Dictionary<string, InputRequest>> _inputRequests = new(StringComparer.Ordinal);
 
-    private sealed record Binding(ITaskStore Store, BridgeOptions Options);
+    private sealed record Binding(ITaskStore Store, BridgeOptions Options, IHttpContextAccessor Http);
 
     public event Action<InputResponseReceivedEventArgs>? InputResponseReceived;
 
-    /// <summary>Hand the adapter the DI-resolved store and options. Called exactly once, before any request.</summary>
-    public void Bind(ITaskStore store, BridgeOptions options) => _binding = new Binding(store, options);
+    /// <summary>Hand the adapter the DI-resolved store, options and request accessor. Called exactly once, before any request.</summary>
+    public void Bind(ITaskStore store, BridgeOptions options, IHttpContextAccessor http) => _binding = new Binding(store, options, http);
+
+    // ---- ownership ------------------------------------------------------------------------------
+    //
+    // [MCP 2026-07-28] With Bridge:McpAuth=ApiKey a task belongs to the API key whose tools/call
+    // created it. SEP-2663 addresses a task by id alone, so without this any client that learned
+    // an id (a log line, a shared screen) could read another client's result or cancel its call.
+    // The rule: a task created under key K is visible only to requests authenticated as K, and to
+    // everyone else it is answered EXACTLY as an unknown task — the same error, from the same code
+    // path, at the same cost (a dictionary lookup either way) — so whether a task exists never
+    // leaks. With keys off, every owner is null and everything is visible, as before.
+    //
+    // The caller is read from IHttpContextAccessor, because the extension's store interface carries
+    // no request. That makes this adapter the ONE HTTP-aware piece of the task path, kept in Server;
+    // Core records the owner and never judges it. It works because the SDK flows each HTTP request's
+    // ExecutionContext into the handlers it runs for that request (FlowExecutionContextFromRequests,
+    // the default), so the accessor holds the request being served.
+    //
+    // Only the CLIENT-facing calls judge ownership: tasks/get (GetTaskAsync), tasks/update
+    // (ResolveInputRequestsAsync) and tasks/cancel (via the handler wrapper GuardTaskCancel in
+    // McpSurfaceExtensions, which must also stop the extension tripping the task's token). The
+    // background executor's own calls (SetCompleted/Failed/Cancelled, SetInputRequests) run after
+    // the creating request has ended, with no caller to judge, and are never refused.
+
+    /// <summary>The API key id of the request being served, or null when there is none (keys off, or no request).</summary>
+    private string? CallerKeyId => McpApiKeyDefaults.KeyIdOf(Bound.Http.HttpContext?.User);
+
+    /// <summary>Whether the request being served may see this task: same owner, where both may be null.</summary>
+    public bool IsVisibleToCaller(string taskId) =>
+        Bound.Store.Get(taskId) is not { } record || string.Equals(record.Owner, CallerKeyId, StringComparison.Ordinal);
+
+    /// <summary>A task id that names no task, for answering a foreign id exactly as an unknown one.</summary>
+    public static string NoSuchTaskId() => "unknown-" + Guid.NewGuid().ToString("N");
 
     private Binding Bound => _binding ?? throw new InvalidOperationException(
         "the MCP task store was used before AddMcpSurface bound it to the platform task store");
@@ -82,11 +115,15 @@ internal sealed class McpTaskStoreAdapter : IMcpTaskStore
     /// </summary>
     private TimeSpan Retention => TimeSpan.FromMilliseconds(Bound.Options.TaskRetentionMs);
 
+    // Called inside the tools/call request that asked for a task, so the caller is the creator.
     public Task<McpTaskInfo> CreateTaskAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult(ToTaskInfo(Bound.Store.Create(Guid.NewGuid().ToString("N"), NoSession, Retention)));
+        Task.FromResult(ToTaskInfo(Bound.Store.Create(Guid.NewGuid().ToString("N"), NoSession, Retention, owner: CallerKeyId)));
 
+    // null is the extension's "Unknown task" (-32602): a foreign task gets exactly that.
     public Task<McpTaskInfo?> GetTaskAsync(string taskId, CancellationToken cancellationToken = default) =>
-        Task.FromResult(Bound.Store.Get(taskId) is { } record ? ToTaskInfo(record) : null);
+        Task.FromResult(Bound.Store.Get(taskId) is { } record && string.Equals(record.Owner, CallerKeyId, StringComparison.Ordinal)
+            ? ToTaskInfo(record)
+            : null);
 
     public Task SetCompletedAsync(string taskId, JsonElement result, CancellationToken cancellationToken = default)
     {
@@ -125,6 +162,10 @@ internal sealed class McpTaskStoreAdapter : IMcpTaskStore
 
     public Task ResolveInputRequestsAsync(string taskId, IDictionary<string, InputResponse> inputResponses, CancellationToken cancellationToken = default)
     {
+        // Another key's task: answered as tasks/update answers an unknown id (an empty result),
+        // and its answers are delivered to nobody — raising the event would hand this caller's
+        // responses to the owner's running call.
+        if (!IsVisibleToCaller(taskId)) return Task.CompletedTask;
         lock (_inputGate)
         {
             if (_inputRequests.TryGetValue(taskId, out var pending))

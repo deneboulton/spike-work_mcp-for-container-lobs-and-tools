@@ -36,7 +36,10 @@ asking every connected agent, never registered into `CapabilityRegistry`.
   already refused: `/fdc3` and `/mcp` admit a request carrying an `Origin` only if it is listed
   (`Fdc3:AllowedOrigins`, `Bridge:McpAllowedOrigins`; both empty by default), while an absent
   `Origin` (every native client) is admitted. That is scoping, not authentication — a local
-  process can omit the header.
+  process can omit the header. `/mcp` is the exception under the container: there it requires a
+  user-issued API key (`Bridge:McpAuth=ApiKey`; ARCHITECTURE "API keys on /mcp"), a labelled
+  deviation from MCP's OAuth SHOULD. Nothing yet binds a key to the client process that presents
+  it, so a key copied out of a client's config works from any local process until revoked.
 - **Production:** implement `IAgentAuthenticator` against the spec's JWT scheme (`sub` = signing
   key UUID, `iat` = timestamp) and set `Fdc3:AuthRequired=true`. The seam and the
   `authRequired`/`authenticationFailed` path are complete; only the verifier is missing (and it

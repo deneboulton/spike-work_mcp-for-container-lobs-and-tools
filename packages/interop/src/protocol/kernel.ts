@@ -22,9 +22,11 @@ import { IconSchema } from './capabilities.js';
  *                              invocation to the Interop Router for delivery.
  *   platform/router/route    — kernel → Interop Router delivery requests
  *                              (post-validation).
- *   platform/kernel/query    — liveness queries: the router asks the kernel (the
- *                              registration authority) which live instances handle
- *                              an intent, rather than keeping its own shadow registry.
+ *   platform/kernel/query    — questions for the provider, role-only: the router asks
+ *                              the kernel (the registration authority) which live
+ *                              instances handle an intent, rather than keeping its own
+ *                              shadow registry; it also reports launches and manages
+ *                              API keys here, and the bridge verifies a presented key.
  *
  * Data-plane traffic (channel data, snapshots, listener counts) has no topic here: it never
  * passes the kernel's control plane. On the bus plane it is point-to-point between app and
@@ -194,12 +196,128 @@ export const KernelQueryLaunchResponseSchema = z.object({
 });
 export type KernelQueryLaunchResponse = z.infer<typeof KernelQueryLaunchResponseSchema>;
 
+// ---------------------------------------------------------------------------------------------
+// User-issued API keys for the bridge's `/mcp` endpoint.
+//
+// The provider (the kernel window) is the authority: it mints keys, stores only their SHA-256, and
+// answers whether a presented hash belongs to a live key. The bridge never holds the key list; it
+// hashes what a client presented and asks. Two of these messages cross the language boundary —
+// verify (bridge → provider) and the revocation push (provider → bridge) — and are twinned in
+// dotnet/src/Platform.Core/Protocol/KernelMessages.cs. Create, list and revoke are spoken only
+// between the router window and the provider, so they are TypeScript-only, like the bus key.
+//
+// Who may send which is decided by the container bus hub's policy (`busPolicy.ts`): verify only
+// from the bridge role, the other three only from the router role.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What a key may do on `/mcp`. `read` sees and calls only tools whose annotations say
+ * `readOnlyHint: true`, and reads resources; `read-write` may call every tool. The scope is only as
+ * strict as the apps' own annotations, which is stated wherever it is shown to a person.
+ */
+export const ApiKeyScopeSchema = z.enum(['read', 'read-write']);
+export type ApiKeyScope = z.infer<typeof ApiKeyScopeSchema>;
+
+/** A key's public id: 8 lower-case hex characters, independent of the secret. */
+export const ApiKeyIdSchema = z.string().regex(/^[0-9a-f]{8}$/);
+
+/** A SHA-256 digest as the wire carries it: 64 lower-case hex characters. */
+export const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** The label a person gives a key so they can tell it apart in the list (shown, never secret). */
+export const ApiKeyLabelSchema = z.string().trim().min(1).max(64);
+
+/**
+ * Request on `platform/kernel/query`, bridge role only: is this the hash of a live key? The bridge
+ * sends the hash, never the key, so the secret a client presented does not travel past the
+ * process it was presented to.
+ */
+export const KernelQueryApiKeyVerifySchema = z.object({
+  type: z.literal('kernel.query.apiKeyVerify'),
+  sha256: Sha256HexSchema,
+});
+export type KernelQueryApiKeyVerify = z.infer<typeof KernelQueryApiKeyVerifySchema>;
+
+/** The provider's verdict. A refusal says nothing else: no reason, so no oracle. */
+export const KernelQueryApiKeyVerifyResponseSchema = z.discriminatedUnion('valid', [
+  z.object({ valid: z.literal(true), keyId: ApiKeyIdSchema, label: z.string(), scope: ApiKeyScopeSchema }),
+  z.object({ valid: z.literal(false) }),
+]);
+export type KernelQueryApiKeyVerifyResponse = z.infer<typeof KernelQueryApiKeyVerifyResponseSchema>;
+
+/** Request on `platform/kernel/query`, router role only: mint a key. */
+export const KernelQueryApiKeyCreateSchema = z.object({
+  type: z.literal('kernel.query.apiKeyCreate'),
+  label: ApiKeyLabelSchema,
+  scope: ApiKeyScopeSchema,
+});
+export type KernelQueryApiKeyCreate = z.infer<typeof KernelQueryApiKeyCreateSchema>;
+
+/** The one and only time the full key exists outside the client it is pasted into. */
+export const KernelQueryApiKeyCreateResponseSchema = z.object({
+  keyId: ApiKeyIdSchema,
+  key: z.string().min(1),
+});
+export type KernelQueryApiKeyCreateResponse = z.infer<typeof KernelQueryApiKeyCreateResponseSchema>;
+
+/** Request on `platform/kernel/query`, router role only: the keys, for the router window's list. */
+export const KernelQueryApiKeyListSchema = z.object({
+  type: z.literal('kernel.query.apiKeyList'),
+});
+export type KernelQueryApiKeyList = z.infer<typeof KernelQueryApiKeyListSchema>;
+
+/** One listed key. No hash: the list is for a person, and a hash is no use to one. Times are epoch ms. */
+export const ApiKeySummarySchema = z.object({
+  keyId: ApiKeyIdSchema,
+  label: z.string(),
+  scope: ApiKeyScopeSchema,
+  createdAt: z.number(),
+  lastUsedAt: z.number().optional(),
+});
+export type ApiKeySummary = z.infer<typeof ApiKeySummarySchema>;
+
+export const KernelQueryApiKeyListResponseSchema = z.object({
+  keys: z.array(ApiKeySummarySchema),
+});
+export type KernelQueryApiKeyListResponse = z.infer<typeof KernelQueryApiKeyListResponseSchema>;
+
+/** Request on `platform/kernel/query`, router role only: revoke a key. */
+export const KernelQueryApiKeyRevokeSchema = z.object({
+  type: z.literal('kernel.query.apiKeyRevoke'),
+  keyId: ApiKeyIdSchema,
+});
+export type KernelQueryApiKeyRevoke = z.infer<typeof KernelQueryApiKeyRevokeSchema>;
+
+/** `revoked: false` means no such key (already revoked, or never existed). */
+export const KernelQueryApiKeyRevokeResponseSchema = z.object({
+  revoked: z.boolean(),
+});
+export type KernelQueryApiKeyRevokeResponse = z.infer<typeof KernelQueryApiKeyRevokeResponseSchema>;
+
+/** Payload `type` of the revocation push. */
+export const API_KEY_REVOKED_TYPE = 'kernel.apiKeyRevoked';
+
+/**
+ * Published by the provider on `platform/kernel/bridge` when a key is revoked, so the bridge drops
+ * its cached verdict at once instead of honouring the key until the cache entry expires. The cache
+ * bound remains the backstop for a push that is lost.
+ */
+export const ApiKeyRevokedSchema = z.object({
+  type: z.literal(API_KEY_REVOKED_TYPE),
+  keyId: ApiKeyIdSchema,
+});
+export type ApiKeyRevoked = z.infer<typeof ApiKeyRevokedSchema>;
+
 /** Every request `platform/kernel/query` answers, discriminated by `type`. */
 export const KernelQuerySchema = z.discriminatedUnion('type', [
   KernelQueryHandlersSchema,
   KernelQueryBusKeySchema,
   KernelQueryLaunchSchema,
   KernelQueryLaunchAbortedSchema,
+  KernelQueryApiKeyVerifySchema,
+  KernelQueryApiKeyCreateSchema,
+  KernelQueryApiKeyListSchema,
+  KernelQueryApiKeyRevokeSchema,
 ]);
 export type KernelQuery = z.infer<typeof KernelQuerySchema>;
 

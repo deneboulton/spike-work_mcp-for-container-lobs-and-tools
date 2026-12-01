@@ -37,6 +37,7 @@ import { Fdc3RemoteTopics, KernelTopics, TopicPrefixes, Topics, type Envelope } 
  * | `platform/channels/<id>` | apps and roles | roles, and the app that owns `<id>` | roles, and the app that owns `<id>` |
  * | `platform/sampling` | the provider | app connections | the provider |
  * | kernel/router/FDC3-remote plumbing | platform roles | platform roles | role subscribers |
+ * | …of which the API-key questions on `platform/kernel/query` | — | verify: the bridge; create/list/revoke: the router | role subscribers |
  * | anything else | refused | refused | — |
  *
  * "Broadcast stays open" is a decision, not a default: most broadcast traffic is intra-app
@@ -101,6 +102,32 @@ const ROLE_ONLY: ReadonlySet<string> = new Set([
 ]);
 
 const APP_SCOPED_PREFIXES = [TopicPrefixes.tools, TopicPrefixes.templates, TopicPrefixes.views] as const;
+
+/**
+ * The API-key questions on `platform/kernel/query`, and the ONE role allowed to ask each. The topic
+ * is already role-only; these are narrower, because a role is not a single trust level:
+ * - verify answers "is this hash a live key, and whose?". Only the bridge has a reason to ask, and
+ *   any other asker would be running an oracle over the user's keys.
+ * - create, list and revoke manage the keys, and the operator does that in the router window.
+ *   The bridge must not mint itself a key or revoke the user's; the provider asks nobody.
+ * Judged here, per envelope, so a refusal is loud to the sender (UNAUTHORIZED), like every other
+ * send rule. The control plane checks the same rule again on the attested role it is handed, so the
+ * rule holds even for a hub built with a different policy. Every other question on the topic is
+ * left to every role, as before.
+ */
+const API_KEY_QUERY_ROLES: Readonly<Record<string, BusRole>> = {
+  'kernel.query.apiKeyVerify': 'bridge',
+  'kernel.query.apiKeyCreate': 'router',
+  'kernel.query.apiKeyList': 'router',
+  'kernel.query.apiKeyRevoke': 'router',
+};
+
+/** The one role that may send this payload on `platform/kernel/query`, or undefined when any role may. */
+export function apiKeyQueryRole(payload: unknown): BusRole | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const type = (payload as { type?: unknown }).type;
+  return typeof type === 'string' && Object.hasOwn(API_KEY_QUERY_ROLES, type) ? API_KEY_QUERY_ROLES[type] : undefined;
+}
 
 /**
  * Classify a topic. Exact topics first, then prefixes; a prefix with an empty remainder is not a
@@ -169,9 +196,17 @@ export class PlatformBusPolicy implements BusPolicy {
       case 'replies':
       case 'open':
         return OK;
+      case 'roleOnly': {
+        if (!isRole(p)) return refuse(`only platform roles send on ${topic}`);
+        const only = topic === KernelTopics.kernelQuery ? apiKeyQueryRole(envelope.payload) : undefined;
+        if (only !== undefined && p.role !== only) {
+          const type = (envelope.payload as { type: string }).type;
+          return refuse(`${type} on ${topic} is for the ${only} role only`);
+        }
+        return OK;
+      }
       case 'appScoped':
       case 'intent':
-      case 'roleOnly':
         return isRole(p) ? OK : refuse(`only platform roles send on ${topic}`);
       case 'channel':
         // A channel's traffic is its owner's and the platform's: the owner publishes data and its

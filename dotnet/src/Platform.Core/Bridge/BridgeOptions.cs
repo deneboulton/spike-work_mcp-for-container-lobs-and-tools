@@ -205,13 +205,57 @@ public sealed record BridgeOptions : IValidatableObject
     /// </summary>
     public string? BusKey { get; init; }
 
+    public const string McpAuthApiKey = "ApiKey";
+    public const string McpAuthNone = "None";
+
+    /// <summary>
+    /// How <c>/mcp</c> authenticates its callers: <c>"ApiKey"</c> (every request carries
+    /// <c>Authorization: Bearer &lt;key&gt;</c>, a key the user minted in the router window and the
+    /// platform provider verifies) or <c>"None"</c> (any local process may call). Unset means the
+    /// transport's default: <c>ApiKey</c> on the container's fabric, <c>None</c> on the dev hub, where
+    /// it is scaffolding for running the apps in a browser and the assembled-host test suites. Each
+    /// default is also the only value its transport accepts (see <see cref="Validate"/>).
+    ///
+    /// <para>Why the container REQUIRES keys (see <see cref="Validate"/>): the bridge listens on a
+    /// loopback port, and every process on the machine can reach a loopback port. Without a key, any
+    /// of them could read through <c>/mcp</c> whatever the desks expose to an AI client, which is the
+    /// exact privacy boundary the container bus hub was built to hold.</para>
+    ///
+    /// <para>Not a protocol revision choice: MCP makes authorization optional, and the keys are a
+    /// labelled deviation from its OAuth SHOULD (docs/SPEC-COVERAGE.md). This switch decides only
+    /// whether the Mcp.Server surface asks for one.</para>
+    /// </summary>
+    [AllowedValues(McpAuthApiKey, McpAuthNone, null)]
+    public string? McpAuth { get; init; }
+
+    /// <summary><see cref="McpAuth"/> with the transport's default applied — the mode the surface runs.</summary>
+    public string EffectiveMcpAuth => McpAuth
+        ?? (string.Equals(Transport, "openfin", StringComparison.OrdinalIgnoreCase) ? McpAuthApiKey : McpAuthNone);
+
     /// <summary>
     /// Cross-field rules DataAnnotations cannot express per property. <c>ValidateDataAnnotations</c>
     /// runs this after the property attributes pass, so it shares their <c>ValidateOnStart</c>.
     /// </summary>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (!string.Equals(Transport, "openfin", StringComparison.OrdinalIgnoreCase)) yield break;
+        if (!string.Equals(Transport, "openfin", StringComparison.OrdinalIgnoreCase))
+        {
+            // Keys are only as trustworthy as the fabric the verify question crosses. The dev hub
+            // routes by topic and applies no bus policy, so any local process on it could ask the
+            // provider to mint it a key, or answer the bridge's verify request "valid" itself; and
+            // in app-direct there is no provider to ask at all. So ApiKey is a container setting:
+            // the container bus admits key management from the router role and verification from
+            // the bridge role only, and openfin already implies the kernel topology.
+            if (EffectiveMcpAuth == McpAuthApiKey)
+            {
+                yield return new ValidationResult(
+                    "Bridge:McpAuth=ApiKey requires Bridge:Transport=openfin (and so Bridge:Topology=kernel): the dev hub " +
+                    "applies no bus policy, so any local process could mint itself a key or forge the provider's verify " +
+                    "answer, and app-direct has no provider to ask. Use Bridge:McpAuth=None on the dev hub.",
+                    [nameof(McpAuth)]);
+            }
+            yield break;
+        }
 
         // The container bus is a hub the platform provider (kernel) window hosts, so on that fabric
         // the kernel is always present and always the registration authority: there is no
@@ -231,6 +275,13 @@ public sealed record BridgeOptions : IValidatableObject
                 "Bridge:BusKey is required when Bridge:Transport=openfin: copy the bus key from the Interop Router window.",
                 [nameof(BusKey)]);
         }
+        if (EffectiveMcpAuth != McpAuthApiKey)
+        {
+            yield return new ValidationResult(
+                "Bridge:Transport=openfin requires Bridge:McpAuth=ApiKey: on the container, /mcp is reachable by every " +
+                "process on the machine, so an AI client must present a key minted in the Interop Router window.",
+                [nameof(McpAuth)]);
+        }
     }
 
     /// <summary>
@@ -239,5 +290,5 @@ public sealed record BridgeOptions : IValidatableObject
     /// says only whether a key is set.
     /// </summary>
     public override string ToString() =>
-        $"BridgeOptions {{ Transport = {Transport}, Topology = {Topology}, BusKeyConfigured = {!string.IsNullOrEmpty(BusKey)} }}";
+        $"BridgeOptions {{ Transport = {Transport}, Topology = {Topology}, McpAuth = {EffectiveMcpAuth}, BusKeyConfigured = {!string.IsNullOrEmpty(BusKey)} }}";
 }

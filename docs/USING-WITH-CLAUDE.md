@@ -97,17 +97,30 @@ http://localhost:7346/mcp
 (In a deployed setup it's whatever address your rollout exposes — your admin will tell
 you; the steps are the same.)
 
+**First, an API key.** Under the container the bridge answers only clients that present a key
+you issued. Open the **Interop Router** window, find **API keys**, give the key a label you will
+recognise later (say *Claude Code, my laptop*), choose a scope, and press **Create key**. Copy the
+key it shows (`mcpk_…`) straight away: it is shown once, and nothing can show it again. Pick
+**read** for a Claude that should only look (quotes, the blotter) and **read-write** for one that
+may also place orders. A read key hides every tool its app does not mark as read-only, so it is
+only as strict as those marks, and any order still waits for you to press **Approve** on the desk.
+You can **Revoke** a key in the same panel at any time; the next call with it is refused within a
+second, and Claude's open connection under it is closed. (Keys exist only in the container: in a
+dev browser the bridge runs without them, and you skip this step.)
+
 **Claude Code** (terminal):
 
 ```bash
-claude mcp add --transport http fx-desk http://localhost:7346/mcp
+claude mcp add --transport http fx-desk http://localhost:7346/mcp --header "Authorization: Bearer mcpk_…"
 ```
 
 **Claude Desktop / claude.ai** (custom connector / integration): add a **custom
 connector** pointing at the same URL. The exact menu wording changes as the app
 evolves, so rather than pin it here: open Claude's connector/integration settings, add
-a connector of the **streamable HTTP** type, and paste the URL above. Anthropic's own
-connector documentation has the current click-path — follow that for the latest UI.
+a connector of the **streamable HTTP** type, paste the URL above, and give it the key as an
+`Authorization` header with the value `Bearer mcpk_…` (whatever the settings call a custom
+request header). Anthropic's own connector documentation has the current click-path — follow
+that for the latest UI.
 
 Native MCP clients (Claude Desktop, Claude Code, an MCP client in Node, MCP Inspector's own
 proxy) send no `Origin` header and are always admitted. A client that connects to `/mcp` **from a
@@ -253,6 +266,21 @@ it on demand.
 ---
 
 ## Troubleshooting
+
+**Claude can't connect: `401 Unauthorized`.**
+The bridge wants an API key and did not get a live one. No key at all is a 401 with
+`WWW-Authenticate: Bearer`; a key it does not know — mistyped, or revoked in the router window — is
+a 401 with `error="invalid_token"`. Create a new key in the router window's **API keys** panel and
+give it to Claude as `Authorization: Bearer <key>`.
+
+**`503`, "cannot verify API keys right now".**
+Your key may be fine: the bridge could not reach the container to check it (the kernel window is
+not running, or the bridge has lost the bus). Wait a few seconds and retry; check `/readyz`. Do not
+regenerate the key for this.
+
+**A tool is missing, or a call is refused with `403` and `insufficient_scope`.**
+The key is **read**-only, so Claude sees and may call only the desk's read-only tools. Use a
+**read-write** key for orders.
 
 **The desk's tools aren't in Claude's list (or a tool is missing).**
 The desk window is probably closed. Tools are provided *by the running app* — open the

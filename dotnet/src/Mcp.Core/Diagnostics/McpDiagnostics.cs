@@ -24,6 +24,15 @@ public sealed class McpDiagnostics(BridgeDiagnostics platform)
     /// <summary>The span covering one <c>tools/call</c>, from argument peel to MCP-shaped result.</summary>
     public const string ToolCallActivityName = "mcpbridge.mcp.tool_call";
 
+    /// <summary>
+    /// The API key a <c>tools/call</c> was authenticated by: its public id, never the key or its
+    /// hash. A span tag and deliberately NOT a metric tag: users mint and revoke keys whenever they
+    /// like, so the set of ids is unbounded over a process's life, and every distinct value of a
+    /// metric tag is a time series a collector holds for good. On a span it is one attribute of one
+    /// record, which is what an audit question ("what did this key do?") needs.
+    /// </summary>
+    public const string ClientKeyIdTag = "mcp.client.key_id";
+
     /// <summary>MCP clients attached right now, over streamable HTTP.</summary>
     public UpDownCounter<long> SessionsActive { get; } = platform.Meter.CreateUpDownCounter<long>(
         "mcpbridge.mcp.sessions.active",

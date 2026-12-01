@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Mcp.Core.Bridge;
 using Mcp.Core.Diagnostics;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -92,8 +93,23 @@ public static class McpSurfaceExtensions
         // building McpServerOptions: strictly before the first McpServer exists, and therefore
         // strictly before any tasks/* request can reach it.
         var taskStore = new McpTaskStoreAdapter();
+        services.AddHttpContextAccessor();
         services.AddOptions<McpServerOptions>()
-            .Configure<ITaskStore, BridgeOptions>((_, store, options) => taskStore.Bind(store, options));
+            .Configure<ITaskStore, BridgeOptions, IHttpContextAccessor>((_, store, options, http) => taskStore.Bind(store, options, http));
+
+        // [MCP 2026-07-28] User-issued API keys (Bridge:McpAuth=ApiKey). The scheme is registered
+        // whatever the mode, because whether it applies is an options decision and options are not
+        // bound yet; the handler and the /mcp wrapper both read the mode and stand aside under None.
+        // The verifier is the provider-backed one; tests replace it through this seam.
+        services.AddAuthentication()
+            .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, McpApiKeyAuthenticationHandler>(
+                McpApiKeyDefaults.AuthenticationScheme, configureOptions: null);
+        // One instance behind both seams: the verifier that caches verdicts is the one that hears
+        // the provider's revocation push, so the cache drop and the "close what is open" signal
+        // come from the same event.
+        services.AddSingleton<BusApiKeyVerifier>();
+        services.AddSingleton<IApiKeyVerifier>(sp => sp.GetRequiredService<BusApiKeyVerifier>());
+        services.AddSingleton<IApiKeyRevocations>(sp => sp.GetRequiredService<BusApiKeyVerifier>());
 
         AddDynamicMcpServer(services, taskStore);
 
@@ -192,15 +208,33 @@ public static class McpSurfaceExtensions
                     var logForwarder = context.RequestServices.GetRequiredService<McpLogForwarder>();
                     var bridgeOptions = context.RequestServices.GetRequiredService<BridgeOptions>();
                     var log = context.RequestServices.GetRequiredService<ILogger<McpProtocolSurface>>();
-                    sessions.Add(server);
+                    // [MCP 2026-07-28 keys] The session belongs to the key that opened it, and a
+                    // revocation of that key ends the run through this linked source (see
+                    // McpSessionRegistry.CloseKey); the finally below then releases what it held.
+                    var keyId = McpApiKeyDefaults.KeyIdOf(context.User);
+                    using var revoked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    sessions.Add(server, keyId, () =>
+                    {
+                        try { revoked.Cancel(); }
+                        catch (ObjectDisposedException) { /* the session already ended on its own */ }
+                    });
                     // Register the session with the log forwarder and hand it the session-start
                     // facts (topology/transport) — the first entry in the hop story a client sees
                     // once it turns logging up.
                     logForwarder.OnSessionStarted(sessionId, bridgeOptions.Transport, bridgeOptions.Topology);
-                    log.LogInformation("mcp session {Session} started ({ClientHost})", sessionId, context.Connection.RemoteIpAddress);
+                    // The key id and label, when keys are on: never the key or its hash.
+                    log.LogInformation(
+                        "mcp session {Session} started ({ClientHost}, API key {KeyId} {KeyLabel})",
+                        sessionId, context.Connection.RemoteIpAddress,
+                        keyId ?? "none",
+                        context.User.FindFirst(McpApiKeyDefaults.LabelClaim)?.Value ?? "");
                     try
                     {
-                        await server.RunAsync(ct);
+                        await server.RunAsync(revoked.Token);
+                    }
+                    catch (OperationCanceledException) when (revoked.IsCancellationRequested && !ct.IsCancellationRequested)
+                    {
+                        log.LogInformation("mcp session {Session} closed: API key {KeyId} was revoked", sessionId, keyId);
                     }
                     finally
                     {
@@ -217,6 +251,12 @@ public static class McpSurfaceExtensions
                 var catalog = ctx.Services!.GetRequiredService<IToolCatalog>();
                 var rendersViews = McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities);
                 var tools = catalog.List(rendersViews);
+                // [MCP 2026-07-28] A read-only API key sees only what it may call: names every live
+                // provider annotates readOnlyHint and no latent could answer (McpScopeGate holds the
+                // rule and its caveat). The user is per request on both eras: the SDK copies the authenticated HttpContext.User
+                // onto each JSON-RPC message it reads, sessions included.
+                var readOnlyKey = McpApiKeyDefaults.IsReadOnly(ctx.User);
+                if (readOnlyKey) tools = [.. tools.Where(t => t.ReadOnlyEverywhere)];
                 return ValueTask.FromResult(new ListToolsResult
                 {
                     // "Servers SHOULD return tools from `tools/list` in a deterministic order to
@@ -245,7 +285,11 @@ public static class McpSurfaceExtensions
                     // but only in the safe direction. The list it marks is the plain one, which
                     // holds nothing a UI client must not see. The dangerous direction would be a
                     // UI list marked public, and that one is never computed from a second read.
-                    CacheScope = McpSurfaceMap.ScopeFor(varies: McpSurfaceMap.Presents(
+                    //
+                    // A caller authenticated by key makes the list private outright: what it holds
+                    // depends on the key's scope, and "Caches MUST NOT be shared across
+                    // authorization contexts" (spec/mcp/2026-07-28 server/utilities/caching.mdx).
+                    CacheScope = McpSurfaceMap.ScopeFor(varies: McpApiKeyDefaults.KeyIdOf(ctx.User) is not null || McpSurfaceMap.Presents(
                         rendersViews ? tools : catalog.List(clientRendersViews: true))),
                 });
             })
@@ -265,7 +309,8 @@ public static class McpSurfaceExtensions
                     ctx.Params!.ProgressToken,
                     logForwarder,
                     TimeSpan.FromMilliseconds(bridgeOptions.ProgressThrottleMs),
-                    relayLog);
+                    relayLog,
+                    McpApiKeyDefaults.KeyIdOf(ctx.User));
 
                 // Human-in-the-loop seam for this call: multi-provider disambiguation and
                 // launch consent. The gate self-gates on the client's declared elicitation
@@ -299,7 +344,17 @@ public static class McpSurfaceExtensions
                     };
                 }
 
-                logForwarder.ToolDispatched(ctx.Params.Name);
+                // [MCP 2026-07-28] The read-key rule again, at the handler. McpScopeGate already
+                // refused this at HTTP level from the body it parsed; this is the same rule against
+                // the params the SDK parsed, so a body that reads one way to the gate and another to
+                // the SDK cannot slip a write past it.
+                if (McpApiKeyDefaults.IsReadOnly(ctx.User) && !McpScopeGate.ReadKeyMayCall(catalog, ctx.Params.Name))
+                {
+                    throw new McpProtocolException(
+                        $"insufficient_scope: '{ctx.Params.Name}' needs a read-write API key", McpErrorCode.InvalidRequest);
+                }
+
+                logForwarder.ToolDispatched(ctx.Params.Name, McpApiKeyDefaults.KeyIdOf(ctx.User));
 
                 // Whether the client opted THIS call into the tasks extension. The extension's own
                 // filter has already decided the same thing by the time we get here — it created
@@ -316,9 +371,10 @@ public static class McpSurfaceExtensions
                     var outcome = await catalog.CallAsync(
                         ctx.Params.Name, ctx.Params.Arguments, progress, gate, ct, taskAugmented,
                         McpSurfaceMap.TraceContextOf(ctx.Params.Meta),
-                        clientRendersViews: McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities));
+                        clientRendersViews: McpSurfaceMap.RendersViews(ctx.Server.ClientCapabilities),
+                        clientKeyId: McpApiKeyDefaults.KeyIdOf(ctx.User));
                     var durationMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                    logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError);
+                    logForwarder.ToolCompleted(ctx.Params.Name, outcome.AnsweredBy, durationMs, outcome.IsError, McpApiKeyDefaults.KeyIdOf(ctx.User));
                     return ToCallToolResult(outcome);
                 }
                 catch (Platform.Core.Bridge.InteractionRequiredException required)
@@ -535,6 +591,50 @@ public static class McpSurfaceExtensions
         // extension's task semantics), or leaving it and documenting it (it refuses conformant
         // clients, which is a defect, not a deviation).
         services.PostConfigure<McpServerOptions>(AcceptTasksWithoutMcpName);
+
+        // [MCP 2026-07-28] Keep another key's task out of reach of tasks/cancel. The adapter hides a
+        // foreign task from tasks/get and tasks/update itself, but the extension's tasks/cancel
+        // handler (2.3.0) calls the store and THEN trips the task's cancellation token by id,
+        // whatever the store answered — so a store refusal alone would still cancel the owner's
+        // running call. Registered after the PostConfigure above, so it wraps the handler that one
+        // installed.
+        services.PostConfigure<McpServerOptions>(options => GuardTaskCancel(options, taskStore));
+    }
+
+    /// <summary>
+    /// Wrap tasks/cancel so a task the caller may not see is cancelled exactly as an unknown one is:
+    /// the request's <c>taskId</c> is replaced with an id that names no task, and the extension's own
+    /// handler runs as usual. The answer is therefore the extension's own answer for an unknown id
+    /// (an empty acknowledgement, which echoes no id), down to the code path that produces it, so a
+    /// task's existence never leaks through tasks/cancel. Rejected: answering here (a hand-built
+    /// result could drift from the extension's), and refusing (an unknown id is acknowledged, so a
+    /// refusal would itself say "this one exists").
+    /// </summary>
+    private static void GuardTaskCancel(McpServerOptions options, McpTaskStoreAdapter taskStore)
+    {
+        var handlers = options.RequestHandlers;
+        if (handlers is null) return;
+        for (var i = 0; i < handlers.Count; i++)
+        {
+            var handler = handlers[i];
+            if (handler.Method != "tasks/cancel" || handler.Handler is not { } inner) continue;
+            handlers[i] = new McpServerRequestHandler
+            {
+                Method = handler.Method,
+                RoutingNameParameter = handler.RoutingNameParameter,
+                Handler = (request, ct) =>
+                {
+                    if (request.Params is System.Text.Json.Nodes.JsonObject parameters
+                        && parameters["taskId"] is System.Text.Json.Nodes.JsonValue id
+                        && id.GetValueKind() == JsonValueKind.String
+                        && !taskStore.IsVisibleToCaller(id.GetValue<string>()))
+                    {
+                        parameters["taskId"] = McpTaskStoreAdapter.NoSuchTaskId();
+                    }
+                    return inner(request, ct);
+                },
+            };
+        }
     }
 
     private static readonly HashSet<string> TaskMethods = new(StringComparer.Ordinal) { "tasks/get", "tasks/update", "tasks/cancel" };
@@ -564,6 +664,7 @@ public static class McpSurfaceExtensions
 internal sealed class McpProtocolSurface(
     McpSessionRegistry sessions,
     McpListenStreams streams,
+    IToolCatalog catalog,
     BridgeOptions options,
     ILogger<McpProtocolSurface> log) : IProtocolSurface
 {
@@ -580,8 +681,17 @@ internal sealed class McpProtocolSurface(
     /// admitted; a browser origin must be listed in <c>Bridge:McpAllowedOrigins</c>, which is empty
     /// by default. The body is plain text: the spec permits a JSON-RPC error with no id there but
     /// does not require one, and a refused browser reads the status either way.
+    ///
+    /// <para>[MCP 2026-07-28] With <c>Bridge:McpAuth=ApiKey</c> the same wrapper then authenticates
+    /// the caller with the <c>McpApiKey</c> scheme (401, or 503 when the provider cannot be asked)
+    /// and applies the read-key scope gate (403), in that order, before the SDK sees the request.
+    /// Authentication is invoked here rather than declared with <c>RequireAuthorization</c>, because
+    /// the authorization middleware runs before any endpoint code and would put a 401 in front of
+    /// the Origin rule's 403 (see McpApiKeyAuthenticationHandler).</para>
     /// </summary>
-    public void MapEndpoints(IEndpointRouteBuilder endpoints) =>
+    public void MapEndpoints(IEndpointRouteBuilder endpoints)
+    {
+        var keys = options.EffectiveMcpAuth == BridgeOptions.McpAuthApiKey;
         endpoints.MapMcp("/mcp").Add(endpoint =>
         {
             var inner = endpoint.RequestDelegate;
@@ -596,9 +706,29 @@ internal sealed class McpProtocolSurface(
                     await context.Response.WriteAsync("origin not allowed");
                     return;
                 }
+                if (keys)
+                {
+                    var auth = await context.AuthenticateAsync(McpApiKeyDefaults.AuthenticationScheme);
+                    if (!auth.Succeeded)
+                    {
+                        await context.ChallengeAsync(McpApiKeyDefaults.AuthenticationScheme);
+                        return;
+                    }
+                    context.User = auth.Principal;
+                    if (!await McpScopeGate.AdmitAsync(context, catalog, log)) return;
+                    // [MCP 2025-11-25] A GET is a session's standing server-to-client stream. Held
+                    // under its key so a revocation can abort it (McpSessionRegistry.CloseKey).
+                    if (HttpMethods.IsGet(context.Request.Method) && McpApiKeyDefaults.KeyIdOf(context.User) is { } getKey)
+                    {
+                        using var tracked = sessions.TrackStream(getKey, context);
+                        await inner(context);
+                        return;
+                    }
+                }
                 await inner(context);
             };
         });
+    }
 
     public SurfaceReadiness ContributeReadiness(IDictionary<string, object?> readiness)
     {
@@ -611,6 +741,9 @@ internal sealed class McpProtocolSurface(
         // tools appears in neither, by design.
         readiness["mcpSessions"] = sessions.Count;
         readiness["mcpListenStreams"] = streams.Count;
+        // How /mcp authenticates, as running: "ApiKey" or "None". Reported because the two fail
+        // differently from outside (a 401 is expected under one and impossible under the other).
+        readiness["mcpAuth"] = options.EffectiveMcpAuth;
         // The limits an operator can actually change, reported as the process is RUNNING with
         // them rather than as the file they believe they deployed says. Deadlines first, because
         // every support question about this surface is eventually a question about which clock
@@ -663,15 +796,51 @@ internal sealed class McpSurfaceWorker(
     BridgeNotifier notifier,
     McpLogForwarder logForwarder,
     ITaskStore tasks,
+    McpSessionRegistry sessions,
+    McpListenStreams streams,
+    IServiceProvider services,
     BridgeOptions options,
     ILogger<McpSurfaceWorker> log) : BackgroundService
 {
+    private IApiKeyRevocations? _revocations;
+
     public override Task StartAsync(CancellationToken cancellationToken)
     {
         // The forwarders are singletons; the container disposes them (detaching) on shutdown.
         notifier.Attach();
         logForwarder.Attach();
+
+        // [MCP 2026-07-28 keys] Listen for revocations from startup, before the bus connects and
+        // before any keyed request, so a revocation is never missed for want of a listener: resolving
+        // the seam constructs the provider-backed verifier, which subscribes to the bridge link then.
+        // Resolved only when keys are on, which is why this takes the provider rather than the seam:
+        // a bridge without keys never builds the verifier or subscribes for it.
+        if (options.EffectiveMcpAuth == BridgeOptions.McpAuthApiKey)
+        {
+            _revocations = services.GetRequiredService<IApiKeyRevocations>();
+            _revocations.Revoked += OnKeyRevoked;
+        }
         return base.StartAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// A revoked key loses what it has open, not only its next request: its 2025-11-25 sessions
+    /// (their GET streams, their resource subscriptions, their place in the sampling broker's
+    /// choice) and its 2026-07-28 listen streams.
+    /// </summary>
+    private void OnKeyRevoked(string keyId)
+    {
+        var closedSessions = sessions.CloseKey(keyId);
+        var closedStreams = streams.CloseKey(keyId);
+        log.LogInformation(
+            "API key {KeyId} revoked: closed {Sessions} session(s) and {Streams} listen stream(s) opened under it",
+            keyId, closedSessions, closedStreams);
+    }
+
+    public override void Dispose()
+    {
+        if (_revocations is not null) _revocations.Revoked -= OnKeyRevoked;
+        base.Dispose();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

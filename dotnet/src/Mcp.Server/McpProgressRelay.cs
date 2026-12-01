@@ -27,7 +27,8 @@ public sealed class McpProgressRelay(
     ProgressToken? token,
     McpLogForwarder logForwarder,
     TimeSpan throttle,
-    ILogger logger) : IProgress<InvocationProgress>
+    ILogger logger,
+    string? keyId = null) : IProgress<InvocationProgress>
 {
     private readonly Stopwatch _sinceSent = Stopwatch.StartNew();
     private bool _everSent;
@@ -37,7 +38,8 @@ public sealed class McpProgressRelay(
         // Log lens: unconditional (the log channel does its own level filtering).
         if (!string.IsNullOrEmpty(frame.Message))
         {
-            logForwarder.LaunchStage(frame.Message!);
+            // To the calling key's sessions only, when keys are on (see McpLogForwarder).
+            logForwarder.LaunchStage(frame.Message!, keyId);
         }
 
         // Progress lens: only if the client asked for it, and only past the throttle.

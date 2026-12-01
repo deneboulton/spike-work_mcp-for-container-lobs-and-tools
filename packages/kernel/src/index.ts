@@ -14,6 +14,16 @@ export {
 } from './busHub.js';
 export { BusKey } from './busKey.js';
 export {
+  API_KEYS_STORAGE_KEY,
+  API_KEY_PREFIX,
+  ApiKeyService,
+  localStorageApiKeyStore,
+  sha256Hex,
+  type ApiKeyServiceEvents,
+  type ApiKeyServiceOptions,
+  type ApiKeyStore,
+} from './apiKeys.js';
+export {
   PlatformBusPolicy,
   classifyTopic,
   type BusParticipant,

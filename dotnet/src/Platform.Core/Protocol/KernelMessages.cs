@@ -7,11 +7,13 @@ namespace Platform.Core.Protocol;
 /// Kernel-topology wire contracts — the bridge's half of them.
 /// Keep in sync with packages/interop/src/protocol/kernel.ts.
 ///
-/// The bridge only ever speaks two of the kernel-topology messages: it SENDS
+/// The bridge speaks only the kernel-topology messages it is a party to: it SENDS
 /// <c>kernel.ingress</c> (submitting an invocation through the validated satellite
-/// entry point) and RECEIVES <c>kernel.registry</c> (launchable-app metadata pushed
-/// on the kernel↔bridge link). The router-facing messages (router.route,
-/// kernel.query.handlers) are container-internal — TypeScript only — so they are
+/// entry point) and <c>kernel.query.apiKeyVerify</c> (asking the provider whether a key an
+/// MCP client presented is live), and RECEIVES <c>kernel.registry</c> (launchable-app
+/// metadata pushed on the kernel↔bridge link) and <c>kernel.apiKeyRevoked</c>. The
+/// router-facing messages (router.route, kernel.query.handlers, the bus key, launch reports,
+/// and API-key create/list/revoke) are container-internal — TypeScript only — so they are
 /// deliberately not modelled here.
 /// </summary>
 public static class KernelMessageTypes
@@ -19,6 +21,47 @@ public static class KernelMessageTypes
     public const string Ingress = "kernel.ingress";
     public const string Registry = "kernel.registry";
     public const string InvocationProgress = "invocation.progress";
+    public const string ApiKeyVerify = "kernel.query.apiKeyVerify";
+    public const string ApiKeyRevoked = "kernel.apiKeyRevoked";
+}
+
+/// <summary>
+/// Request on <c>platform/kernel/query</c>: is this the SHA-256 of a live API key? Sent by the
+/// bridge (the container bus hub admits it from the bridge role only) for a key an MCP client
+/// presented as <c>Authorization: Bearer</c>. The hash travels, never the key, so the secret goes
+/// no further than the process it was presented to. <see cref="Sha256"/> is 64 lower-case hex
+/// characters, the form the provider stored. Mirrors the TS <c>KernelQueryApiKeyVerifySchema</c>.
+/// </summary>
+public sealed record KernelQueryApiKeyVerify
+{
+    [JsonPropertyName("type")] public string Type => KernelMessageTypes.ApiKeyVerify;
+    public required string Sha256 { get; init; }
+}
+
+/// <summary>
+/// The provider's verdict on a <see cref="KernelQueryApiKeyVerify"/>: <c>{ valid: true, keyId,
+/// label, scope }</c> or <c>{ valid: false }</c>. One record with nullable members, the same
+/// modelling as <see cref="Invocation"/>; a refusal carries no reason, so it is no oracle.
+/// <see cref="Scope"/> is <c>"read"</c> or <c>"read-write"</c>. Mirrors the TS
+/// <c>KernelQueryApiKeyVerifyResponseSchema</c>.
+/// </summary>
+public sealed record KernelQueryApiKeyVerifyResponse
+{
+    public required bool Valid { get; init; }
+    public string? KeyId { get; init; }
+    public string? Label { get; init; }
+    public string? Scope { get; init; }
+}
+
+/// <summary>
+/// Published by the provider on <c>platform/kernel/bridge</c> when the user revokes a key, so the
+/// bridge drops its cached verdict for that key at once rather than when the entry expires. The
+/// expiry stays as the backstop for a push that is lost. Mirrors the TS <c>ApiKeyRevokedSchema</c>.
+/// </summary>
+public sealed record ApiKeyRevokedMessage
+{
+    [JsonPropertyName("type")] public string Type => KernelMessageTypes.ApiKeyRevoked;
+    public required string KeyId { get; init; }
 }
 
 /// <summary>

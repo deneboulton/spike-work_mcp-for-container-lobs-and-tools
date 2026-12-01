@@ -31,6 +31,14 @@ public sealed record TaskRecord
     /// <summary>The time-to-live advertised on the task handle — how long a poll will still find it.</summary>
     public TimeSpan? Ttl { get; init; }
 
+    /// <summary>
+    /// Who created the task, as an opaque principal id (the Server stores the creating API key's id),
+    /// or null when callers are not authenticated. The store records it and never judges it: whether
+    /// a caller may see a task is the front end's decision, because only the front end knows who the
+    /// caller is. Set once at creation and carried through every transition.
+    /// </summary>
+    public string? Owner { get; init; }
+
     public bool IsTerminal => State is TaskState.Completed or TaskState.Failed or TaskState.Cancelled;
 }
 
@@ -50,8 +58,8 @@ public sealed record TaskRecord
 /// </summary>
 public interface ITaskStore
 {
-    /// <summary>Create a Working task under the given id, session and (already-capped) ttl.</summary>
-    TaskRecord Create(string taskId, string sessionId, TimeSpan? ttl);
+    /// <summary>Create a Working task under the given id, session, (already-capped) ttl and optional owner.</summary>
+    TaskRecord Create(string taskId, string sessionId, TimeSpan? ttl, string? owner = null);
 
     /// <summary>Fetch a task; when <paramref name="sessionId"/> is given, only if it owns the task.</summary>
     TaskRecord? Get(string taskId, string? sessionId = null);
@@ -90,7 +98,7 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
 
     private readonly ConcurrentDictionary<string, Entry> _tasks = new();
 
-    public TaskRecord Create(string taskId, string sessionId, TimeSpan? ttl)
+    public TaskRecord Create(string taskId, string sessionId, TimeSpan? ttl, string? owner = null)
     {
         var now = time.GetUtcNow();
         var record = new TaskRecord
@@ -101,6 +109,7 @@ public sealed class InMemoryTaskStore(TimeProvider time, TimeSpan retention) : I
             CreatedAt = now,
             LastUpdatedAt = now,
             Ttl = ttl,
+            Owner = owner,
         };
         _tasks[taskId] = new Entry { Record = record };
         return record;

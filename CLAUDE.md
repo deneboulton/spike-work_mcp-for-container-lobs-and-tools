@@ -248,6 +248,20 @@ not obvious and takes a while to rediscover:
    the bridge sits on its dev ws hub and the container never joins it; with a wrong key the hub
    refuses it and `/readyz` stays `bus disconnected` — `/readyz` reports `transport` and
    `limits.busKeyConfigured`, so check it rather than assuming.
+3a. **An MCP client needs an API key on the container.** `Transport=openfin` runs
+   `Bridge:McpAuth=ApiKey` (the only value it accepts; `/readyz` reports `mcpAuth`). Mint one in
+   the router window's **API keys** panel, or over CDP the same way as the bus key:
+   `kernel.query.apiKeyCreate { label, scope }` on `platform/kernel/query` from the router page
+   (the hub admits key management from the router role only, and `kernel.query.apiKeyVerify` from
+   the bridge role only). Every client request then carries `Authorization: Bearer <key>`: none is
+   `401` `Bearer`, a wrong or revoked one `401` `Bearer error="invalid_token"`, and a **`503` means
+   the bridge could not reach the provider**, not a bad key. Keys persist in the provider window's
+   `localStorage` (`platform.apiKeys`), so a freshly launched container still holds earlier keys;
+   revoke stale ones in the panel; a revoke also closes the key's open sessions and listen streams.
+   A `read` key hides every tool name not annotated `readOnlyHint: true` by EVERY providing desk
+   (and any name a launchable desk could answer), so exercise writes with a `read-write` key. Keys
+   are container-only: the bridge refuses `--Bridge:McpAuth=ApiKey` on the dev hub, which has no bus
+   policy, and the dev-browser kernel runs no key service.
 4. Drive a window over CDP: `GET http://localhost:9222/json/list`, pick the target by
    URL, connect to its `webSocketDebuggerUrl`, and send `Runtime.evaluate` with
    `awaitPromise: true, returnByValue: true`. A desk's FDC3 handle is

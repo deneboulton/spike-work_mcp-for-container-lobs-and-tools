@@ -97,6 +97,12 @@ public static class Topics
     public const string KernelBridge = "platform/kernel/bridge";
     public const string KernelIngress = "platform/kernel/ingress";
 
+    /// <summary>
+    /// Questions for the platform provider. The bridge asks only one here: whether an API key an
+    /// MCP client presented is live (<see cref="KernelQueryApiKeyVerify"/>).
+    /// </summary>
+    public const string KernelQuery = "platform/kernel/query";
+
     public static string Intent(string intentName) => $"platform/intents/{intentName}";
     public static string Channel(string channelId) => $"platform/channels/{channelId}";
     public static string Broadcast(string contextType) => $"platform/broadcast/{contextType}";

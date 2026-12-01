@@ -19,6 +19,12 @@ import {
   type CapabilityRegistration,
   type ControlMessage,
   type Envelope,
+  API_KEY_REVOKED_TYPE,
+  type ApiKeyScope,
+  type KernelQueryApiKeyCreateResponse,
+  type KernelQueryApiKeyListResponse,
+  type KernelQueryApiKeyRevokeResponse,
+  type KernelQueryApiKeyVerifyResponse,
   type KernelQueryBusKeyResponse,
   type KernelQueryLaunchResponse,
   type KernelQueryHandlersResponse,
@@ -35,7 +41,9 @@ import type { Context } from '@opentelemetry/api';
 import { AppDirectory } from './appDirectory.js';
 import { AllowAllIngressGate, type IngressGate } from './ingressGate.js';
 import { DEFAULT_HOSTING_UUIDS, LaunchLedger, attestedAppId } from './attestation.js';
+import type { ApiKeyService } from './apiKeys.js';
 import type { BusKey } from './busKey.js';
+import { apiKeyQueryRole } from './busPolicy.js';
 import type { ContainerEntityIdentity, LifecycleSource } from './lifecycleWatcher.js';
 import { KernelRegistry, type LiveInstance } from './registry.js';
 
@@ -161,6 +169,13 @@ export interface KernelControlPlaneOptions {
    * this kernel hosts the hub (under OpenFin); absent, the query is refused.
    */
   busKey?: BusKey;
+  /**
+   * The user-issued API keys for the bridge's `/mcp` (see `apiKeys.ts`), answered to
+   * `kernel.query.apiKey*`. Absent, those queries are refused with NO_HANDLER rather than answered
+   * "invalid": a bridge told every key is invalid would send the user to mint keys that would not
+   * help, while NO_HANDLER reads as "the provider cannot answer", which the bridge turns into 503.
+   */
+  apiKeys?: ApiKeyService;
   ingressGate?: IngressGate;
   /** Hosted app registry (launch metadata pushed to the bridge). Optional: the kernel works without one. */
   directory?: AppDirectory;
@@ -228,6 +243,7 @@ export class KernelControlPlane {
   private readonly gate: IngressGate;
   private readonly hostingUuids: ReadonlySet<string>;
   private readonly busKey: BusKey | undefined;
+  private readonly apiKeys: ApiKeyService | undefined;
   /** The router's launch reports; see {@link KernelControlPlaneOptions.launchLedger}. */
   readonly launchLedger: LaunchLedger;
   private readonly identityLive: (uuid: string, name: string) => boolean;
@@ -252,6 +268,7 @@ export class KernelControlPlane {
     this.gate = options?.ingressGate ?? new AllowAllIngressGate();
     this.hostingUuids = new Set(options?.hostingUuids ?? DEFAULT_HOSTING_UUIDS);
     this.busKey = options?.busKey;
+    this.apiKeys = options?.apiKeys;
     this.launchLedger = options?.launchLedger ?? new LaunchLedger();
     this.identityLive = options?.identityLive ?? (() => false);
     this.directory = options?.directory;
@@ -838,13 +855,27 @@ export class KernelControlPlane {
   private handleQuery(
     payload: unknown,
     env: Envelope,
-  ): KernelQueryHandlersResponse | KernelQueryBusKeyResponse | KernelQueryLaunchResponse {
+  ):
+    | KernelQueryHandlersResponse
+    | KernelQueryBusKeyResponse
+    | KernelQueryLaunchResponse
+    | KernelQueryApiKeyVerifyResponse
+    | KernelQueryApiKeyListResponse
+    | KernelQueryApiKeyRevokeResponse
+    | Promise<KernelQueryApiKeyCreateResponse> {
     const parsed = KernelQuerySchema.safeParse(payload);
     if (!parsed.success) {
       throw new PlatformError(ErrorCodes.ProtocolError, 'malformed kernel.query payload');
     }
     if (parsed.data.type === 'kernel.query.launch' || parsed.data.type === 'kernel.query.launchAborted') {
       return this.handleLaunchReport(parsed.data, env);
+    }
+    switch (parsed.data.type) {
+      case 'kernel.query.apiKeyVerify':
+      case 'kernel.query.apiKeyCreate':
+      case 'kernel.query.apiKeyList':
+      case 'kernel.query.apiKeyRevoke':
+        return this.handleApiKeyQuery(parsed.data, env);
     }
     if (parsed.data.type === 'kernel.query.busKey') {
       if (!this.busKey) {
@@ -853,6 +884,59 @@ export class KernelControlPlane {
       return { key: this.busKey.value };
     }
     return { handlers: this.registry.liveHandlersOf(parsed.data.intent) };
+  }
+
+  /**
+   * The API-key questions (see `apiKeys.ts` for the design). Two rules here, beyond the service:
+   * - **The asker's role.** The container bus hub already refuses these from the wrong role
+   *   (`apiKeyQueryRole` in `busPolicy.ts`); the same rule is checked again on the attested role
+   *   the hub stamped, so it holds for any hub that stamps a role, whatever its policy. Unattested
+   *   askers are the development planes (the dev WebSocket hub, the memory bus), where nothing is
+   *   ever judged by identity, so they are answered — the same stance the launch ledger takes. The
+   *   provider boot gives a kernel a key service only where it hosts the container bus hub, so in
+   *   practice a dev-plane kernel has none and answers NO_HANDLER (the bridge refuses
+   *   `Bridge:McpAuth=ApiKey` off the container for the same reason).
+   * - **Revocation is pushed.** The bridge caches verdicts, so a revoke publishes
+   *   `kernel.apiKeyRevoked` on the bridge link and the bridge drops that key's entry at once; the
+   *   cache's own expiry is only the backstop for a push that is lost.
+   */
+  private handleApiKeyQuery(
+    query:
+      | { type: 'kernel.query.apiKeyVerify'; sha256: string }
+      | { type: 'kernel.query.apiKeyCreate'; label: string; scope: ApiKeyScope }
+      | { type: 'kernel.query.apiKeyList' }
+      | { type: 'kernel.query.apiKeyRevoke'; keyId: string },
+    env: Envelope,
+  ):
+    | KernelQueryApiKeyVerifyResponse
+    | KernelQueryApiKeyListResponse
+    | KernelQueryApiKeyRevokeResponse
+    | Promise<KernelQueryApiKeyCreateResponse> {
+    const required = apiKeyQueryRole(query);
+    const asker = env.attested;
+    if (asker && required !== undefined && asker.role !== required) {
+      this.activity('unauthorized', `${query.type} from ${asker.uuid}/${asker.name} REFUSED — for the ${required} role only`);
+      throw new PlatformError(ErrorCodes.Unauthorized, `${query.type} is for the ${required} role only`);
+    }
+    const keys = this.apiKeys;
+    if (!keys) {
+      throw new PlatformError(ErrorCodes.NoHandler, 'this kernel runs no API-key service');
+    }
+    switch (query.type) {
+      case 'kernel.query.apiKeyVerify':
+        return keys.verify(query.sha256);
+      case 'kernel.query.apiKeyCreate':
+        return keys.create(query.label, query.scope);
+      case 'kernel.query.apiKeyList':
+        return { keys: keys.list() };
+      case 'kernel.query.apiKeyRevoke': {
+        const revoked = keys.revoke(query.keyId);
+        if (revoked) {
+          this.bus.publish(KernelTopics.kernelBridge, { type: API_KEY_REVOKED_TYPE, keyId: query.keyId });
+        }
+        return { revoked };
+      }
+    }
   }
 
   /**

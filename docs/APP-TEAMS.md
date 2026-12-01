@@ -344,10 +344,14 @@ content.
 
 ### Annotations: choose the hints honestly
 
-Annotations (`ToolAnnotations`) are **advisory hints** the client uses to decide how much
-friction a call deserves. The bridge never branches on them — they simply ride the
-registration wire and surface on `Tool.annotations`. That means their only value is
-honesty. The fields:
+Annotations (`ToolAnnotations`) are **hints** the client uses to decide how much friction a
+call deserves. They ride the registration wire and surface on `Tool.annotations`, and the
+bridge branches on exactly one of them: under the container, a user can issue an AI client a
+**read** API key, and that key sees and may call a tool name only if every desk providing it
+annotates it `readOnlyHint: true` (and no launchable desk could also answer it). So one desk
+that registers a same-named tool without the hint hides it from read keys for everyone.
+So `readOnlyHint` is also the line between what a read-only client can and cannot do on your
+desk, and its value is honesty. The fields:
 
 | Hint | Set it true when… |
 |---|---|
@@ -367,7 +371,8 @@ The gallery's `desk-clock` is a pure read (`{ readOnlyHint: true, idempotentHint
   destructive" is itself useful: it tells a client this is lower risk than a delete.
 
 Do not oversell `readOnlyHint` on anything with a side effect a user would care about — a
-client that trusts the hint will skip the prompt.
+client that trusts the hint will skip the prompt, and a **read** key will be allowed to call it.
+The read scope is only as strict as your annotations.
 
 ### Icons (SEP-973) via data-URI
 

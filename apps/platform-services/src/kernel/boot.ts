@@ -19,6 +19,7 @@ import {
   type PlatformBus,
 } from '@platform/interop';
 import {
+  ApiKeyService,
   AppDirectory,
   BusKey,
   ContainerLifecycleWatcher,
@@ -27,6 +28,7 @@ import {
   LaunchLedger,
   PlatformBusPolicy,
   createKernelInteropOverride,
+  localStorageApiKeyStore,
   startBusHub,
   type BusHub,
   type KernelActivity,
@@ -379,10 +381,21 @@ async function boot(): Promise<KernelBoot> {
   // eviction logic stays a plain method call in tests, with no OpenFin dependency.
   const lifecycle = isOpenFin() ? new ContainerLifecycleWatcher({ logger: log }) : undefined;
 
+  // The user-issued API keys for the bridge's /mcp. Kept in this window's localStorage, so keys a
+  // user pasted into an AI client survive a container restart. Only where this window hosts the
+  // container bus hub, like the bus key: the hub is what admits key management from the router role
+  // alone and verification from the bridge role alone. The dev planes have no such rule, so any page
+  // on them could mint itself a key, and the bridge refuses Bridge:McpAuth=ApiKey there anyway; with
+  // no service the queries answer NO_HANDLER and the router panel says so.
+  const apiKeys = hub
+    ? new ApiKeyService({ store: localStorageApiKeyStore(), logger: log.child({ area: 'api-keys' }) })
+    : undefined;
+
   kernel = new KernelControlPlane(interop.bus, {
     ...(directory ? { directory } : {}),
     ...(lifecycle ? { lifecycle } : {}),
     ...(busKey ? { busKey } : {}),
+    ...(apiKeys ? { apiKeys } : {}),
     launchLedger,
     ...(hub ? { identityLive: hub.hasConnection.bind(hub) } : {}),
     logger: log,

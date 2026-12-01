@@ -1447,6 +1447,107 @@ container has no app-direct arrangement: `Bridge:Transport=openfin` requires
 `Bridge:Topology=kernel` and the bridge refuses to start otherwise. App-direct remains a dev-hub
 topology.
 
+### API keys on /mcp: user-issued keys, not OAuth, for a loopback port
+
+**The gap it closes.** The container bus decides who receives what, but `/mcp` is a loopback HTTP
+port, and every process on the machine can reach one. Without a credential, anything local could
+read through the front door whatever the desks expose to an AI client. So with
+`Bridge:McpAuth=ApiKey` (required under `Transport=openfin`, and refused anywhere else) every `/mcp` request must carry `Authorization: Bearer <key>`, a key the user minted
+in the Interop Router window.
+
+**Keys over OAuth, and why that is a labelled deviation.** `[MCP 2026-07-28]` The authorization
+page says "Authorization is **OPTIONAL** for MCP implementations. When supported: Implementations
+using an HTTP-based transport **SHOULD** conform to this specification"
+(`spec/mcp/2026-07-28/docs/specification/2026-07-28/basic/authorization/index.mdx`), which is
+OAuth 2.1: an authorization server, protected-resource metadata, audience-bound tokens. A desktop
+has none of those, and standing one up on loopback for one user and one client would be machinery
+with nobody to trust it for. A pasted key is the honest fit, so the bridge deviates from the SHOULD
+and says so (docs/SPEC-COVERAGE.md "authorization"). What it keeps is everything the page asks that
+still has meaning: the header form ("authorization **MUST** be included in every HTTP request"),
+401 for a missing key (`WWW-Authenticate: Bearer`) and for a wrong one (`Bearer
+error="invalid_token"`: "Invalid or expired tokens **MUST** receive a HTTP 401 response"), and 403
+with `Bearer error="insufficient_scope", scope="read-write"` for a scope refusal. Every challenge
+omits `resource_metadata`, because there is no metadata document to point at. The ideal for
+external users stays a firm-hosted endpoint with OAuth through the firm's identity provider; it is
+the target, not this.
+
+**The provider is the authority; the bridge only asks.** The provider (`ApiKeyService`,
+`packages/kernel/src/apiKeys.ts`) mints `mcpk_` + 32 random bytes, stores only the SHA-256 in its
+window's `localStorage` (a key a user pasted into a client must outlive a restart), and answers
+`kernel.query.apiKeyVerify { sha256 }`. The bus hub admits that question from the bridge role only,
+and create/list/revoke from the router role only, so a desk can neither mint keys nor run an oracle
+over them. The bridge hashes what it was handed, asks, and caches the verdict by hash (30 s valid,
+5 s invalid; tuning). A revoke publishes `kernel.apiKeyRevoked` on the bridge link and the bridge
+drops that key's entries at once, so the cache bound is only the backstop for a lost push; a
+reconnect drops everything, because pushes may have been missed while away. One edge is easy to
+miss: a "valid" answer still in flight when a revocation lands must not be cached, or the revoked
+key would live for the full 30 s. An epoch that every drop advances keeps it out.
+
+**Why a provider that cannot be asked is 503, not 401.** A 401 tells the client its credential is
+bad, and its user goes and regenerates a key that was fine, which changes nothing, because the
+real problem is that the container is not answering. So bus down, no answer, `NO_HANDLER` or a
+malformed answer is `503` with `Retry-After: 5`, and an unavailable verdict is never cached. The
+two cases need opposite actions from a person, so they get different status codes.
+
+**Annotations as scope, failing closed.** A `read` key sees, and may call, only a tool name that
+**every** live provider annotates `readOnlyHint: true` and that no launchable desk could also
+answer. The merged listing carries the PRIMARY provider's annotations, but a call can be routed by
+`targetAppId` or the elicited pick to any provider, or launch a latent whose annotations nobody can
+know before it runs; a rule that read the listing would let a read key reach a desk that says its
+tool writes. So the catalog computes `ReadOnlyEverywhere` per name, and the list filter and both
+call-time checks read only that. Anything else, including a name nobody provides (so the 403 says nothing about which names
+exist), is refused at HTTP level before the SDK reads the request, from the JSON-RPC body, since a
+2025-11-25 session sends no `Mcp-Name`. The tools/call handler applies the same rule again to the
+parameters the SDK parsed, which closes a parser differential (a body with two `method` members,
+one per reader). The cost is stated wherever a person picks a scope: `readOnlyHint` is the app's
+own declaration, so a `read` key is only as strict as the apps' annotations. Writes still wait for
+approval on the app's own screen either way. Rejected: a scope list per tool kept by the provider
+(a second source of truth beside the registration, and one nobody would maintain).
+
+**Ordering, and why not `RequireAuthorization`.** The Origin rule comes first: "If the `Origin`
+header is present and invalid, servers **MUST** respond with HTTP 403 Forbidden". The authorization
+middleware runs before any endpoint code and would answer a disallowed browser origin with 401, so
+the `/mcp` wrapper runs the Origin check, then the `McpApiKey` scheme itself, then the scope gate.
+With one scheme registered, ASP.NET makes it the default and the host's authentication middleware
+runs it too; it is inert without a Bearer header and under `McpAuth=None`, and on `/mcp` the
+per-request result is reused.
+
+**Sessions and tasks follow the key, at no cost.** The scheme puts the key id in
+`NameIdentifier`, and the SDK binds a 2025-11-25 session to the authenticated user who created it
+(another key gets its 403). A task records the creating key's id as its owner, and `tasks/get`,
+`tasks/update` and `tasks/cancel` from any other key are answered exactly as for an unknown task.
+For tasks/cancel that takes more than a store check: the extension's handler trips the task's
+token by id whatever the store answers, so the bridge swaps a foreign id for one that names no
+task before that handler runs. The key id goes on the tool-call span (`mcp.client.key_id`) and in
+logs with the label; it is not a metric tag, because keys are user-created and unbounded over time.
+
+**Revocation ends what is open, not only the next request.** Dropping a cached verdict refuses the
+key's next request, but a 2025-11-25 session's GET stream and a 2026-07-28 listen stream are
+standing channels that would go on receiving the desks' data. So the verifier announces each
+`kernel.apiKeyRevoked` (`IApiKeyRevocations`), and the surface, subscribed from startup rather than
+from the first keyed request, closes everything opened under the key: each session leaves the
+registry at once (so the notifier, the log forwarder and the sampling broker cannot address it
+again), its run is cancelled (releasing its resource subscriptions) and its open GET is aborted;
+each listen stream is answered with the tagged empty result, the same graceful closure as a host
+shutdown. The key is remembered as revoked, so a session or stream authenticated just before the
+revocation and registered just after is closed on arrival. A tool call already in flight under the
+key is left to finish.
+
+**Narration stays with its key.** A session's log channel narrates one caller's activity (tool
+dispatch and completion, launch stages, resource subscriptions) only to sessions of the same key;
+broadcasting it would let a read key's session watch another key's write tools. Registry lifecycle
+is nobody's activity and stays broadcast.
+
+**A container setting, not a dev convenience.** Keys are only as trustworthy as the fabric the
+verify question crosses. The dev hub routes by topic with no bus policy, so any local process could
+ask the provider to mint it a key or answer the bridge's verify request "valid" itself, and
+app-direct has no provider to ask at all. So `Bridge:McpAuth=ApiKey` requires
+`Bridge:Transport=openfin` (which already requires the kernel topology), and the provider builds its
+key service only where it hosts the container bus hub.
+
+**Residual, stated.** Nothing yet binds a key to the client process that presents it, so a key
+copied out of a client's config works from any local process until revoked (TASKS.md, Brief 6b).
+
 ### Topic space
 
 | Topic | Purpose |
@@ -2026,10 +2127,11 @@ work around. Our wire records map onto them in exactly one place
 dependency on the MCP SDK.
 
 - **Tool annotations** ride the *existing* registration wire as an optional field on
-  `ToolDefinition` (TS zod + C# record). Because they are advisory metadata the bridge
-  never branches on, nothing in the dispatch path changed — and because the kernel
-  forwards the zod-parsed registration verbatim, they reach the bridge in kernel
-  topology with no kernel change. `create-fx-order` is annotated *not* read-only /
+  `ToolDefinition` (TS zod + C# record). Dispatch never branches on them, so nothing in
+  the dispatch path changed — and because the kernel forwards the zod-parsed registration
+  verbatim, they reach the bridge in kernel topology with no kernel change. One hint does
+  carry weight at the door: a **read** API key sees and calls only tools annotated
+  `readOnlyHint: true` ("API keys on /mcp" above). `create-fx-order` is annotated *not* read-only /
   *not* destructive / *not* idempotent; `get-fx-quote` is read-only + idempotent.
 
 - **Icons for launchable apps ride the registry push (decision).** Tool/resource icons
